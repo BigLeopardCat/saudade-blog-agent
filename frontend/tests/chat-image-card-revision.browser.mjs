@@ -16,13 +16,13 @@ export async function assertImageCardRevision({browser,origin,requests,setMode,r
     await page.locator('#chat-ask select[aria-label="模型"]').selectOption('two');
     assert.equal(await page.locator('#chat-ask [data-ask-value="yes"]').isDisabled(),true);
     const approval = await page.evaluate(() => window.__chatTest.ctx.state.pendingAsk.token);
-    await page.getByRole('button', {name:'Switch to English', exact:true}).click();
+    await page.evaluate(() => window.SaudadeI18n.setLocale('en'));
     assert.equal(await page.locator('#chat-ask textarea').inputValue(), 'Human edited exact prompt');
     assert.equal(await page.locator('#chat-ask select[aria-label="Model"]').inputValue(), 'two');
     assert.equal(await page.locator('#chat-ask [data-ask-value="yes"]').isDisabled(),true);
     assert.equal(await page.evaluate(() => window.__chatTest.ctx.state.pendingAsk.token), approval);
     assert.equal(requests.filter(row=>row.path==='/api/chat/stream').length, streams);
-    await page.getByRole('button', {name:'切换为中文', exact:true}).click();
+    await page.evaluate(() => window.SaudadeI18n.setLocale('zh-CN'));
     await page.getByRole('button',{name:'更新预览',exact:true}).click();
     await page.waitForFunction(()=>window.__chatTest.ctx.state.pendingAsk?.token==='offline-revised-signature');
     assert.equal(await page.locator('#chat-ask.active textarea').inputValue(),'Human edited exact prompt');
