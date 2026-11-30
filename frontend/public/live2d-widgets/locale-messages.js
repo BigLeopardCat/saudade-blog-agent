@@ -292,9 +292,5 @@
   "项目 {0}": "Item {0}",
   "{0} 条当前会话未读任务结果，{1}": "Unread results in this conversation: {0}. {1}",
   "触发后等待文章 {0} 公开，满足条件再执行。": "After the trigger, wait until article {0} is public before running.",
-  "AI 生图 · {0}": "Image generation · {0}",
-  "中文": "中文",
-  "EN": "EN",
-  "切换为中文": "切换为中文",
-  "Switch to English": "Switch to English"
+  "AI 生图 · {0}": "Image generation · {0}"
 }; })(typeof window !== "undefined" ? window : globalThis);

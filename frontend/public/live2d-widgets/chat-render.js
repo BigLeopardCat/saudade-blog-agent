@@ -102,7 +102,6 @@
       <nav class="chat-rail" id="chat-rail" aria-label="会话管理" data-ui-aria-label="会话管理">
         <button type="button" class="chat-rail-btn" id="conv-toggle-btn" title="会话列表" data-ui-title="会话列表" aria-label="会话列表" data-ui-aria-label="会话列表" aria-controls="waifu-conv-panel" aria-expanded="false">☰</button>
         <div class="chat-rail-bot">
-          <button type="button" class="chat-rail-btn" id="chat-language-btn" aria-label="Switch to English">EN</button>
           <button type="button" class="chat-rail-btn" id="conv-new-btn" title="新对话" data-ui-title="新对话" aria-label="新对话" data-ui-aria-label="新对话">＋</button>
           <button type="button" class="chat-rail-btn" id="conv-tasks-btn" title="查看任务" data-ui-title="查看任务" aria-label="查看任务" data-ui-aria-label="查看任务"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="4" width="15" height="17" rx="2"/><path d="M9 3h7v3H9zM9 11h7m-7 5h7"/></svg></button>
           <div data-chat-host-action></div>

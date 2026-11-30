@@ -220,19 +220,7 @@
     };
     ctx.ui.resizeInput = () => { resize(); refresh(); };
     ctx.ui.refreshComposer = refresh;
-    const languageButton = panel.querySelector('#chat-language-btn');
-    const syncLanguage = () => {
-      if (languageButton && g.SaudadeI18n) {
-        const english = g.SaudadeI18n.locale() === 'en';
-        ui.text(languageButton, (english ? "中文" : "EN"), (english ? {} : {}));
-        languageButton.lang = english ? 'zh-CN' : 'en';
-        ui.attr(languageButton, 'aria-label', (english ? "切换为中文" : "Switch to English"), (english ? {} : {}));
-      }
-      resize(); refresh();
-    };
-    languageButton?.addEventListener('click', () => {
-      if (g.SaudadeI18n) g.SaudadeI18n.setLocale(g.SaudadeI18n.locale() === 'en' ? 'zh-CN' : 'en');
-    });
+    const syncLanguage = () => { resize(); refresh(); };
     g.addEventListener('saudade:locale-change', syncLanguage);
     g.addEventListener('storage', event => {
       if (event.key === 'saudade.locale' || event.key === null) syncLanguage();
