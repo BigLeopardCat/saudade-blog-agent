@@ -294,6 +294,21 @@ def _describe_available_routes(*, is_admin: bool, iot_enabled: bool) -> str:
     return "、".join(routes)
 
 
+def _resolve_named_route(
+    lowered: str,
+    *,
+    is_admin: bool,
+    iot_enabled: bool,
+) -> tuple[str | None, str] | None:
+    if lowered in _PUBLIC_ROUTES:
+        return _PUBLIC_ROUTES[lowered], "ok"
+    if lowered in _IOT_ALIASES:
+        return (_IOT_ROUTE, "ok") if iot_enabled else (None, "iot_disabled")
+    if lowered in _ADMIN_ROUTES:
+        return (_ADMIN_ROUTES[lowered], "ok") if is_admin else (None, "admin_forbidden")
+    return None
+
+
 def _resolve_navigation_path(
     target: str,
     *,
@@ -305,13 +320,9 @@ def _resolve_navigation_path(
     if not cleaned:
         return None, "invalid"
 
-    lowered = cleaned.lower()
-    if lowered in _PUBLIC_ROUTES:
-        return _PUBLIC_ROUTES[lowered], "ok"
-    if lowered in _IOT_ALIASES:
-        return (_IOT_ROUTE, "ok") if iot_enabled else (None, "iot_disabled")
-    if lowered in _ADMIN_ROUTES:
-        return (_ADMIN_ROUTES[lowered], "ok") if is_admin else (None, "admin_forbidden")
+    named = _resolve_named_route(cleaned.lower(), is_admin=is_admin, iot_enabled=iot_enabled)
+    if named is not None:
+        return named
 
     if not cleaned.startswith("/") or cleaned.startswith("//") or ".." in cleaned:
         return None, "invalid"
@@ -320,17 +331,14 @@ def _resolve_navigation_path(
     if parsed.scheme or parsed.netloc:
         return None, "invalid"
 
-    raw_path = parsed.path
     suffix = f"?{parsed.query}" if parsed.query else ""
     if parsed.fragment:
         suffix += f"#{parsed.fragment}"
 
-    if raw_path in {"/device-console", "/device-console/"}:
-        if not iot_enabled:
-            return None, "iot_disabled"
-        return f"{_IOT_ROUTE}{suffix}", "ok"
+    if parsed.path in {"/device-console", "/device-console/"}:
+        return (f"{_IOT_ROUTE}{suffix}", "ok") if iot_enabled else (None, "iot_disabled")
 
-    normalized = "/" if raw_path == "/" else raw_path.rstrip("/")
+    normalized = "/" if parsed.path == "/" else parsed.path.rstrip("/")
     if normalized in _PUBLIC_EXACT_PATHS or any(
         p.match(normalized) for p in _PUBLIC_DYNAMIC_PATTERNS
     ):
@@ -339,9 +347,7 @@ def _resolve_navigation_path(
     if normalized in _ADMIN_EXACT_PATHS or any(
         p.match(normalized) for p in _ADMIN_DYNAMIC_PATTERNS
     ):
-        if not is_admin:
-            return None, "admin_forbidden"
-        return f"{normalized}{suffix}", "ok"
+        return (f"{normalized}{suffix}", "ok") if is_admin else (None, "admin_forbidden")
 
     return None, "invalid"
 

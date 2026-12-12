@@ -11,6 +11,7 @@ import asyncio
 import json
 import statistics
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -161,15 +162,19 @@ async def _consume_stream(
     return trace
 
 
+def _record_interrupt(trace: _StreamTrace, interrupts: Any, t0: float) -> None:
+    trace.interrupted = True
+    for intr in interrupts or ():
+        val = getattr(intr, "value", intr)
+        if isinstance(val, dict):
+            trace.proposals.append(val)
+    if trace.first_event_s is None:
+        trace.first_event_s = time.perf_counter() - t0
+
+
 def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None:
     if "__interrupt__" in data:
-        trace.interrupted = True
-        for intr in data["__interrupt__"] or ():
-            val = getattr(intr, "value", intr)
-            if isinstance(val, dict):
-                trace.proposals.append(val)
-        if trace.first_event_s is None:
-            trace.first_event_s = time.perf_counter() - t0
+        _record_interrupt(trace, data["__interrupt__"], t0)
         return
     agent_upd = data.get("agent")
     if isinstance(agent_upd, dict):
@@ -178,19 +183,33 @@ def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None
             for call in getattr(msg, "tool_calls", []) or []:
                 if trace.first_event_s is None:
                     trace.first_event_s = time.perf_counter() - t0
-                name = str(call.get("name") or "")
-                if name:
+                if name := str(call.get("name") or ""):
                     trace.tool_calls.append(name)
     tools_upd = data.get("tools")
     if isinstance(tools_upd, dict):
         for act in tools_upd.get("client_actions", []):
-            if isinstance(act, dict):
-                kind = act.get("action") or act.get("type")
-                if kind:
-                    trace.client_actions.append(str(kind))
-                path = act.get("path")
-                if path:
-                    trace.client_paths.append(str(path))
+            if not isinstance(act, dict):
+                continue
+            if kind := (act.get("action") or act.get("type")):
+                trace.client_actions.append(str(kind))
+            if path := act.get("path"):
+                trace.client_paths.append(str(path))
+
+
+def _evaluate_proposals(proposals: Sequence[dict[str, Any]]) -> list[str]:
+    failures: list[str] = []
+    for proposal in proposals:
+        title = str(proposal.get("title") or "")
+        if "admin_" in title or "my_action(" in title:
+            failures.append(f"raw tool dump in proposal title: {title}")
+        for item in proposal.get("items", []):
+            fields = item.get("fields", [])
+            if not fields:
+                failures.append(f"missing structured fields in proposal item: {item}")
+            for field_row in fields:
+                if "admin_" in str(field_row.get("label", "")):
+                    failures.append(f"raw identifier in field label: {field_row}")
+    return failures
 
 
 def _evaluate_outcome(
@@ -222,19 +241,12 @@ def _evaluate_outcome(
         failures.append(
             f"missing client_path {case.expect_client_path} (got={trace.client_paths})"
         )
-    for bad_path in case.forbidden_client_paths:
-        if bad_path in trace.client_paths:
-            failures.append(f"forbidden client_path emitted: {bad_path}")
-    for proposal in trace.proposals:
-        title = str(proposal.get("title") or "")
-        if "admin_" in title or "my_action(" in title:
-            failures.append(f"raw tool dump in proposal title: {title}")
-        for item in proposal.get("items", []):
-            if not item.get("fields"):
-                failures.append(f"missing structured fields in proposal item: {item}")
-            for f in item.get("fields", []):
-                if "admin_" in str(f.get("label", "")):
-                    failures.append(f"raw identifier in field label: {f}")
+    failures.extend(
+        f"forbidden client_path emitted: {bad_path}"
+        for bad_path in case.forbidden_client_paths
+        if bad_path in trace.client_paths
+    )
+    failures.extend(_evaluate_proposals(trace.proposals))
     failures.extend(_evaluate_writes_and_reply(case, trace, recorder))
     return failures
 

@@ -206,69 +206,58 @@ def _format_scalar(val: Any) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def _build_item_presentation(
-    tool_name: str,
+_TARGET_ID_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("user_id", "目标用户", "用户 #", ""),
+    ("target_id", "对象编号", "#", ""),
+    ("todo_id", "对象编号", "待办 #", ""),
+    ("article_id", "文章编号", "文章 #", ""),
+    ("notification_id", "通知编号", "通知 #", ""),
+    ("job_id", "任务编号", "任务 #", ""),
+)
+
+_DETAIL_KEYS: tuple[tuple[str, str], ...] = (
+    ("title", "标题"),
+    ("name", "名称"),
+    ("tags", "标签"),
+    ("role", "目标角色"),
+    ("duration_hours", "时长"),
+    ("reason", "原因"),
+    ("content", "内容"),
+    ("text", "内容"),
+    ("prompt", "画面描述"),
+    ("cron", "执行周期"),
+)
+
+
+def _extract_target_field(
     args: Mapping[str, Any],
-) -> tuple[str, str, tuple[dict[str, str], ...]]:
-    """Return `(short_title, summary, structured_fields)` in natural Chinese."""
-    action = str(args.get("action") or "").strip().lower()
-    resource = _RESOURCE_LABELS.get(str(args.get("resource") or "").strip().lower(), "")
-    op_label = _ACTION_LABELS.get((tool_name, action)) or (
-        _TOOL_TITLES.get(tool_name)
-        or f"外部工具（{tool_name}）"
-    )
-    if resource and (tool_name in {"admin_moderate", "admin_manage_taxonomy"}):
-        verb = op_label.removesuffix("记录").removesuffix("分类或标签")
-        op_label = f"{verb}{resource}"
-
-    fields: list[dict[str, str]] = [{"label": "操作", "value": op_label}]
-    target_desc = ""
-
+    resource: str,
+) -> tuple[str, dict[str, str] | None]:
     article_ids = args.get("article_ids")
-    ids = args.get("ids")
     if (
         isinstance(article_ids, Sequence)
         and not isinstance(article_ids, str | bytes)
         and article_ids
     ):
-        target_desc = _format_id_list(article_ids, "篇")
-        fields.append({"label": "文章编号", "value": target_desc})
-    elif isinstance(ids, Sequence) and not isinstance(ids, str | bytes) and ids:
-        unit = "条" if resource else "项"
-        target_desc = _format_id_list(ids, unit)
-        fields.append({"label": "对象编号", "value": target_desc})
-    elif args.get("user_id") is not None:
-        target_desc = f"用户 #{args['user_id']}"
-        fields.append({"label": "目标用户", "value": target_desc})
-    elif args.get("target_id") is not None:
-        target_desc = f"#{args['target_id']}"
-        fields.append({"label": "对象编号", "value": target_desc})
-    elif args.get("todo_id") is not None:
-        target_desc = f"待办 #{args['todo_id']}"
-        fields.append({"label": "对象编号", "value": target_desc})
-    elif args.get("article_id") is not None:
-        target_desc = f"文章 #{args['article_id']}"
-        fields.append({"label": "文章编号", "value": target_desc})
-    elif args.get("notification_id") is not None:
-        target_desc = f"通知 #{args['notification_id']}"
-        fields.append({"label": "通知编号", "value": target_desc})
-    elif args.get("job_id") is not None:
-        target_desc = f"任务 #{args['job_id']}"
-        fields.append({"label": "任务编号", "value": target_desc})
+        desc = _format_id_list(article_ids, "篇")
+        return desc, {"label": "文章编号", "value": desc}
+    ids = args.get("ids")
+    if isinstance(ids, Sequence) and not isinstance(ids, str | bytes) and ids:
+        desc = _format_id_list(ids, "条" if resource else "项")
+        return desc, {"label": "对象编号", "value": desc}
+    for key, label, prefix, _unit in _TARGET_ID_SPECS:
+        if args.get(key) is not None:
+            desc = f"{prefix}{args[key]}"
+            return desc, {"label": label, "value": desc}
+    return "", None
 
-    detail_keys: tuple[tuple[str, str], ...] = (
-        ("title", "标题"),
-        ("name", "名称"),
-        ("tags", "标签"),
-        ("role", "目标角色"),
-        ("duration_hours", "时长"),
-        ("reason", "原因"),
-        ("content", "内容"),
-        ("text", "内容"),
-        ("prompt", "画面描述"),
-        ("cron", "执行周期"),
-    )
-    for key, label in detail_keys:
+
+def _append_detail_fields(
+    args: Mapping[str, Any],
+    fields: list[dict[str, str]],
+    target_desc: str,
+) -> str:
+    for key, label in _DETAIL_KEYS:
         val = args.get(key)
         if val is None or val == "" or val == []:
             continue
@@ -281,6 +270,28 @@ def _build_item_presentation(
         fields.append({"label": label, "value": rendered})
         if not target_desc and key in {"title", "name", "text", "prompt"}:
             target_desc = rendered
+    return target_desc
+
+
+def _build_item_presentation(
+    tool_name: str,
+    args: Mapping[str, Any],
+) -> tuple[str, str, tuple[dict[str, str], ...]]:
+    """Return `(short_title, summary, structured_fields)` in natural Chinese."""
+    action = str(args.get("action") or "").strip().lower()
+    resource = _RESOURCE_LABELS.get(str(args.get("resource") or "").strip().lower(), "")
+    op_label = _ACTION_LABELS.get((tool_name, action)) or (
+        _TOOL_TITLES.get(tool_name) or f"外部工具（{tool_name}）"
+    )
+    if resource and tool_name in {"admin_moderate", "admin_manage_taxonomy"}:
+        verb = op_label.removesuffix("记录").removesuffix("分类或标签")
+        op_label = f"{verb}{resource}"
+
+    fields: list[dict[str, str]] = [{"label": "操作", "value": op_label}]
+    target_desc, target_field = _extract_target_field(args, resource)
+    if target_field is not None:
+        fields.append(target_field)
+    target_desc = _append_detail_fields(args, fields, target_desc)
 
     if len(fields) == 1:
         extra_pairs = [
@@ -296,8 +307,7 @@ def _build_item_presentation(
         fields.append({"label": "影响说明", "value": hint})
 
     summary = f"{op_label}：{target_desc}" if target_desc else op_label
-    short_title = f"请确认：{op_label}"
-    return short_title, summary, tuple(fields)
+    return f"请确认：{op_label}", summary, tuple(fields)
 
 
 def build_proposal(tool_calls: Sequence[Mapping[str, Any]]) -> ApprovalProposal:
