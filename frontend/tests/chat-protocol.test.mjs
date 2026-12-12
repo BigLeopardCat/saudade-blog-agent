@@ -132,9 +132,9 @@ test('v2 SSE events (token, tool_start, tool_end, client_action, approval_reques
   parser.feed(
     frame('tool_start', { call_id: 'c1', tool: 'search_articles' })
       + frame('tool_end', { call_id: 'c1', tool: 'search_articles', status: 'success' })
-      + frame('client_action', { action: 'navigate', path: '/archive' })
-      + frame('token', { text: '已打开归档页面。' })
-      + frame('done', { reply: '已打开归档页面。' }),
+      + frame('client_action', { action: 'navigate', path: '/times' })
+      + frame('token', { text: '已打开时光轴页面。' })
+      + frame('done', { reply: '已打开时光轴页面。' }),
   );
   parser.finish();
   assert.deepEqual(seen.map((e) => e.type), ['progress', 'progress', 'client_action', 'text', 'done']);
@@ -144,8 +144,19 @@ test('v2 SSE events (token, tool_start, tool_end, client_action, approval_reques
   hitlParser.feed(
     frame('approval_request', {
       kind: 'hitl_approval',
-      title: '高风险操作确认',
-      items: [{ call_id: 'c2', tool: 'admin_manage_article', args: { action: 'delete', article_ids: [103] }, summary: '删除文章 #103' }],
+      title: '请确认：公开发布文章',
+      items: [
+        {
+          call_id: 'c2',
+          tool: 'admin_manage_article',
+          args: { action: 'publish', article_ids: [62, 19, 54] },
+          summary: '公开发布文章：#62、#19、#54（共 3 篇）',
+          fields: [
+            { label: '操作', value: '公开发布文章' },
+            { label: '文章编号', value: '#62、#19、#54（共 3 篇）' },
+          ],
+        },
+      ],
     }),
   );
   hitlParser.finish();

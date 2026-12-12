@@ -30,12 +30,18 @@ def tools_for_role(
     client: BlogV1Client | None = None,
     semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
     extra_tools: Sequence[BaseTool] = (),
+    iot_enabled: bool | None = None,
 ) -> list[BaseTool]:
     """Return the fixed tool menu authorized for `role`."""
     if role is Role.ZAKO:
         return []
     http_client = client or BlogV1Client()
-    tools: list[BaseTool] = build_public_tools(http_client, semantic_search=semantic_search)
+    tools: list[BaseTool] = build_public_tools(
+        http_client,
+        role=role,
+        iot_enabled=iot_enabled,
+        semantic_search=semantic_search,
+    )
     if role.is_authenticated:
         tools.extend(build_me_tools(http_client))
     if role.is_admin:

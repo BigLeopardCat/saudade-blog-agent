@@ -180,6 +180,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                 const reply = createReplyState();
                 let completed = false;
                 let programCmds = [];
+                let roundHasApproval = false;
                 const { applyCmd, execAgentCommands } = createCommandDispatcher({
                     browserActions, roundConvId, msg, processFrom: () => div, appearance, navConfirm,
                 });
@@ -312,22 +313,47 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                 return true;
                             }
                             if (type === 'approval_request') {
+                                roundHasApproval = true;
+                                if (div && !div.dataset.mid)
+                                    div.dataset.mid = roundId;
                                 const items = Array.isArray(data.items) ? data.items : [];
+                                const fields = [];
+                                items.forEach((item, idx) => {
+                                    const rowFields = Array.isArray(item?.fields)
+                                        ? item.fields.filter(f => f && typeof f.label === 'string' && f.label && typeof f.value === 'string')
+                                        : [];
+                                    if (rowFields.length) {
+                                        if (items.length > 1) {
+                                            fields.push({
+                                                label: `操作 ${idx + 1}`,
+                                                value: String(item.summary || rowFields[0].value),
+                                            });
+                                        }
+                                        for (const f of rowFields) {
+                                            if (items.length > 1 && f.label === '操作')
+                                                continue;
+                                            fields.push({ label: f.label.slice(0, 80), value: f.value });
+                                        }
+                                    }
+                                    else {
+                                        fields.push({
+                                            label: items.length > 1 ? `操作 ${idx + 1}` : '操作',
+                                            value: String(item?.summary || item?.tool || ('操作 ' + (idx + 1))),
+                                        });
+                                    }
+                                });
                                 const askCard = {
                                     id: 'v2-' + (items[0]?.call_id || roundId),
                                     token: 'hitl-v2',
                                     v2: true,
+                                    anchor_id: div?.dataset.mid || roundId,
+                                    anchor_turn_id: roundState.turnId,
                                     q: data.title || '以下高风险操作需要你确认后才执行：',
                                     opts: [
                                         { value: 'yes', label: '确认执行' },
                                         { value: 'no', label: '取消操作' },
                                     ],
-                                    details: {
-                                        fields: items.map((item, idx) => ({
-                                            label: String(item.tool || ('操作 ' + (idx + 1))),
-                                            value: String(item.summary || JSON.stringify(item.args || {})),
-                                        })),
-                                    },
+                                    details: { fields },
                                 };
                                 if (approval.receive(askCard, roundConvId, div)) {
                                     syncAsk();
@@ -389,6 +415,13 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                     }
                     else if (programCmds.some(command => command.task_id)) {
                         div.dataset.clientAction = 'pending';
+                        delete ctx.state.live[roundId];
+                    }
+                    else if (roundHasApproval && div) {
+                        div.dataset.mid = div.dataset.mid || roundId;
+                        div.dataset.finished = '1';
+                        div.dataset.approvalAnchor = '1';
+                        div.classList.add('chat-approval-anchor');
                         delete ctx.state.live[roundId];
                     }
                     else {

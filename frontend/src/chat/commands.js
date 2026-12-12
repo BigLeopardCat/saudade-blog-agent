@@ -22,10 +22,8 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
                 navUrl = window.location.origin + navUrl;
             const isDirect = c.mode !== 'confirm';
             const BLOG_ROUTES = [
-                /^\/$/, /^\/about\/?$/, /^\/articles?\/?$/, /^\/archive\/?$/,
-                /^\/categories\/?$/, /^\/tags\/?$/, /^\/talks?\/?$/, /^\/board\/?$/,
-                /^\/graph\/?$/, /^\/guestbook\/?$/, /^\/times\/?$/, /^\/login\/?$/,
-                /^\/dashboard/, /^\/category\//, /^\/article\//, /^\/device-console\/?/,
+                /^\/$/, /^\/about\/?$/, /^\/guestbook\/?$/, /^\/talk\/?$/, /^\/times\/?$/, /^\/login\/?$/,
+                /^\/dashboard/, /^\/category\//, /^\/article\//, /^\/device-console\/?$/,
             ];
             const navPath = (() => {
                 try {

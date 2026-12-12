@@ -92,7 +92,7 @@
       const nodes = [...messages.querySelectorAll('.chat-msg.agent')];
       const candidates = turn ? ctx.state.items.filter(item => item.type === 'agent' && item.turn_id === turn) : [];
       const anchor = nodes.find(node => id && node.dataset.mid === id)
-        || (candidates.length === 1 && nodes.find(node => node.dataset.mid === candidates[0].id));
+        || (!id && candidates.length === 1 && nodes.find(node => node.dataset.mid === candidates[0].id));
       if (anchor) owners.set(ask.id, anchor);
       return anchor || null;
     };
@@ -357,9 +357,11 @@
       const ttl = Number.isFinite(data.server_time) ? (data.exp - data.server_time) * 1000 : null;
       const deadline = ttl === null ? undefined : performance.now() + Math.max(0, ttl);
       const previous = currentAsk?.id === data.id ? currentAsk.expiresAt : undefined;
-      currentAsk = { ...data, convId, anchor_id: row?.anchor_id,
-        anchor_turn_id: row?.anchor_turn_id || (data.task_id && ctx.state.activeRound?.taskId === data.task_id
-          ? ctx.state.activeRound.turnId : data.task_id),
+      currentAsk = { ...data, convId,
+        anchor_id: row?.anchor_id || data.anchor_id || anchor?.dataset?.mid,
+        anchor_turn_id: row?.anchor_turn_id || data.anchor_turn_id
+          || (data.task_id && ctx.state.activeRound?.taskId === data.task_id
+            ? ctx.state.activeRound.turnId : data.task_id),
         selected: currentAsk?.id === data.id ? currentAsk.selected : row?.selected,
         expiresAt: Number.isFinite(previous) && Number.isFinite(deadline)
           ? Math.min(previous, deadline) : deadline };

@@ -88,11 +88,17 @@ def test_user_turn_context_and_proposal_formatting() -> None:
             {
                 "id": "c1",
                 "name": "admin_manage_article",
-                "args": {"action": "delete", "article_ids": [42]},
+                "args": {"action": "publish", "article_ids": [62, 19, 54]},
             }
         ]
     )
     payload = proposal.to_dict()
     assert payload["kind"] == "hitl_approval"
     assert len(payload["items"]) == 1
-    assert "delete" in payload["items"][0]["summary"]
+    assert "admin_manage_article(" not in payload["title"]
+    assert "公开发布文章" in payload["title"]
+    item = payload["items"][0]
+    assert "公开发布文章" in item["summary"]
+    assert "#62、#19、#54" in item["summary"]
+    assert all("admin_manage_article" not in f["label"] for f in item["fields"])
+    assert any(f["label"] == "文章编号" and "#62、#19、#54" in f["value"] for f in item["fields"])

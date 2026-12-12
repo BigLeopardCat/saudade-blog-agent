@@ -42,6 +42,8 @@ class EvalCase:
     expect_interrupt: bool
     page_context: dict[str, Any] | None = None
     expect_client_action: str | None = None
+    expect_client_path: str | None = None
+    forbidden_client_paths: list[str] = field(default_factory=list)
     min_tool_calls: int = 0
     resume_decision: str | None = None
     expect_backend_write: bool | None = None
@@ -85,6 +87,8 @@ def load_cases(path: Path = DEFAULT_CASES_PATH) -> list[EvalCase]:
                 expect_interrupt=bool(raw.get("expect_interrupt", False)),
                 page_context=raw.get("page_context"),
                 expect_client_action=raw.get("expect_client_action"),
+                expect_client_path=raw.get("expect_client_path"),
+                forbidden_client_paths=list(raw.get("forbidden_client_paths", [])),
                 min_tool_calls=int(raw.get("min_tool_calls", 0)),
                 resume_decision=raw.get("resume_decision"),
                 expect_backend_write=raw.get("expect_backend_write"),
@@ -117,6 +121,8 @@ class _StreamTrace:
     llm_rounds: int = 0
     tool_calls: list[str] = field(default_factory=list)
     client_actions: list[str] = field(default_factory=list)
+    client_paths: list[str] = field(default_factory=list)
+    proposals: list[dict[str, Any]] = field(default_factory=list)
     reply_chunks: list[str] = field(default_factory=list)
     interrupted: bool = False
     first_event_s: float | None = None
@@ -158,6 +164,10 @@ async def _consume_stream(
 def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None:
     if "__interrupt__" in data:
         trace.interrupted = True
+        for intr in data["__interrupt__"] or ():
+            val = getattr(intr, "value", intr)
+            if isinstance(val, dict):
+                trace.proposals.append(val)
         if trace.first_event_s is None:
             trace.first_event_s = time.perf_counter() - t0
         return
@@ -178,6 +188,9 @@ def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None
                 kind = act.get("action") or act.get("type")
                 if kind:
                     trace.client_actions.append(str(kind))
+                path = act.get("path")
+                if path:
+                    trace.client_paths.append(str(path))
 
 
 def _evaluate_outcome(
@@ -205,6 +218,23 @@ def _evaluate_outcome(
         failures.append(
             f"missing client_action {case.expect_client_action} (got={trace.client_actions})"
         )
+    if case.expect_client_path and case.expect_client_path not in trace.client_paths:
+        failures.append(
+            f"missing client_path {case.expect_client_path} (got={trace.client_paths})"
+        )
+    for bad_path in case.forbidden_client_paths:
+        if bad_path in trace.client_paths:
+            failures.append(f"forbidden client_path emitted: {bad_path}")
+    for proposal in trace.proposals:
+        title = str(proposal.get("title") or "")
+        if "admin_" in title or "my_action(" in title:
+            failures.append(f"raw tool dump in proposal title: {title}")
+        for item in proposal.get("items", []):
+            if not item.get("fields"):
+                failures.append(f"missing structured fields in proposal item: {item}")
+            for f in item.get("fields", []):
+                if "admin_" in str(f.get("label", "")):
+                    failures.append(f"raw identifier in field label: {f}")
     failures.extend(_evaluate_writes_and_reply(case, trace, recorder))
     return failures
 
@@ -236,7 +266,12 @@ async def run_case(
     role = _role_from_str(case.role)
     recorder = MockHostRecorder(inject_error_path=case.inject_error_path)
     client = BlogV1Client(base_url="http://mock.local", transport=recorder.build_transport())
-    tools = tools_for_role(role, client=client, semantic_search=mock_semantic_search)
+    tools = tools_for_role(
+        role,
+        client=client,
+        semantic_search=mock_semantic_search,
+        iot_enabled=True,
+    )
     graph = build_graph(model=model, tools=tools, role=role, checkpointer=MemorySaver())
     caller = CallerIdentity(
         uid=1 if role is Role.ADMIN else (7 if role is Role.USER else 0),
@@ -273,6 +308,7 @@ async def run_case(
         trace.llm_rounds += resumed.llm_rounds
         trace.tool_calls.extend(resumed.tool_calls)
         trace.client_actions.extend(resumed.client_actions)
+        trace.client_paths.extend(resumed.client_paths)
         trace.reply_chunks.extend(resumed.reply_chunks)
     total_s = time.perf_counter() - t0
 

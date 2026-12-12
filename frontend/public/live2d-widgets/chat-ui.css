@@ -737,6 +737,7 @@
 #waifu-chat .chat-confirmation-fields dt { color: var(--chat-muted); }
 #waifu-chat .chat-confirmation-fields dd { margin: 0; min-width: 0; white-space: pre-wrap;
   overflow-wrap: anywhere; }
+#waifu-chat .chat-msg.agent.chat-approval-anchor .chat-approval-result { margin-top: 2px; }
 #waifu-chat .chat-confirmation-section { margin-top: 12px; min-width: 0; }
 #waifu-chat .chat-confirmation-body { margin-top: 6px; white-space: normal; overflow-wrap: anywhere; }
 #waifu-chat .chat-confirmation-body.plain { white-space: pre-wrap; }

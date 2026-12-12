@@ -5,28 +5,99 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
+from agent.v2.state import Role
+from config.settings import settings
 
 # Short articles fit directly into one tool result; longer ones default to outline + section reads.
 AUTO_FULL_TEXT_CHARS = 6000
 MAX_SECTION_CHARS = 8000
 
-_VALID_ROUTES: dict[str, str] = {
+_PUBLIC_ROUTES: dict[str, str] = {
     "home": "/",
-    "articles": "/articles",
-    "archive": "/archive",
-    "categories": "/categories",
-    "tags": "/tags",
-    "talks": "/talks",
-    "guestbook": "/board",
+    "index": "/",
+    "首页": "/",
     "about": "/about",
-    "graph": "/graph",
+    "关于": "/about",
+    "talk": "/talk",
+    "talks": "/talk",
+    "说说": "/talk",
+    "碎碎念": "/talk",
+    "times": "/times",
+    "timeline": "/times",
+    "archive": "/times",
+    "时光轴": "/times",
+    "归档": "/times",
+    "guestbook": "/guestbook",
+    "board": "/guestbook",
+    "留言板": "/guestbook",
+    "河灯": "/guestbook",
+    "login": "/login",
+    "登录": "/login",
 }
+
+_IOT_ROUTE = "/device-console/"
+_IOT_ALIASES: dict[str, str] = {
+    "device-console": _IOT_ROUTE,
+    "device_console": _IOT_ROUTE,
+    "iot": _IOT_ROUTE,
+    "console": _IOT_ROUTE,
+    "物联网": _IOT_ROUTE,
+    "物联网控制台": _IOT_ROUTE,
+    "设备控制台": _IOT_ROUTE,
+}
+
+_ADMIN_ROUTES: dict[str, str] = {
+    "dashboard": "/dashboard",
+    "admin": "/dashboard",
+    "后台": "/dashboard",
+    "管理后台": "/dashboard",
+    "管理首页": "/dashboard",
+    "analytics": "/dashboard/analytics",
+    "stats": "/dashboard/analytics",
+    "数据看板": "/dashboard/analytics",
+    "看板": "/dashboard/analytics",
+    "统计": "/dashboard/analytics",
+    "notes": "/dashboard/notes",
+    "文章管理": "/dashboard/notes",
+    "newnote": "/dashboard/notes/newnote",
+    "new-article": "/dashboard/notes/newnote",
+    "写文章": "/dashboard/notes/newnote",
+    "新建文章": "/dashboard/notes/newnote",
+    "categories": "/dashboard/notes/allcategorize",
+    "allcategorize": "/dashboard/notes/allcategorize",
+    "分类管理": "/dashboard/notes/allcategorize",
+    "tags": "/dashboard/notes/alltags",
+    "alltags": "/dashboard/notes/alltags",
+    "标签管理": "/dashboard/notes/alltags",
+    "comments": "/dashboard/comments",
+    "审核": "/dashboard/comments",
+    "评论审核": "/dashboard/comments",
+    "albums": "/dashboard/albums",
+    "相册": "/dashboard/albums",
+    "相册管理": "/dashboard/albums",
+    "users": "/dashboard/users",
+    "用户管理": "/dashboard/users",
+    "announcement": "/dashboard/announcement",
+    "公告管理": "/dashboard/announcement",
+    "usercontrol": "/dashboard/usercontrol",
+    "账号管理": "/dashboard/usercontrol",
+    "权限管理": "/dashboard/usercontrol",
+}
+
+_PUBLIC_EXACT_PATHS = frozenset(_PUBLIC_ROUTES.values())
+_ADMIN_EXACT_PATHS = frozenset(_ADMIN_ROUTES.values())
+_PUBLIC_DYNAMIC_PATTERNS = (
+    re.compile(r"^/article/\d+$"),
+    re.compile(r"^/category/\d+$"),
+)
+_ADMIN_DYNAMIC_PATTERNS = (re.compile(r"^/dashboard/notes/newnote/\d+$"),)
 
 
 class SearchArticlesArgs(BaseModel):
@@ -71,7 +142,8 @@ class PageActionArgs(BaseModel):
     target: str = Field(
         ...,
         description=(
-            "动作目标：navigate 传路径如 /about、/article/42 或 home/archive/guestbook；"
+            "动作目标：navigate 传真实站内路径如 /、/about、/talk、/times、/guestbook、"
+            "/article/42、/category/1、/device-console/ 或管理员路径 /dashboard/analytics；"
             "theme 传 dark/light/toggle；effect 传 sakura/rain/snow/off；"
             "scroll 传 top/bottom。"
         ),
@@ -192,13 +264,86 @@ def _format_site_overview(data: dict[str, Any]) -> str:
     return "\n\n".join(sections) if sections else "未查到站点信息。"
 
 
-def _resolve_navigation_path(target: str) -> str | None:
+def _describe_available_routes(*, is_admin: bool, iot_enabled: bool) -> str:
+    routes = [
+        "/（首页）",
+        "/about（关于）",
+        "/talk（说说）",
+        "/times（时光轴）",
+        "/guestbook（留言板）",
+        "/article/<id>（文章详情）",
+        "/category/<id>（分类页）",
+        "/login（登录）",
+    ]
+    if iot_enabled:
+        routes.append("/device-console/（物联网控制台）")
+    if is_admin:
+        routes.extend([
+            "/dashboard（管理首页）",
+            "/dashboard/analytics（数据看板）",
+            "/dashboard/notes（文章管理）",
+            "/dashboard/notes/newnote（新建文章）",
+            "/dashboard/notes/allcategorize（分类管理）",
+            "/dashboard/notes/alltags（标签管理）",
+            "/dashboard/comments（评论审核）",
+            "/dashboard/albums（相册管理）",
+            "/dashboard/users（用户管理）",
+            "/dashboard/announcement（公告管理）",
+            "/dashboard/usercontrol（账号权限）",
+        ])
+    return "、".join(routes)
+
+
+def _resolve_navigation_path(
+    target: str,
+    *,
+    is_admin: bool = False,
+    iot_enabled: bool = True,
+) -> tuple[str | None, str]:
+    """Resolve and strictly authorize an internal blog route."""
     cleaned = target.strip()
-    if cleaned.lower() in _VALID_ROUTES:
-        return _VALID_ROUTES[cleaned.lower()]
-    if cleaned.startswith("/") and not cleaned.startswith("//") and ".." not in cleaned:
-        return cleaned
-    return None
+    if not cleaned:
+        return None, "invalid"
+
+    lowered = cleaned.lower()
+    if lowered in _PUBLIC_ROUTES:
+        return _PUBLIC_ROUTES[lowered], "ok"
+    if lowered in _IOT_ALIASES:
+        return (_IOT_ROUTE, "ok") if iot_enabled else (None, "iot_disabled")
+    if lowered in _ADMIN_ROUTES:
+        return (_ADMIN_ROUTES[lowered], "ok") if is_admin else (None, "admin_forbidden")
+
+    if not cleaned.startswith("/") or cleaned.startswith("//") or ".." in cleaned:
+        return None, "invalid"
+
+    parsed = urlsplit(cleaned)
+    if parsed.scheme or parsed.netloc:
+        return None, "invalid"
+
+    raw_path = parsed.path
+    suffix = f"?{parsed.query}" if parsed.query else ""
+    if parsed.fragment:
+        suffix += f"#{parsed.fragment}"
+
+    if raw_path in {"/device-console", "/device-console/"}:
+        if not iot_enabled:
+            return None, "iot_disabled"
+        return f"{_IOT_ROUTE}{suffix}", "ok"
+
+    normalized = "/" if raw_path == "/" else raw_path.rstrip("/")
+    if normalized in _PUBLIC_EXACT_PATHS or any(
+        p.match(normalized) for p in _PUBLIC_DYNAMIC_PATTERNS
+    ):
+        return f"{normalized}{suffix}", "ok"
+
+    if normalized in _ADMIN_EXACT_PATHS or any(
+        p.match(normalized) for p in _ADMIN_DYNAMIC_PATTERNS
+    ):
+        if not is_admin:
+            return None, "admin_forbidden"
+        return f"{normalized}{suffix}", "ok"
+
+    return None, "invalid"
 
 
 async def _run_search_articles(
@@ -320,11 +465,20 @@ async def _run_page_action(
     *,
     action: Literal["navigate", "theme", "effect", "scroll"],
     target: str,
+    is_admin: bool = False,
+    iot_enabled: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     if action == "navigate":
-        path = _resolve_navigation_path(target)
+        path, status = _resolve_navigation_path(
+            target, is_admin=is_admin, iot_enabled=iot_enabled
+        )
         if path is None:
-            return f"不支持的站内路径：{target}", {}
+            available = _describe_available_routes(is_admin=is_admin, iot_enabled=iot_enabled)
+            if status == "iot_disabled":
+                return f"当前站点未开启物联网控制台（/device-console/）。可用页面：{available}", {}
+            if status == "admin_forbidden":
+                return f"当前角色无权访问管理后台路径：{target}。可用页面：{available}", {}
+            return f"不支持或不存在的站内路径：{target}。请改用真实路径：{available}", {}
         return (
             f"已发送页面跳转指令：{path}",
             {"client_action": {"action": "navigate", "path": path}},
@@ -357,9 +511,13 @@ async def _run_page_action(
 def build_public_tools(
     client: BlogV1Client,
     *,
+    role: Role = Role.VISITOR,
+    iot_enabled: bool | None = None,
     semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
 ) -> list[BaseTool]:
     """Build the 4 core public/visitor tools with flat schemas and Markdown outputs."""
+    is_admin = role.is_admin
+    resolved_iot = settings.iot_enabled if iot_enabled is None else iot_enabled
 
     async def search_articles(
         config: RunnableConfig,
@@ -407,7 +565,14 @@ def build_public_tools(
         action: Literal["navigate", "theme", "effect", "scroll"],
         target: str,
     ) -> tuple[str, dict[str, Any]]:
-        return await _run_page_action(action=action, target=target)
+        return await _run_page_action(
+            action=action,
+            target=target,
+            is_admin=is_admin,
+            iot_enabled=resolved_iot,
+        )
+
+    available_routes = _describe_available_routes(is_admin=is_admin, iot_enabled=resolved_iot)
 
     return [
         StructuredTool.from_function(
@@ -433,6 +598,7 @@ def build_public_tools(
             name="page_action",
             description=(
                 "直接执行浏览器页面跳转、明暗主题切换、滚动到顶部/底部或樱花/雨雪特效，无需用户确认。"
+                f"当前可用站内跳转路径：{available_routes}。"
             ),
             args_schema=PageActionArgs,
             response_format="content_and_artifact",

@@ -11,6 +11,7 @@ import pytest
 
 from agent.v2.client import BlogV1Client
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
+from agent.v2.state import Role
 from agent.v2.tools.public import build_public_tools, extract_section
 
 
@@ -91,27 +92,95 @@ async def test_search_and_read_article_return_clean_markdown() -> None:
 
 @pytest.mark.anyio
 async def test_page_action_emits_client_action_artifact() -> None:
-    tools = {t.name: t for t in build_public_tools(_mock_client(lambda r: httpx.Response(200)))}
-    nav = await tools["page_action"].ainvoke(
-        {
-            "name": "page_action",
-            "args": {"action": "navigate", "target": "about"},
-            "id": "p1",
-            "type": "tool_call",
-        }
-    )
-    assert nav.artifact == {"client_action": {"action": "navigate", "path": "/about"}}
+    visitor_tools = {
+        t.name: t
+        for t in build_public_tools(
+            _mock_client(lambda r: httpx.Response(200)),
+            role=Role.VISITOR,
+            iot_enabled=True,
+        )
+    }
+    for idx, (target, expected_path) in enumerate(
+        [
+            ("about", "/about"),
+            ("/talk", "/talk"),
+            ("/times", "/times"),
+            ("/guestbook", "/guestbook"),
+            ("/article/42", "/article/42"),
+            ("/category/3", "/category/3"),
+            ("/device-console", "/device-console/"),
+            ("物联网控制台", "/device-console/"),
+        ]
+    ):
+        res = await visitor_tools["page_action"].ainvoke(
+            {
+                "name": "page_action",
+                "args": {"action": "navigate", "target": target},
+                "id": f"p{idx}",
+                "type": "tool_call",
+            }
+        )
+        assert res.artifact == {"client_action": {"action": "navigate", "path": expected_path}}
 
-    bad = await tools["page_action"].ainvoke(
+    for idx, bad_target in enumerate(
+        [
+            "//evil.example",
+            "/iot",
+            "/admin/dashboard",
+            "/articles",
+            "/graph",
+            "/dashboard/analytics",
+        ]
+    ):
+        bad = await visitor_tools["page_action"].ainvoke(
+            {
+                "name": "page_action",
+                "args": {"action": "navigate", "target": bad_target},
+                "id": f"b{idx}",
+                "type": "tool_call",
+            }
+        )
+        assert bad.artifact == {}, f"{bad_target} should not emit client_action"
+        assert "不支持" in bad.content or "无权" in bad.content
+
+    no_iot_tools = {
+        t.name: t
+        for t in build_public_tools(
+            _mock_client(lambda r: httpx.Response(200)),
+            role=Role.VISITOR,
+            iot_enabled=False,
+        )
+    }
+    iot_disabled = await no_iot_tools["page_action"].ainvoke(
         {
             "name": "page_action",
-            "args": {"action": "navigate", "target": "//evil.example"},
-            "id": "p2",
+            "args": {"action": "navigate", "target": "/device-console/"},
+            "id": "p-iot-off",
             "type": "tool_call",
         }
     )
-    assert bad.artifact == {}
-    assert "不支持" in bad.content
+    assert iot_disabled.artifact == {}
+    assert "未开启" in iot_disabled.content
+
+    admin_tools = {
+        t.name: t
+        for t in build_public_tools(
+            _mock_client(lambda r: httpx.Response(200)),
+            role=Role.ADMIN,
+            iot_enabled=True,
+        )
+    }
+    admin_nav = await admin_tools["page_action"].ainvoke(
+        {
+            "name": "page_action",
+            "args": {"action": "navigate", "target": "/dashboard/analytics"},
+            "id": "p-admin",
+            "type": "tool_call",
+        }
+    )
+    assert admin_nav.artifact == {
+        "client_action": {"action": "navigate", "path": "/dashboard/analytics"}
+    }
 
 
 def test_extract_section_ignores_code_fences() -> None:
