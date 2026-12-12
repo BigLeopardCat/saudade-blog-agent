@@ -176,7 +176,7 @@ def build_admin_report_tools(client: BlogV1Client) -> list[BaseTool]:
     async def admin_diagnostics(config: RunnableConfig) -> str:
         res = await client.get("/api/v1/admin/diagnostics", config=config)
         if not res.ok:
-            return res.format_error()
+            return f"获取服务器诊断失败：{res.error_message}"
         return _format_diagnostics(res.data if isinstance(res.data, dict) else {})
 
     async def admin_report(
@@ -190,7 +190,7 @@ def build_admin_report_tools(client: BlogV1Client) -> list[BaseTool]:
             config=config,
         )
         if not res.ok:
-            return res.format_error()
+            return f"获取后台报表失败：{res.error_message}"
         return _format_report(kind, res.data if isinstance(res.data, dict) else {})
 
     return [
