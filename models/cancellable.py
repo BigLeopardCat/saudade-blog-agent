@@ -14,8 +14,20 @@ class CancellableModel(BaseChatModel):
         billing = from_usage(chunk.get("usage"))
         # Preserve the provider extension outside message content and replay parameters.
         if generation is not None and billing:
-            generation = generation.model_copy(update={"generation_info": {
-                **(generation.generation_info or {}), "provider_billing": billing}})
+            msg = generation.message
+            response_metadata = {
+                **(getattr(msg, "response_metadata", None) or {}),
+                "provider_billing": billing,
+            }
+            generation = generation.model_copy(
+                update={
+                    "message": msg.model_copy(update={"response_metadata": response_metadata}),
+                    "generation_info": {
+                        **(generation.generation_info or {}),
+                        "provider_billing": billing,
+                    },
+                }
+            )
         return generation
 
     def _stream(self, messages, stop=None, run_manager=None, **kwargs):

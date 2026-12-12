@@ -93,6 +93,7 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
         "temperature": kwargs.pop("temperature", settings.llm_temperature),
         "max_tokens": kwargs.pop("max_tokens", settings.llm_max_tokens),
         "streaming": kwargs.pop("streaming", settings.llm_streaming),
+        "stream_usage": kwargs.pop("stream_usage", True),
         "verbose": kwargs.pop("verbose", settings.agent_verbose),
         # Bound stalled upstream requests even outside the application deadline.
         "timeout": kwargs.pop("timeout", settings.llm_timeout),

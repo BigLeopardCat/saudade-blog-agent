@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -26,8 +28,9 @@ from agent.v2.prompt import format_user_turn
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.state import CallerIdentity
 from agent.v2.tools import tools_for_role
-from agent.v2.trace import TurnTrace, record_v2_trace
+from agent.v2.trace import TurnTrace, record_v2_trace, write_trace_sync
 from config.settings import settings
+from models.session import session_scope
 
 logger = logging.getLogger(__name__)
 
@@ -140,14 +143,13 @@ def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
     return frames, False
 
 
-async def _stream_graph(
-    runtime: V2Runtime,
-    caller: CallerIdentity,
-    graph_input: Any,
-    *,
-    kind: str = "stream",
-    message_preview: str = "",
-) -> AsyncIterator[str]:
+def _provider_session_key(caller: CallerIdentity) -> str:
+    """Stable, opaque routing key partitioned by `(uid, role, conversation_id)`."""
+    raw = f"saudade-v2:{caller.uid}:{caller.role.value}:{caller.conversation_id}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
     extra = runtime.extensions.tools_for(caller.role, runtime.client)
     tools = tools_for_role(
         caller.role,
@@ -155,12 +157,26 @@ async def _stream_graph(
         semantic_search=runtime.semantic_search,
         extra_tools=extra,
     )
-    graph = build_graph(
-        model=runtime.get_model(),
+    with session_scope(_provider_session_key(caller)):
+        model = runtime.get_model()
+    return build_graph(
+        model=model,
         tools=tools,
         role=caller.role,
         checkpointer=runtime.checkpointer,
     )
+
+
+async def _stream_graph(
+    runtime: V2Runtime,
+    caller: CallerIdentity,
+    graph_input: Any,
+    *,
+    kind: str = "stream",
+    message_preview: str = "",
+    hitl_decision: str | None = None,
+) -> AsyncIterator[str]:
+    graph = _build_turn_graph(runtime, caller)
     config: RunnableConfig = {
         "configurable": {
             "thread_id": caller.thread_id,
@@ -179,14 +195,15 @@ async def _stream_graph(
         kind=kind,
         message_preview=message_preview,
         model=settings.active_llm_model,
+        hitl_decision=hitl_decision,
     )
     reply_chunks: list[str] = []
     interrupted = False
-
-    yield _sse("accepted", {"thread_id": caller.thread_id})
+    cancelled = False
 
     stream_modes: list[StreamMode] = ["messages", "updates"]
     try:
+        yield _sse("accepted", {"thread_id": caller.thread_id})
         async for item in graph.astream(
             graph_input,
             config=config,
@@ -213,6 +230,10 @@ async def _stream_graph(
                 interrupted = interrupted or did_interrupt
                 for frame in frames:
                     yield frame
+    except (asyncio.CancelledError, GeneratorExit):
+        cancelled = True
+        trace.status = "cancelled"
+        raise
     except Exception as exc:
         trace.status = "error"
         trace.error = f"{type(exc).__name__}: {exc}"[:300]
@@ -221,7 +242,10 @@ async def _stream_graph(
         yield _sse("error", err_payload)
         return
     finally:
-        await record_v2_trace(trace)
+        if cancelled:
+            write_trace_sync(trace.to_record())
+        else:
+            await record_v2_trace(trace)
 
     if not interrupted:
         yield _sse("done", {"reply": "".join(reply_chunks)})
@@ -259,6 +283,7 @@ async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> Str
             resume_cmd,
             kind="approval",
             message_preview=f"decision={body.decision}",
+            hitl_decision=body.decision,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

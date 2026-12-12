@@ -20,17 +20,45 @@ from config.settings import settings
 
 logger = logging.getLogger(__name__)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
+_REJECT_PREFIX = "用户取消了本次操作"
 
 
 def _extract_usage(msg: AIMessage) -> tuple[int, int, int]:
     usage = getattr(msg, "usage_metadata", None)
-    if not isinstance(usage, dict):
+    if isinstance(usage, dict):
+        inp = int(usage.get("input_tokens") or 0)
+        out = int(usage.get("output_tokens") or 0)
+        details = usage.get("input_token_details")
+        cached = int(details.get("cache_read") or 0) if isinstance(details, dict) else 0
+        if inp or out or cached:
+            return inp, out, cached
+
+    meta = getattr(msg, "response_metadata", None)
+    token_usage = meta.get("token_usage") if isinstance(meta, dict) else None
+    if not isinstance(token_usage, dict):
         return 0, 0, 0
-    inp = int(usage.get("input_tokens") or 0)
-    out = int(usage.get("output_tokens") or 0)
-    details = usage.get("input_token_details")
-    cached = int(details.get("cache_read") or 0) if isinstance(details, dict) else 0
+    inp = int(token_usage.get("prompt_tokens") or 0)
+    out = int(token_usage.get("completion_tokens") or 0)
+    prompt_details = token_usage.get("prompt_tokens_details")
+    fallback_cached = (
+        prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else 0
+    )
+    cached = int(token_usage.get("prompt_cache_hit_tokens") or fallback_cached or 0)
     return inp, out, cached
+
+
+def _extract_billing(msg: AIMessage) -> dict[str, Any]:
+    meta = getattr(msg, "response_metadata", None)
+    if not isinstance(meta, dict):
+        return {}
+    billing = meta.get("provider_billing")
+    return billing if isinstance(billing, dict) else {}
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
 
 
 @dataclass
@@ -44,11 +72,13 @@ class TurnTrace:
     kind: str
     message_preview: str
     model: str
+    hitl_decision: str | None = None
     trace_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
     started_at: str = field(
         default_factory=lambda: datetime.now(_SHANGHAI).isoformat(timespec="seconds")
     )
     _t0: float = field(default_factory=time.monotonic)
+    first_event_ms: int | None = None
     ttft_ms: int | None = None
     rounds: int = 0
     reply_chars: int = 0
@@ -57,10 +87,18 @@ class TurnTrace:
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
+    provider_billing_source: str | None = None
+    provider_cost_usd: float | None = None
+    provider_list_cost_usd: float | None = None
     status: str = "ok"
     error: str | None = None
 
+    def _mark_first_event(self) -> None:
+        if self.first_event_ms is None:
+            self.first_event_ms = int((time.monotonic() - self._t0) * 1000)
+
     def mark_token(self, text: str) -> None:
+        self._mark_first_event()
         if self.ttft_ms is None:
             self.ttft_ms = int((time.monotonic() - self._t0) * 1000)
         self.reply_chars += len(text)
@@ -75,9 +113,10 @@ class TurnTrace:
         for node_name in ("tools", "approval"):
             node_update = data.get(node_name)
             if isinstance(node_update, dict):
-                self._record_tool_update(node_update)
+                self._record_tool_update(node_name, node_update)
 
     def _record_interrupt(self, interrupts: Any) -> None:
+        self._mark_first_event()
         self.status = "interrupted"
         proposal = interrupts[0].value if interrupts else {}
         if isinstance(proposal, dict):
@@ -86,6 +125,20 @@ class TurnTrace:
                 for item in proposal.get("items", [])
                 if isinstance(item, dict)
             )
+
+    def _accumulate_billing(self, msg: AIMessage) -> None:
+        billing = _extract_billing(msg)
+        if not billing:
+            return
+        source = billing.get("provider_billing_source")
+        if isinstance(source, str) and source:
+            self.provider_billing_source = source
+        cost = _as_float(billing.get("provider_cost_usd"))
+        if cost is not None:
+            self.provider_cost_usd = (self.provider_cost_usd or 0.0) + cost
+        list_cost = _as_float(billing.get("provider_list_cost_usd"))
+        if list_cost is not None:
+            self.provider_list_cost_usd = (self.provider_list_cost_usd or 0.0) + list_cost
 
     def _record_agent_update(self, agent_update: dict[str, Any]) -> None:
         self.rounds += 1
@@ -96,6 +149,9 @@ class TurnTrace:
             self.input_tokens += inp
             self.output_tokens += out
             self.cache_read_tokens += cached
+            self._accumulate_billing(msg)
+            if msg.tool_calls:
+                self._mark_first_event()
             for call in msg.tool_calls or []:
                 args = call.get("args")
                 arg_keys = sorted(args.keys()) if isinstance(args, dict) else []
@@ -108,18 +164,44 @@ class TurnTrace:
                     }
                 )
 
-    def _record_tool_update(self, node_update: dict[str, Any]) -> None:
+    def _resolve_tool_status(self, node_name: str, msg: ToolMessage) -> str:
+        raw = str(msg.status or "success")
+        if (
+            node_name == "approval"
+            and self.hitl_decision == "reject"
+            and raw == "error"
+            and isinstance(msg.content, str)
+            and msg.content.startswith(_REJECT_PREFIX)
+        ):
+            return "rejected"
+        return raw
+
+    def _record_tool_update(self, node_name: str, node_update: dict[str, Any]) -> None:
         for msg in node_update.get("messages", []):
             if isinstance(msg, ToolMessage):
-                self._mark_tool_status(msg.tool_call_id, str(msg.status or "success"))
+                status = self._resolve_tool_status(node_name, msg)
+                self._upsert_tool_status(
+                    call_id=str(msg.tool_call_id or ""),
+                    name=str(msg.name or ""),
+                    status=status,
+                )
 
-    def _mark_tool_status(self, call_id: str, status: str) -> None:
+    def _upsert_tool_status(self, *, call_id: str, name: str, status: str) -> None:
         for entry in self.tool_calls:
-            if entry["call_id"] == call_id:
+            if call_id and entry["call_id"] == call_id:
                 entry["status"] = status
                 return
+        self.tool_calls.append(
+            {
+                "call_id": call_id,
+                "name": name,
+                "arg_keys": [],
+                "status": status,
+            }
+        )
 
     def to_record(self) -> dict[str, Any]:
+        preview = " ".join(self.message_preview.split())[:160]
         return {
             "trace_id": self.trace_id,
             "thread_id": self.thread_id,
@@ -129,21 +211,32 @@ class TurnTrace:
             "kind": self.kind,
             "started_at": self.started_at,
             "duration_ms": int((time.monotonic() - self._t0) * 1000),
+            "first_event_ms": self.first_event_ms,
             "ttft_ms": self.ttft_ms,
             "rounds": self.rounds,
             "status": self.status,
             "model": self.model,
             "sha": os.getenv("DEPLOY_SHA", "")[:12],
-            "message_preview": self.message_preview[:160],
+            "message_preview": preview,
             "reply_chars": self.reply_chars,
             "tool_calls": [
                 {"name": t["name"], "arg_keys": t["arg_keys"], "status": t["status"]}
                 for t in self.tool_calls
             ],
             "hitl_tools": self.hitl_tools,
+            "hitl_decision": self.hitl_decision,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,
+            "provider_billing_source": self.provider_billing_source,
+            "provider_cost_usd": (
+                round(self.provider_cost_usd, 6) if self.provider_cost_usd is not None else None
+            ),
+            "provider_list_cost_usd": (
+                round(self.provider_list_cost_usd, 6)
+                if self.provider_list_cost_usd is not None
+                else None
+            ),
             "error": self.error,
         }
 
