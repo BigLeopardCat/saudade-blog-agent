@@ -19,7 +19,10 @@ from pydantic import BaseModel, Field
 
 from agent.api.authentication import verify_assertion_claims
 from agent.v2.client import BlogV1Client
+from agent.v2.extensions.registry import ExtensionRegistry
+from agent.v2.extensions.scheduler import SchedulerExtension
 from agent.v2.graph import build_graph
+from agent.v2.persistence import default_semantic_search
 from agent.v2.prompt import format_user_turn
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.state import CallerIdentity
@@ -52,10 +55,16 @@ class V2Runtime:
         model_factory: Callable[[], BaseChatModel] | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         client: BlogV1Client | None = None,
+        extensions: ExtensionRegistry | None = None,
+        semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
     ) -> None:
         self._model_factory = model_factory
         self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or MemorySaver()
         self.client = client or BlogV1Client()
+        self.extensions = extensions or ExtensionRegistry([SchedulerExtension()])
+        self.semantic_search = (
+            semantic_search if semantic_search is not None else default_semantic_search
+        )
 
     def get_model(self) -> BaseChatModel:
         if self._model_factory is not None:
@@ -128,7 +137,13 @@ async def _stream_graph(
     caller: CallerIdentity,
     graph_input: Any,
 ) -> AsyncIterator[str]:
-    tools = tools_for_role(caller.role, client=runtime.client)
+    extra = runtime.extensions.tools_for(caller.role, runtime.client)
+    tools = tools_for_role(
+        caller.role,
+        client=runtime.client,
+        semantic_search=runtime.semantic_search,
+        extra_tools=extra,
+    )
     graph = build_graph(
         model=runtime.get_model(),
         tools=tools,

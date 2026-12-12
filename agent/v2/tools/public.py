@@ -350,12 +350,12 @@ def build_public_tools(
     """Build the 4 core public/visitor tools with flat schemas and Markdown outputs."""
 
     async def search_articles(
+        config: RunnableConfig,
         query: str = "",
         category_id: int | None = None,
         tag: str = "",
         sort_by: Literal["latest", "views", "likes"] = "latest",
         limit: int = 5,
-        config: RunnableConfig | None = None,
     ) -> str:
         return await _run_search_articles(
             client,
@@ -370,9 +370,9 @@ def build_public_tools(
 
     async def read_article(
         article_id: int,
+        config: RunnableConfig,
         mode: Literal["auto", "outline", "full"] = "auto",
         section_title: str = "",
-        config: RunnableConfig | None = None,
     ) -> str:
         return await _run_read_article(
             client,
@@ -383,11 +383,11 @@ def build_public_tools(
         )
 
     async def browse_site(
+        config: RunnableConfig,
         resource: Literal[
             "all", "about", "taxonomy", "announcements", "talks", "guestbook"
         ] = "all",
         limit: int = 8,
-        config: RunnableConfig | None = None,
     ) -> str:
         return await _run_browse_site(client, resource=resource, limit=limit, config=config)
 

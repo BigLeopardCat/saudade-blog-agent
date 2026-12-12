@@ -1,7 +1,13 @@
 """Static, role-scoped tool registry for Saudade Agent v2.
 
-No `load_*_info_tools` dynamic loaders: every role receives a small, fixed tool list
-in deterministic order to maximize KV Prompt Cache prefix reuse.
+Total built-in tools:
+- Zako:    0
+- Visitor: 4 (search_articles, read_article, browse_site, page_action)
+- User:    7 (+ my_inbox, my_activity, my_action)
+- Admin:  15 (+ 8 consolidated admin tools)
+
+No `load_*_info_tools` dynamic loaders: every role receives a fixed, stable prefix
+to maximize KV Prompt Cache reuse on deepseek-v4.1-flash.
 """
 
 from __future__ import annotations
@@ -13,6 +19,8 @@ from langchain_core.tools import BaseTool
 
 from agent.v2.client import BlogV1Client
 from agent.v2.state import Role
+from agent.v2.tools.admin import build_admin_tools
+from agent.v2.tools.me import build_me_tools
 from agent.v2.tools.public import build_public_tools
 
 
@@ -28,7 +36,9 @@ def tools_for_role(
         return []
     http_client = client or BlogV1Client()
     tools: list[BaseTool] = build_public_tools(http_client, semantic_search=semantic_search)
-    # M3 will add `build_me_tools` (for authenticated users) and `build_admin_tools` (for admins)
-    # plus pluggable MCP/extension tools passed via `extra_tools`.
+    if role.is_authenticated:
+        tools.extend(build_me_tools(http_client))
+    if role.is_admin:
+        tools.extend(build_admin_tools(http_client))
     tools.extend(extra_tools)
     return tools
