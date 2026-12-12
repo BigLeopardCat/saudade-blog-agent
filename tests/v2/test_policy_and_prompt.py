@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from agent.stickers import STICKER_CATALOG, STICKER_NAMES
 from agent.v2.policy import build_proposal, classify_risk
 from agent.v2.prompt import build_system_prompt, format_user_turn
 from agent.v2.state import CallerIdentity, RiskTier, Role
@@ -72,6 +73,10 @@ def test_system_prompt_is_concise_and_static_per_role() -> None:
     assert "主人" in admin_prompt
     assert "杂鱼" in zako_prompt
     assert "page_action" not in zako_prompt
+    for prompt in (visitor_prompt, admin_prompt, zako_prompt):
+        assert STICKER_CATALOG in prompt
+        for name in STICKER_NAMES:
+            assert f":{name}:" in prompt
 
 
 def test_user_turn_context_and_proposal_formatting() -> None:

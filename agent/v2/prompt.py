@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from agent.stickers import STICKER_CATALOG, STICKER_NAMES
 from agent.v2.state import CallerIdentity, Role
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -53,13 +54,21 @@ _CHAT_ONLY_NOTE = (
     "若对方请求执行站内操作，简短说明权限限制即可。"
 )
 
+_STICKER_LIST = "、".join(f":{name}:" for name in STICKER_NAMES)
+_STICKER_GUIDE = (
+    f"\n\n内置表情：{_STICKER_LIST}（共24款）；"
+    f"写 {STICKER_CATALOG} 可展示全部。"
+    "有明显情绪或闲聊时可在句尾自然带1个短码（直接写出短码本身，勿套反引号、勿编造清单外名字），"
+    "中性查询与报错不强加。"
+)
+
 
 def build_system_prompt(role: Role) -> str:
     """Return a 100% deterministic, static System Prompt per role for maximal KV cache hits."""
     tone = _ROLE_TONE.get(role, _ROLE_TONE[Role.VISITOR])
     if role is Role.ZAKO:
-        return f"{_BASE_PERSONA}{tone}{_CHAT_ONLY_NOTE}"
-    return f"{_BASE_PERSONA}{tone}{_CORE_PRINCIPLES}"
+        return f"{_BASE_PERSONA}{tone}{_CHAT_ONLY_NOTE}{_STICKER_GUIDE}"
+    return f"{_BASE_PERSONA}{tone}{_CORE_PRINCIPLES}{_STICKER_GUIDE}"
 
 
 def format_user_turn(
