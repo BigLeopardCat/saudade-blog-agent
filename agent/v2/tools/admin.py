@@ -99,7 +99,7 @@ def _format_admin_list(resource: str, rows: list[dict[str, Any]]) -> str:
     if resource == "accounts":
         return "\n".join(
             f"- #{r.get('id')} {r.get('username')}（{r.get('nickname')}）"
-            f" | 角色: {r.get('role')} | 状态: {'正常' if r.get('status', 1) == 1 else '冻结'}"
+            f" | 角色: {r.get('role')} | 状态: {'正常' if r.get('status', 0) == 0 else '冻结'}"
             + (f" | 禁言至: {r['muted_until']}" if r.get("muted_until") else "")
             for r in rows
         )

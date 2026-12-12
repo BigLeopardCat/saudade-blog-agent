@@ -103,6 +103,28 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
             return httpx.Response(200, json={"data": {"affected": 1}})
         if req.url.path == "/api/v1/admin/accounts/9/action":
             return httpx.Response(200, json={"data": {"user_id": 9, "action": "mute"}})
+        if req.url.path == "/api/v1/admin/accounts":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 1,
+                            "username": "alice",
+                            "nickname": "Alice",
+                            "role": "user",
+                            "status": 0,
+                        },
+                        {
+                            "id": 2,
+                            "username": "bob",
+                            "nickname": "Bob",
+                            "role": "user",
+                            "status": 1,
+                        },
+                    ]
+                },
+            )
         return httpx.Response(200, json={"data": []})
 
     client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(handler))
@@ -111,6 +133,10 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
 
     overview = await tools["admin_overview"].ainvoke({"days": 7}, config=cfg)
     assert "近 7 天阅读量：980" in overview
+
+    accounts = await tools["admin_list_resources"].ainvoke({"resource": "accounts"}, config=cfg)
+    assert "alice（Alice） | 角色: user | 状态: 正常" in accounts
+    assert "bob（Bob） | 角色: user | 状态: 冻结" in accounts
 
     todo = await tools["admin_manage_todo"].ainvoke(
         {"action": "create", "text": "写 v2 复盘", "due_date": "2026-12-20"}, config=cfg
