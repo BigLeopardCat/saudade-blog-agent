@@ -10,11 +10,11 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.types import Command
+from langgraph.types import Command, StreamMode
 from pydantic import BaseModel, Field
 
 from agent.api.authentication import verify_assertion_claims
@@ -163,11 +163,12 @@ async def _stream_graph(
     reply_chunks: list[str] = []
     interrupted = False
 
+    stream_modes: list[StreamMode] = ["messages", "updates"]
     try:
         async for item in graph.astream(
             graph_input,
             config=config,
-            stream_mode=("messages", "updates"),
+            stream_mode=stream_modes,
         ):
             if not isinstance(item, tuple) or len(item) != 2:
                 continue
@@ -175,7 +176,7 @@ async def _stream_graph(
             if mode == "messages" and isinstance(data, tuple) and len(data) == 2:
                 chunk, metadata = data
                 if (
-                    isinstance(chunk, AIMessageChunk)
+                    isinstance(chunk, AIMessage)
                     and isinstance(metadata, dict)
                     and metadata.get("langgraph_node") == "agent"
                     and isinstance(chunk.content, str)

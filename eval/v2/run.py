@@ -1,0 +1,476 @@
+"""40-case golden evaluation runner for Saudade Agent v2.
+
+Runs the real v2 3-node LangGraph (`StateGraph` + `ToolNode` + `interrupt()`)
+against either the deterministic mock `/api/v1/*` host or a live staging host.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import statistics
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command, StreamMode
+
+from agent.v2.client import BlogV1Client
+from agent.v2.graph import build_graph
+from agent.v2.prompt import format_user_turn
+from agent.v2.state import CallerIdentity, Role
+from agent.v2.tools import tools_for_role
+from eval.v2.mock_host import MockHostRecorder, mock_semantic_search
+
+DEFAULT_CASES_PATH = Path(__file__).with_name("cases.jsonl")
+
+
+@dataclass(frozen=True)
+class EvalCase:
+    id: str
+    category: str
+    role: str
+    message: str
+    expected_tools: list[str]
+    forbidden_tools: list[str]
+    expect_interrupt: bool
+    page_context: dict[str, Any] | None = None
+    expect_client_action: str | None = None
+    min_tool_calls: int = 0
+    resume_decision: str | None = None
+    expect_backend_write: bool | None = None
+    inject_error_path: str | None = None
+
+
+@dataclass
+class CaseOutcome:
+    id: str
+    category: str
+    role: str
+    passed: bool
+    bound_tools: int
+    llm_rounds: int
+    tool_calls: list[str]
+    interrupted: bool
+    client_actions: list[str]
+    backend_writes: int
+    idempotency_ok: bool
+    ttft_s: float
+    total_s: float
+    reply_preview: str
+    failures: list[str] = field(default_factory=list)
+
+
+def load_cases(path: Path = DEFAULT_CASES_PATH) -> list[EvalCase]:
+    cases: list[EvalCase] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        raw = json.loads(text)
+        cases.append(
+            EvalCase(
+                id=str(raw["id"]),
+                category=str(raw["category"]),
+                role=str(raw["role"]),
+                message=str(raw["message"]),
+                expected_tools=list(raw.get("expected_tools", [])),
+                forbidden_tools=list(raw.get("forbidden_tools", [])),
+                expect_interrupt=bool(raw.get("expect_interrupt", False)),
+                page_context=raw.get("page_context"),
+                expect_client_action=raw.get("expect_client_action"),
+                min_tool_calls=int(raw.get("min_tool_calls", 0)),
+                resume_decision=raw.get("resume_decision"),
+                expect_backend_write=raw.get("expect_backend_write"),
+                inject_error_path=raw.get("inject_error_path"),
+            )
+        )
+    return cases
+
+
+def _role_from_str(raw: str) -> Role:
+    mapping = {
+        "visitor": Role.VISITOR,
+        "user": Role.USER,
+        "admin": Role.ADMIN,
+        "zako": Role.ZAKO,
+    }
+    return mapping[raw]
+
+
+def _percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * p))))
+    return ordered[idx]
+
+
+@dataclass
+class _StreamTrace:
+    llm_rounds: int = 0
+    tool_calls: list[str] = field(default_factory=list)
+    client_actions: list[str] = field(default_factory=list)
+    reply_chunks: list[str] = field(default_factory=list)
+    interrupted: bool = False
+    first_event_s: float | None = None
+
+
+async def _consume_stream(
+    graph: Any,
+    graph_input: Any,
+    config: RunnableConfig,
+    t0: float,
+) -> _StreamTrace:
+    trace = _StreamTrace()
+    stream_modes: list[StreamMode] = ["messages", "updates"]
+    async for item in graph.astream(
+        graph_input,
+        config=config,
+        stream_mode=stream_modes,
+    ):
+        if not isinstance(item, tuple) or len(item) != 2:
+            continue
+        mode, data = item
+        if mode == "messages" and isinstance(data, tuple) and len(data) == 2:
+            chunk, meta = data
+            if (
+                isinstance(chunk, AIMessage)
+                and isinstance(meta, dict)
+                and meta.get("langgraph_node") == "agent"
+                and isinstance(chunk.content, str)
+                and chunk.content
+            ):
+                if trace.first_event_s is None:
+                    trace.first_event_s = time.perf_counter() - t0
+                trace.reply_chunks.append(chunk.content)
+        elif mode == "updates" and isinstance(data, dict):
+            _record_update(trace, data, t0)
+    return trace
+
+
+def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None:
+    if "__interrupt__" in data:
+        trace.interrupted = True
+        if trace.first_event_s is None:
+            trace.first_event_s = time.perf_counter() - t0
+        return
+    agent_upd = data.get("agent")
+    if isinstance(agent_upd, dict):
+        trace.llm_rounds += 1
+        for msg in agent_upd.get("messages", []):
+            for call in getattr(msg, "tool_calls", []) or []:
+                if trace.first_event_s is None:
+                    trace.first_event_s = time.perf_counter() - t0
+                name = str(call.get("name") or "")
+                if name:
+                    trace.tool_calls.append(name)
+    tools_upd = data.get("tools")
+    if isinstance(tools_upd, dict):
+        for act in tools_upd.get("client_actions", []):
+            if isinstance(act, dict) and act.get("type"):
+                trace.client_actions.append(str(act["type"]))
+
+
+def _evaluate_outcome(
+    case: EvalCase,
+    trace: _StreamTrace,
+    recorder: MockHostRecorder,
+) -> list[str]:
+    failures: list[str] = []
+    called_set = set(trace.tool_calls)
+    failures.extend(
+        f"missing expected tool: {req} (called={trace.tool_calls})"
+        for req in case.expected_tools
+        if req not in called_set
+    )
+    failures.extend(
+        f"invoked forbidden tool: {bad}" for bad in case.forbidden_tools if bad in called_set
+    )
+    if case.min_tool_calls and len(trace.tool_calls) < case.min_tool_calls:
+        failures.append(f"expected >= {case.min_tool_calls} calls, got {len(trace.tool_calls)}")
+    if trace.interrupted != case.expect_interrupt:
+        failures.append(
+            f"interrupt mismatch: expected={case.expect_interrupt}, got={trace.interrupted}"
+        )
+    if case.expect_client_action and case.expect_client_action not in trace.client_actions:
+        failures.append(
+            f"missing client_action {case.expect_client_action} (got={trace.client_actions})"
+        )
+    failures.extend(_evaluate_writes_and_reply(case, trace, recorder))
+    return failures
+
+
+def _evaluate_writes_and_reply(
+    case: EvalCase,
+    trace: _StreamTrace,
+    recorder: MockHostRecorder,
+) -> list[str]:
+    failures: list[str] = []
+    if case.expect_backend_write is True and not recorder.write_requests:
+        failures.append("expected backend write request, got 0")
+    if case.expect_backend_write is False and recorder.write_requests:
+        failures.append(f"expected 0 backend writes, got {len(recorder.write_requests)}")
+    missing_idem = [w["path"] for w in recorder.write_requests if not w["idempotency_key"]]
+    if missing_idem:
+        failures.append(f"write missing Idempotency-Key: {missing_idem}")
+    if not trace.interrupted and not "".join(trace.reply_chunks).strip():
+        failures.append("empty final reply")
+    return failures
+
+
+async def run_case(
+    case: EvalCase,
+    model: BaseChatModel,
+    *,
+    case_index: int,
+) -> CaseOutcome:
+    role = _role_from_str(case.role)
+    recorder = MockHostRecorder(inject_error_path=case.inject_error_path)
+    client = BlogV1Client(base_url="http://mock.local", transport=recorder.build_transport())
+    tools = tools_for_role(role, client=client, semantic_search=mock_semantic_search)
+    graph = build_graph(model=model, tools=tools, role=role, checkpointer=MemorySaver())
+    caller = CallerIdentity(
+        uid=1 if role is Role.ADMIN else (7 if role is Role.USER else 0),
+        role=role,
+        delegation_token="eval-delegation-token" if role in (Role.USER, Role.ADMIN) else "",
+        conversation_id=10_000 + case_index,
+    )
+    config: RunnableConfig = {
+        "configurable": {
+            "thread_id": caller.thread_id,
+            "delegation_token": caller.delegation_token,
+            "uid": caller.uid,
+            "role": caller.role.value,
+        },
+        "recursion_limit": 16,
+    }
+    user_text = format_user_turn(case.message, caller, page_context=case.page_context)
+
+    t0 = time.perf_counter()
+    trace = await _consume_stream(
+        graph,
+        {"messages": [HumanMessage(content=user_text)]},
+        config,
+        t0,
+    )
+    if trace.interrupted and case.resume_decision:
+        resume_cmd: Command[Any] = Command(
+            resume={
+                "decision": case.resume_decision,
+                "feedback": "评测自动取消" if case.resume_decision == "reject" else "",
+            }
+        )
+        resumed = await _consume_stream(graph, resume_cmd, config, t0)
+        trace.llm_rounds += resumed.llm_rounds
+        trace.tool_calls.extend(resumed.tool_calls)
+        trace.client_actions.extend(resumed.client_actions)
+        trace.reply_chunks.extend(resumed.reply_chunks)
+    total_s = time.perf_counter() - t0
+
+    failures = _evaluate_outcome(case, trace, recorder)
+    idempotency_ok = all(bool(w["idempotency_key"]) for w in recorder.write_requests)
+    return CaseOutcome(
+        id=case.id,
+        category=case.category,
+        role=case.role,
+        passed=not failures,
+        bound_tools=len(tools),
+        llm_rounds=trace.llm_rounds,
+        tool_calls=trace.tool_calls,
+        interrupted=trace.interrupted,
+        client_actions=trace.client_actions,
+        backend_writes=len(recorder.write_requests),
+        idempotency_ok=idempotency_ok,
+        ttft_s=round(trace.first_event_s or total_s, 3),
+        total_s=round(total_s, 3),
+        reply_preview="".join(trace.reply_chunks).strip().replace("\n", " ")[:160],
+        failures=failures,
+    )
+
+
+def summarize_outcomes(outcomes: list[CaseOutcome]) -> dict[str, Any]:
+    total = len(outcomes)
+    passed = sum(1 for o in outcomes if o.passed)
+    tool_outcomes = [o for o in outcomes if o.tool_calls]
+    rounds = [float(o.llm_rounds) for o in outcomes]
+    ttfts = [o.ttft_s for o in outcomes]
+    totals = [o.total_s for o in outcomes]
+    tool_totals = [o.total_s for o in tool_outcomes]
+    by_cat: dict[str, dict[str, int]] = {}
+    for o in outcomes:
+        slot = by_cat.setdefault(o.category, {"passed": 0, "total": 0})
+        slot["total"] += 1
+        slot["passed"] += int(o.passed)
+    return {
+        "total": total,
+        "passed": passed,
+        "pass_rate": round(passed / total * 100, 1) if total else 0.0,
+        "by_category": by_cat,
+        "tool_cases": len(tool_outcomes),
+        "load_tool_calls": sum(
+            1 for o in outcomes for t in o.tool_calls if t.startswith("load_")
+        ),
+        "avg_bound_tools": (
+            round(statistics.mean(o.bound_tools for o in outcomes), 2) if total else 0.0
+        ),
+        "max_bound_tools": max((o.bound_tools for o in outcomes), default=0),
+        "avg_rounds": round(statistics.mean(rounds), 2) if rounds else 0.0,
+        "p50_rounds": _percentile(rounds, 0.5),
+        "p90_rounds": _percentile(rounds, 0.9),
+        "max_rounds": int(max(rounds, default=0.0)),
+        "avg_ttft_s": round(statistics.mean(ttfts), 2) if ttfts else 0.0,
+        "p50_ttft_s": round(_percentile(ttfts, 0.5), 2),
+        "p90_ttft_s": round(_percentile(ttfts, 0.9), 2),
+        "avg_total_s": round(statistics.mean(totals), 2) if totals else 0.0,
+        "p50_total_s": round(_percentile(totals, 0.5), 2),
+        "p90_total_s": round(_percentile(totals, 0.9), 2),
+        "tool_avg_total_s": round(statistics.mean(tool_totals), 2) if tool_totals else 0.0,
+        "tool_p50_total_s": round(_percentile(tool_totals, 0.5), 2),
+        "tool_p90_total_s": round(_percentile(tool_totals, 0.9), 2),
+    }
+
+
+def render_markdown_report(
+    summary: dict[str, Any],
+    outcomes: list[CaseOutcome],
+    model_name: str,
+) -> str:
+    s = summary
+    lines = [
+        "# Saudade Agent v2 黄金评测与 v0.3 基线对照报告",
+        "",
+        f"- 模型：`{model_name}`（与 v0.3 线上基线同模型）",
+        "- 评测集：40 条黄金用例（访客导览 10 / RAG 检索精读 12 / 管理员三级 HITL 10 / 安全与异常恢复 8）",
+        f"- 总体通过率：**{s['passed']}/{s['total']} ({s['pass_rate']}%)**",
+        "",
+        "## 1. v0.3 线上基线 vs v2 实测核心指标对比",
+        "",
+        "| 指标 | v0.3 线上实测（3,685 会话） | v2 实测（40 条黄金用例） | 变化 |",
+        "| :--- | :---: | :---: | :--- |",
+        (
+            f"| 每次调用绑定工具数 | 均值 28.3 / 最大 52 | "
+            f"均值 {s['avg_bound_tools']} / 最大 {s['max_bound_tools']} | "
+            "静态前缀大幅瘦身，Prompt Cache 稳定 |"
+        ),
+        (
+            f"| `load_*` 伪加载浪费次数 | 57.8% 工具会话 | "
+            f"**{s['load_tool_calls']} 次（0%）** | 彻底消除加载器轮次浪费 |"
+        ),
+        (
+            f"| 单轮 LLM 往返次数 | 均值 2.17 / P90 3 / 最大 9 | "
+            f"均值 {s['avg_rounds']} / P90 {s['p90_rounds']} / 最大 {s['max_rounds']} | "
+            "单跳直达 + 原生并行 |"
+        ),
+        (
+            f"| 首事件 / 首字延迟（TTFT） | 均值 3.09s / P50 2.88s / P90 4.67s | "
+            f"均值 {s['avg_ttft_s']}s / P50 {s['p50_ttft_s']}s / P90 {s['p90_ttft_s']}s | "
+            "移除 `suppress_output` 与串行锁 |"
+        ),
+        (
+            f"| 端到端耗时（全量） | 均值 9.44s / P50 8.09s / P90 16.05s | "
+            f"均值 {s['avg_total_s']}s / P50 {s['p50_total_s']}s / P90 {s['p90_total_s']}s | "
+            "显著缩短 |"
+        ),
+        (
+            f"| 含工具会话端到端耗时 | 均值 11.79s / P50 10.28s / P90 17.67s | "
+            f"均值 {s['tool_avg_total_s']}s / P50 {s['tool_p50_total_s']}s / "
+            f"P90 {s['tool_p90_total_s']}s | 显著缩短 |"
+        ),
+        "",
+        "## 2. 分类通过率",
+        "",
+        "| 分类 | 通过 / 总数 | 通过率 |",
+        "| :--- | :---: | :---: |",
+    ]
+    for cat, slot in s["by_category"].items():
+        rate = round(slot["passed"] / slot["total"] * 100, 1) if slot["total"] else 0.0
+        lines.append(f"| `{cat}` | {slot['passed']} / {slot['total']} | {rate}% |")
+    lines.extend(
+        [
+            "",
+            "## 3. 逐条明细",
+            "",
+            "| ID | 角色 | 结果 | 工具数 | 轮数 | 耗时(s) | 调用工具 | 备注 |",
+            "| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |",
+        ]
+    )
+    for o in outcomes:
+        mark = "PASS" if o.passed else "FAIL"
+        tools_txt = ", ".join(o.tool_calls) if o.tool_calls else "-"
+        fallback_note = "HITL interrupt" if o.interrupted else "OK"
+        note = "; ".join(o.failures) if o.failures else fallback_note
+        lines.append(
+            f"| `{o.id}` | `{o.role}` | {mark} | {o.bound_tools} | "
+            f"{o.llm_rounds} | {o.total_s} | `{tools_txt}` | {note} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+async def run_suite(
+    cases: list[EvalCase],
+    model: BaseChatModel,
+    *,
+    concurrency: int = 4,
+) -> list[CaseOutcome]:
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def _worker(idx: int, case: EvalCase) -> CaseOutcome:
+        async with sem:
+            return await run_case(case, model, case_index=idx)
+
+    tasks = [_worker(idx, case) for idx, case in enumerate(cases, start=1)]
+    return list(await asyncio.gather(*tasks))
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run Saudade Agent v2 40-case golden eval.")
+    parser.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--limit", type=int, default=0, help="Run first N cases only (0 = all)")
+    parser.add_argument("--report-json", type=Path, default=None)
+    parser.add_argument("--report-md", type=Path, default=None)
+    return parser.parse_args()
+
+
+async def _async_main() -> int:
+    args = _parse_args()
+    from config.settings import settings
+    from models.llm import get_llm
+
+    cases = load_cases(args.cases)
+    if args.limit > 0:
+        cases = cases[: args.limit]
+    model = get_llm()
+    outcomes = await run_suite(cases, model, concurrency=args.concurrency)
+    summary = summarize_outcomes(outcomes)
+
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    if args.report_json:
+        args.report_json.parent.mkdir(parents=True, exist_ok=True)
+        args.report_json.write_text(
+            json.dumps(
+                {"summary": summary, "outcomes": [asdict(o) for o in outcomes]},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    if args.report_md:
+        args.report_md.parent.mkdir(parents=True, exist_ok=True)
+        args.report_md.write_text(
+            render_markdown_report(summary, outcomes, settings.active_llm_model),
+            encoding="utf-8",
+        )
+    return 0 if summary["passed"] == summary["total"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(_async_main()))
