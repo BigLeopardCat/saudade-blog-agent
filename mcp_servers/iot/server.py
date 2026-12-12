@@ -89,7 +89,8 @@ def handle_rpc(request: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
     if method == "tools/call":
         name = str(params.get("name") or "")
-        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        raw_args = params.get("arguments")
+        args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
         if name == "iot_list_devices":
             text = _gateway_request("GET", "/api/devices")
         elif name == "iot_oled_display":
