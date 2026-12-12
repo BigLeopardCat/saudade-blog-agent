@@ -38,7 +38,9 @@ jobs:
             agent/v2 mcp_servers eval/v2 tests/v2
 
       - name: Strict Mypy gate on agent/v2, mcp_servers & eval/v2
-        run: uv run --frozen mypy --strict --ignore-missing-imports agent/v2 mcp_servers eval/v2
+        run: >-
+          uv run --frozen mypy --strict --explicit-package-bases
+          --ignore-missing-imports agent/v2 mcp_servers eval/v2
 
       - name: v2 behavior & doc-link tests
         run: uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
