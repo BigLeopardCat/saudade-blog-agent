@@ -7,6 +7,8 @@ from contextlib import ExitStack, asynccontextmanager
 from fastapi import FastAPI
 
 from agent.runtime.workers import RequestWorkers
+from agent.v2.persistence import open_v2_checkpointer
+from agent.v2.router import V2Runtime
 from config.settings import settings
 from rag import search as rag_search
 from rag import vector_index
@@ -49,16 +51,19 @@ async def lifespan(app: FastAPI):
         app.state.runtime = build_runtime(resources)
         app.state.scheduling = getattr(getattr(app.state.runtime, "application", None),
                                        "scheduling", None)
-        logger.info("Agent ready")
-        # Optional warmups do not block startup.
-        workers.warm_up(rag_search.warm)
-        yield
+        async with open_v2_checkpointer() as v2_checkpointer:
+            app.state.v2_runtime = V2Runtime(checkpointer=v2_checkpointer)
+            logger.info("Agent ready (v2 runtime mounted)")
+            # Optional warmups do not block startup.
+            workers.warm_up(rag_search.warm)
+            yield
     finally:
         vector_index.stop_background()
         workers.stop()
         try:
             await workers.aclose()
         finally:
+            app.state.v2_runtime = None
             app.state.runtime = None
             app.state.scheduling = None
             app.state.workers = None
