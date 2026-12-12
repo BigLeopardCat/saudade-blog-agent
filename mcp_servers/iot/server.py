@@ -60,7 +60,8 @@ def _gateway_request(method: str, path: str, body: dict[str, Any] | None = None)
     )
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:  # noqa: S310
-            return resp.read().decode("utf-8", errors="replace")
+            raw: bytes = resp.read()
+            return raw.decode("utf-8", errors="replace")
     except urllib.error.URLError as exc:
         return json.dumps({"error": f"device gateway unavailable: {exc}"}, ensure_ascii=False)
 
@@ -69,7 +70,8 @@ def handle_rpc(request: dict[str, Any]) -> dict[str, Any] | None:
     """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
     req_id = request.get("id")
     method = str(request.get("method") or "")
-    params = request.get("params") or {}
+    raw_params = request.get("params")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
     if method == "notifications/initialized":
         return None
