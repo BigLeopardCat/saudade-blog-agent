@@ -1,0 +1,214 @@
+"""Clean FastAPI SSE routes for Saudade Agent v2 (`/v2/chat/*` & `/internal/v1/rag/events`)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+from pydantic import BaseModel, Field
+
+from agent.api.authentication import verify_assertion_claims
+from agent.v2.client import BlogV1Client
+from agent.v2.graph import build_graph
+from agent.v2.prompt import format_user_turn
+from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
+from agent.v2.state import CallerIdentity
+from agent.v2.tools import tools_for_role
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["v2"])
+
+
+class ChatStreamRequest(BaseModel):
+    conversation_id: int = Field(..., gt=0)
+    message: str = Field(..., min_length=1, max_length=16000)
+    page_context: dict[str, Any] | None = None
+    images: list[str] | None = None
+
+
+class ApprovalResumeRequest(BaseModel):
+    conversation_id: int = Field(..., gt=0)
+    decision: Literal["approve", "reject"]
+    feedback: str | None = Field(default=None, max_length=2000)
+
+
+class V2Runtime:
+    """Thin container holding the v2 model factory, checkpointer, and HTTP client."""
+
+    def __init__(
+        self,
+        *,
+        model_factory: Callable[[], BaseChatModel] | None = None,
+        checkpointer: BaseCheckpointSaver[Any] | None = None,
+        client: BlogV1Client | None = None,
+    ) -> None:
+        self._model_factory = model_factory
+        self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or MemorySaver()
+        self.client = client or BlogV1Client()
+
+    def get_model(self) -> BaseChatModel:
+        if self._model_factory is not None:
+            return self._model_factory()
+        from models.llm import get_llm
+
+        return get_llm()
+
+
+_DEFAULT_RUNTIME = V2Runtime()
+
+
+def get_runtime(request: Request) -> V2Runtime:
+    rt = getattr(request.app.state, "v2_runtime", None)
+    return rt if isinstance(rt, V2Runtime) else _DEFAULT_RUNTIME
+
+
+def _authenticate(request: Request, conversation_id: int) -> CallerIdentity:
+    token = (request.headers.get("X-Agent-Assertion") or "").strip()
+    claims = verify_assertion_claims(token) if token else None
+    if not claims:
+        raise HTTPException(status_code=401, detail="缺少有效的服务间身份断言")
+    return CallerIdentity.from_claims(
+        uid=int(claims["uid"]),
+        role=claims.get("role"),
+        delegation_token=str(claims.get("delegation") or ""),
+        conversation_id=conversation_id,
+    )
+
+
+def _sse(event: str, payload: dict[str, Any]) -> str:
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+async def _stream_graph(
+    runtime: V2Runtime,
+    caller: CallerIdentity,
+    graph_input: Any,
+) -> AsyncIterator[str]:
+    tools = tools_for_role(caller.role, client=runtime.client)
+    graph = build_graph(
+        model=runtime.get_model(),
+        tools=tools,
+        role=caller.role,
+        checkpointer=runtime.checkpointer,
+    )
+    config: dict[str, Any] = {
+        "configurable": {
+            "thread_id": caller.thread_id,
+            "delegation_token": caller.delegation_token,
+            "uid": caller.uid,
+            "role": caller.role.value,
+        },
+        "recursion_limit": 20,
+    }
+
+    reply_chunks: list[str] = []
+    interrupted = False
+
+    try:
+        async for mode, data in graph.astream(
+            graph_input,
+            config=config,  # type: ignore[arg-type]
+            stream_mode=["messages", "updates"],
+        ):
+            if mode == "messages":
+                chunk, metadata = data
+                if (
+                    isinstance(chunk, AIMessageChunk)
+                    and metadata.get("langgraph_node") == "agent"
+                    and isinstance(chunk.content, str)
+                    and chunk.content
+                ):
+                    reply_chunks.append(chunk.content)
+                    yield _sse("token", {"text": chunk.content})
+                continue
+
+            if mode != "updates" or not isinstance(data, dict):
+                continue
+
+            if "__interrupt__" in data:
+                interrupted = True
+                interrupts = data["__interrupt__"]
+                proposal = interrupts[0].value if interrupts else {}
+                yield _sse("approval_request", proposal if isinstance(proposal, dict) else {})
+                continue
+
+            agent_update = data.get("agent")
+            if isinstance(agent_update, dict):
+                for msg in agent_update.get("messages", []):
+                    for call in getattr(msg, "tool_calls", []) or []:
+                        yield _sse(
+                            "tool_start",
+                            {"call_id": call.get("id"), "tool": call.get("name")},
+                        )
+
+            tools_update = data.get("tools")
+            if isinstance(tools_update, dict):
+                for msg in tools_update.get("messages", []):
+                    if isinstance(msg, ToolMessage):
+                        yield _sse(
+                            "tool_end",
+                            {
+                                "call_id": msg.tool_call_id,
+                                "tool": msg.name,
+                                "status": msg.status,
+                            },
+                        )
+                for action in tools_update.get("client_actions", []):
+                    yield _sse("client_action", action)
+    except Exception as exc:
+        logger.exception("[v2.stream] execution failed for thread=%s", caller.thread_id)
+        yield _sse("error", {"code": type(exc).__name__, "message": "处理请求时发生异常，请稍后重试。"})
+        return
+
+    if not interrupted:
+        yield _sse("done", {"reply": "".join(reply_chunks)})
+
+
+@router.post("/v2/chat/stream")
+async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
+    caller = _authenticate(request, body.conversation_id)
+    runtime = get_runtime(request)
+    user_text = format_user_turn(body.message, caller, page_context=body.page_context)
+    return StreamingResponse(
+        _stream_graph(runtime, caller, {"messages": [HumanMessage(content=user_text)]}),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/v2/chat/approval")
+async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> StreamingResponse:
+    caller = _authenticate(request, body.conversation_id)
+    runtime = get_runtime(request)
+    resume_cmd: Command[Any] = Command(
+        resume={"decision": body.decision, "feedback": body.feedback or ""}
+    )
+    return StreamingResponse(
+        _stream_graph(runtime, caller, resume_cmd),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/internal/v1/rag/events")
+async def v2_rag_webhook(request: Request) -> dict[str, object]:
+    raw_body = await request.body()
+    signature = request.headers.get("X-Internal-Signature") or ""
+    if not verify_signature(raw_body, signature):
+        raise HTTPException(status_code=401, detail="无效的内部同步签名")
+    try:
+        payload = RagWebhookEvent.model_validate_json(raw_body)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无效的事件载荷: {exc}") from None
+    return handle_rag_event(payload)

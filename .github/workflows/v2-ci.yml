@@ -1,0 +1,44 @@
+name: v2 Python CI
+
+on:
+  push:
+    branches: [v2]
+  pull_request:
+    branches: [v2]
+
+concurrency:
+  group: v2-python-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  v2-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked --group dev
+
+      - name: Strict Ruff gate on agent/v2 & tests/v2 (C901<=12, PLR0915<=50)
+        run: |
+          uv run --frozen ruff check \
+            --select E,F,I,W,B,UP,SIM,ASYNC,C901,PLR0915 \
+            --config 'lint.mccabe.max-complexity=12' \
+            --config 'lint.pylint.max-statements=50' \
+            agent/v2 tests/v2
+
+      - name: Strict Mypy gate on agent/v2
+        run: uv run --frozen mypy --strict --ignore-missing-imports agent/v2
+
+      - name: v2 behavior & doc-link tests
+        run: uv run --frozen pytest -q tests/v2 tests/test_docs_links.py

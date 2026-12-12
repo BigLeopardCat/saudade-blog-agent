@@ -17,6 +17,7 @@ from agent.api.routes import (
     task_inputs,
 )
 from agent.runtime.conversation_store import ConversationAccessDenied
+from agent.v2.router import router as v2_router
 
 
 def app_version() -> str:
@@ -47,6 +48,7 @@ def create_app() -> FastAPI:
         task_inputs.router,
         moderation.router,
         operations.router,
+        v2_router,
     ):
         application.include_router(router)
     return application

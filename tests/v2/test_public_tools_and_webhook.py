@@ -1,0 +1,123 @@
+"""Contract tests for v2 public Markdown tools and HMAC RAG incremental webhook."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+
+import httpx
+import pytest
+
+from agent.v2.client import BlogV1Client
+from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
+from agent.v2.tools.public import build_public_tools, extract_section
+
+
+def _mock_client(handler: object) -> BlogV1Client:
+    return BlogV1Client(
+        base_url="http://blog.test",
+        transport=httpx.MockTransport(handler),  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.anyio
+async def test_search_and_read_article_return_clean_markdown() -> None:
+    long_body = "# 第一章\n背景介绍。\n\n## 核心实现\n这里讲 Tokio 调度器。\n\n## 总结\n完结。" + ("填充" * 3500)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/public/articles":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 42,
+                            "title": "深入理解 Rust 异步",
+                            "summary": "剖析 Future 与 Tokio 调度",
+                            "url": "/article/42",
+                            "category": {"id": 1, "name": "Rust"},
+                            "tags": ["Rust", "Tokio"],
+                            "is_top": True,
+                            "stats": {"views": 1280, "likes": 45, "favorites": 12, "comments": 3},
+                        }
+                    ],
+                    "meta": {"total": 1, "page": 1, "page_size": 5},
+                },
+            )
+        if request.url.path == "/api/v1/public/articles/42":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": 42,
+                        "title": "深入理解 Rust 异步",
+                        "summary": "剖析 Future 与 Tokio 调度",
+                        "url": "/article/42",
+                        "category": {"id": 1, "name": "Rust"},
+                        "tags": ["Rust"],
+                        "is_top": True,
+                        "stats": {"views": 1280, "likes": 45, "favorites": 12, "comments": 3},
+                        "content": long_body,
+                        "headings": [
+                            {"level": 1, "title": "第一章"},
+                            {"level": 2, "title": "核心实现"},
+                            {"level": 2, "title": "总结"},
+                        ],
+                    }
+                },
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "not found"}})
+
+    tools = {t.name: t for t in build_public_tools(_mock_client(handler))}
+
+    search_out = await tools["search_articles"].ainvoke({"query": "Rust", "sort_by": "views"})
+    assert "[#42 深入理解 Rust 异步](/article/42)" in search_out
+    assert "浏览 1280" in search_out
+    assert "document_revision" not in search_out  # No internal protocol noise!
+
+    outline_out = await tools["read_article"].ainvoke({"article_id": 42, "mode": "auto"})
+    assert "目录" in outline_out
+    assert "核心实现" in outline_out
+
+    section_out = await tools["read_article"].ainvoke(
+        {"article_id": 42, "section_title": "核心实现"}
+    )
+    assert "Tokio 调度器" in section_out
+
+
+@pytest.mark.anyio
+async def test_page_action_emits_client_action_artifact() -> None:
+    tools = {t.name: t for t in build_public_tools(_mock_client(lambda r: httpx.Response(200)))}
+    nav = await tools["page_action"].ainvoke(
+        {"name": "page_action", "args": {"action": "navigate", "target": "about"}, "id": "p1", "type": "tool_call"}
+    )
+    assert nav.artifact == {"client_action": {"action": "navigate", "path": "/about"}}
+
+    bad = await tools["page_action"].ainvoke(
+        {"name": "page_action", "args": {"action": "navigate", "target": "//evil.example"}, "id": "p2", "type": "tool_call"}
+    )
+    assert bad.artifact == {}
+    assert "不支持" in bad.content
+
+
+def test_extract_section_ignores_code_fences() -> None:
+    md = "## 开头\n```python\n## 假标题\n```\n真正内容\n## 下一节\n结束"
+    section = extract_section(md, "开头")
+    assert section is not None
+    assert "真正内容" in section
+    assert "下一节" not in section
+
+
+def test_rag_webhook_hmac_verification() -> None:
+    secret = "test-webhook-secret-32-bytes-minimum"
+    body = json.dumps({"event": "upsert", "article_id": 42, "updated_at": "2026-12-12T19:00:00"}).encode()
+    sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+    assert verify_signature(body, sig, secret=secret) is True
+    assert verify_signature(body, "sha256=deadbeef", secret=secret) is False
+    assert verify_signature(body, sig, secret="") is False
+
+    res = handle_rag_event(RagWebhookEvent(event="upsert", article_id=42))
+    assert res["status"] == "accepted"
+    assert res["article_id"] == 42
