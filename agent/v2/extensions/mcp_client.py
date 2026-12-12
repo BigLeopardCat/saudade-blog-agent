@@ -37,7 +37,7 @@ async def _rpc_exchange(
     requests: Sequence[dict[str, Any]],
     *,
     env: Mapping[str, str] | None = None,
-    timeout: float = 10.0,
+    timeout_s: float = 10.0,
 ) -> list[dict[str, Any]]:
     proc = await asyncio.create_subprocess_exec(
         *command,
@@ -47,7 +47,8 @@ async def _rpc_exchange(
         env=dict(env) if env is not None else None,
     )
     payload = "".join(json.dumps(req, ensure_ascii=False) + "\n" for req in requests).encode()
-    stdout, stderr = await asyncio.wait_for(proc.communicate(payload), timeout=timeout)
+    async with asyncio.timeout(timeout_s):
+        stdout, stderr = await proc.communicate(payload)
     if proc.returncode not in (0, None):
         err = stderr.decode("utf-8", errors="replace").strip()[:300]
         raise RuntimeError(f"MCP server exited with {proc.returncode}: {err}")
@@ -67,7 +68,7 @@ async def discover_mcp_tools(
     command: Sequence[str],
     *,
     env: Mapping[str, str] | None = None,
-    timeout: float = 10.0,
+    timeout_s: float = 10.0,
 ) -> list[McpToolSpec]:
     """Run standard MCP `initialize` + `tools/list` over stdio."""
     responses = await _rpc_exchange(
@@ -87,7 +88,7 @@ async def discover_mcp_tools(
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         ],
         env=env,
-        timeout=timeout,
+        timeout_s=timeout_s,
     )
     list_resp = next((r for r in responses if r.get("id") == 2), {})
     raw_tools = (list_resp.get("result") or {}).get("tools") or []
@@ -110,7 +111,7 @@ async def call_mcp_tool(
     arguments: Mapping[str, Any],
     *,
     env: Mapping[str, str] | None = None,
-    timeout: float = 15.0,
+    timeout_s: float = 15.0,
 ) -> str:
     """Invoke a single MCP tool via JSON-RPC `tools/call` and extract its text result."""
     responses = await _rpc_exchange(
@@ -134,7 +135,7 @@ async def call_mcp_tool(
             },
         ],
         env=env,
-        timeout=timeout,
+        timeout_s=timeout_s,
     )
     call_resp = next((r for r in responses if r.get("id") == 2), {})
     if "error" in call_resp:

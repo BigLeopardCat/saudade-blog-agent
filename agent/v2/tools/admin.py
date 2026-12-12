@@ -1,4 +1,4 @@
-"""Admin high-frequency tools (`/api/v1/admin/*`) — 8 coarse tools replacing 100+ legacy endpoints."""
+"""Admin high-frequency tools (`/api/v1/admin/*`) — 8 coarse tools."""
 
 from __future__ import annotations
 

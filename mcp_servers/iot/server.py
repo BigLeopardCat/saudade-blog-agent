@@ -55,7 +55,9 @@ def _gateway_request(method: str, path: str, body: dict[str, Any] | None = None)
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(f"{_gateway_base()}{path}", data=data, headers=headers, method=method)
+    req = urllib.request.Request(
+        f"{_gateway_base()}{path}", data=data, headers=headers, method=method
+    )
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:  # noqa: S310
             return resp.read().decode("utf-8", errors="replace")
