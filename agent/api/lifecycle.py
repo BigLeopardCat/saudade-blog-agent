@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -42,6 +43,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("Provider check skipped at startup: %s", exc)
 
     warm_task: asyncio.Task[None] | None = None
+    rag_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag-vec")
+    vector_index.start_background(rag_executor.submit)
     try:
         async with open_v2_checkpointer() as v2_checkpointer:
             app.state.v2_runtime = V2Runtime(checkpointer=v2_checkpointer)
@@ -53,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if warm_task is not None and not warm_task.done():
             warm_task.cancel()
         vector_index.close()
+        rag_executor.shutdown(wait=False, cancel_futures=True)
         app.state.v2_runtime = None
         app.state.runtime = None
         logger.info("Agent v2 stopped")
