@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
@@ -134,7 +135,7 @@ async def _stream_graph(
         role=caller.role,
         checkpointer=runtime.checkpointer,
     )
-    config: dict[str, Any] = {
+    config: RunnableConfig = {
         "configurable": {
             "thread_id": caller.thread_id,
             "delegation_token": caller.delegation_token,
@@ -150,8 +151,8 @@ async def _stream_graph(
     try:
         async for mode, data in graph.astream(
             graph_input,
-            config=config,  # type: ignore[arg-type]
-            stream_mode=["messages", "updates"],
+            config=config,
+            stream_mode=("messages", "updates"),
         ):
             if mode == "messages":
                 chunk, metadata = data

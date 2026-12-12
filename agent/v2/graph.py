@@ -83,10 +83,10 @@ def build_graph(
     def route_after_agent(state: AgentState) -> Literal["tools", "approval", "__end__"]:
         messages = state.get("messages", [])
         if not messages:
-            return END
+            return "__end__"
         last = messages[-1]
         if not isinstance(last, AIMessage) or not last.tool_calls:
-            return END
+            return "__end__"
         has_high_risk = any(
             classify_risk(call["name"], call.get("args"), strict_mode=strict_approval)
             is RiskTier.TIER_2_HIGH_WRITE

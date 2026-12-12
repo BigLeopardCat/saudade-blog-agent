@@ -82,7 +82,8 @@ def format_article_card(card: dict[str, Any]) -> str:
     cat = card.get("category")
     cat_name = cat.get("name") if isinstance(cat, dict) else None
     tags = card.get("tags") if isinstance(card.get("tags"), list) else []
-    stats = card.get("stats") if isinstance(card.get("stats"), dict) else {}
+    raw_stats = card.get("stats")
+    stats: dict[str, Any] = raw_stats if isinstance(raw_stats, dict) else {}
     views = stats.get("views", 0)
     likes = stats.get("likes", 0)
     comments = stats.get("comments", 0)
@@ -258,7 +259,12 @@ async def _run_read_article(
     data = res.data if isinstance(res.data, dict) else {}
     header = format_article_card(data)
     content = str(data.get("content") or "")
-    headings = data.get("headings") if isinstance(data.get("headings"), list) else []
+    raw_headings = data.get("headings")
+    headings: list[dict[str, Any]] = (
+        [h for h in raw_headings if isinstance(h, dict)]
+        if isinstance(raw_headings, list)
+        else []
+    )
 
     if section_title.strip():
         extracted = extract_section(content, section_title)
