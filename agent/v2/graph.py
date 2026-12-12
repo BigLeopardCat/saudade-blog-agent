@@ -56,6 +56,23 @@ def _extract_client_actions(messages: Sequence[AnyMessage]) -> list[dict[str, An
     return actions
 
 
+def _split_tool_calls(
+    tool_calls: Sequence[Any],
+    *,
+    strict_approval: bool,
+) -> tuple[list[Any], list[Any]]:
+    """Partition an AIMessage's tool calls into `(safe_calls, high_risk_calls)`."""
+    safe: list[Any] = []
+    high_risk: list[Any] = []
+    for call in tool_calls:
+        tier = classify_risk(call["name"], call.get("args"), strict_mode=strict_approval)
+        if tier is RiskTier.TIER_2_HIGH_WRITE:
+            high_risk.append(call)
+        else:
+            safe.append(call)
+    return safe, high_risk
+
+
 def build_graph(
     *,
     model: BaseChatModel,
@@ -104,11 +121,21 @@ def build_graph(
             "client_actions": _extract_client_actions(new_messages),
         }
 
-    def approval_node(state: AgentState) -> Command[Literal["tools", "agent"]]:
+    async def approval_node(
+        state: AgentState,
+        config: RunnableConfig,
+    ) -> Command[Literal["tools", "agent"]]:
         messages = state.get("messages", [])
         last = messages[-1]
         tool_calls = list(last.tool_calls) if isinstance(last, AIMessage) else []
-        proposal = build_proposal(tool_calls)
+        safe_calls, high_risk_calls = _split_tool_calls(
+            tool_calls, strict_approval=strict_approval
+        )
+        if not high_risk_calls:
+            return Command(goto="tools")
+
+        # Only Tier 2 calls ever enter the confirmation card; Tier 0/1 reads never require approval.
+        proposal = build_proposal(high_risk_calls)
         decision = interrupt(proposal.to_dict())
 
         approved = (
@@ -126,6 +153,13 @@ def build_graph(
             if feedback
             else "用户取消了本次操作，未执行任何写入。"
         )
+        safe_messages: list[AnyMessage] = []
+        if safe_calls and tool_node is not None:
+            safe_result = await tool_node.ainvoke(
+                {"messages": [AIMessage(content="", tool_calls=safe_calls)]},
+                config=config,
+            )
+            safe_messages = list(safe_result.get("messages", []))
         cancelled_messages = [
             ToolMessage(
                 content=reason,
@@ -133,9 +167,15 @@ def build_graph(
                 tool_call_id=call["id"],
                 status="error",
             )
-            for call in tool_calls
+            for call in high_risk_calls
         ]
-        return Command(goto="agent", update={"messages": cancelled_messages})
+        return Command(
+            goto="agent",
+            update={
+                "messages": safe_messages + cancelled_messages,
+                "client_actions": _extract_client_actions(safe_messages),
+            },
+        )
 
     builder: StateGraph[AgentState] = StateGraph(AgentState)
     builder.add_node("agent", agent_node)

@@ -1,4 +1,4 @@
-"""Admin high-frequency tools (`/api/v1/admin/*`) — 8 coarse tools."""
+"""Admin high-frequency tools (`/api/v1/admin/*`) — 10 coarse tools."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
+from agent.v2.tools.admin_reports import build_admin_report_tools
 from agent.v2.tools.me import make_idempotency_key
 from agent.v2.tools.public import format_article_card
 
@@ -541,4 +542,5 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             description="管理用户账号：冻结/解冻、禁言/解除、变更角色或发送站务通知（均需确认）。",
             args_schema=AdminManageAccountArgs,
         ),
+        *build_admin_report_tools(client),
     ]

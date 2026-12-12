@@ -20,13 +20,14 @@ from pydantic import BaseModel, Field
 from agent.api.authentication import verify_assertion_claims
 from agent.v2.client import BlogV1Client
 from agent.v2.extensions.registry import ExtensionRegistry
-from agent.v2.extensions.scheduler import SchedulerExtension
 from agent.v2.graph import build_graph
 from agent.v2.persistence import default_semantic_search
 from agent.v2.prompt import format_user_turn
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.state import CallerIdentity
 from agent.v2.tools import tools_for_role
+from agent.v2.trace import TurnTrace, record_v2_trace
+from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,7 @@ class V2Runtime:
         self._model_factory = model_factory
         self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or MemorySaver()
         self.client = client or BlogV1Client()
-        self.extensions = extensions or ExtensionRegistry([SchedulerExtension()])
+        self.extensions = extensions or ExtensionRegistry([])
         self.semantic_search = (
             semantic_search if semantic_search is not None else default_semantic_search
         )
@@ -100,6 +101,21 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {data}\n\n"
 
 
+def _tool_update_frames(node_update: dict[str, Any]) -> list[str]:
+    frames: list[str] = []
+    for msg in node_update.get("messages", []):
+        if isinstance(msg, ToolMessage):
+            frames.append(
+                _sse(
+                    "tool_end",
+                    {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status},
+                )
+            )
+    for action in node_update.get("client_actions", []):
+        frames.append(_sse("client_action", action))
+    return frames
+
+
 def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
     """Translate a LangGraph `updates` chunk into SSE frames and an interrupted flag."""
     if "__interrupt__" in data:
@@ -117,18 +133,10 @@ def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
                     _sse("tool_start", {"call_id": call.get("id"), "tool": call.get("name")})
                 )
 
-    tools_update = data.get("tools")
-    if isinstance(tools_update, dict):
-        for msg in tools_update.get("messages", []):
-            if isinstance(msg, ToolMessage):
-                frames.append(
-                    _sse(
-                        "tool_end",
-                        {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status},
-                    )
-                )
-        for action in tools_update.get("client_actions", []):
-            frames.append(_sse("client_action", action))
+    for node_name in ("tools", "approval"):
+        node_update = data.get(node_name)
+        if isinstance(node_update, dict):
+            frames.extend(_tool_update_frames(node_update))
     return frames, False
 
 
@@ -136,6 +144,9 @@ async def _stream_graph(
     runtime: V2Runtime,
     caller: CallerIdentity,
     graph_input: Any,
+    *,
+    kind: str = "stream",
+    message_preview: str = "",
 ) -> AsyncIterator[str]:
     extra = runtime.extensions.tools_for(caller.role, runtime.client)
     tools = tools_for_role(
@@ -160,6 +171,15 @@ async def _stream_graph(
         "recursion_limit": 20,
     }
 
+    trace = TurnTrace(
+        thread_id=caller.thread_id,
+        uid=caller.uid,
+        role=caller.role.value,
+        conversation_id=caller.conversation_id,
+        kind=kind,
+        message_preview=message_preview,
+        model=settings.active_llm_model,
+    )
     reply_chunks: list[str] = []
     interrupted = False
 
@@ -185,17 +205,23 @@ async def _stream_graph(
                     and chunk.content
                 ):
                     reply_chunks.append(chunk.content)
+                    trace.mark_token(chunk.content)
                     yield _sse("token", {"text": chunk.content})
             elif mode == "updates" and isinstance(data, dict):
+                trace.record_update(data)
                 frames, did_interrupt = _sse_events_from_update(data)
                 interrupted = interrupted or did_interrupt
                 for frame in frames:
                     yield frame
     except Exception as exc:
+        trace.status = "error"
+        trace.error = f"{type(exc).__name__}: {exc}"[:300]
         logger.exception("[v2.stream] execution failed for thread=%s", caller.thread_id)
         err_payload = {"code": type(exc).__name__, "message": "处理请求时发生异常，请稍后重试。"}
         yield _sse("error", err_payload)
         return
+    finally:
+        await record_v2_trace(trace)
 
     if not interrupted:
         yield _sse("done", {"reply": "".join(reply_chunks)})
@@ -207,7 +233,13 @@ async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> Streaming
     runtime = get_runtime(request)
     user_text = format_user_turn(body.message, caller, page_context=body.page_context)
     return StreamingResponse(
-        _stream_graph(runtime, caller, {"messages": [HumanMessage(content=user_text)]}),
+        _stream_graph(
+            runtime,
+            caller,
+            {"messages": [HumanMessage(content=user_text)]},
+            kind="stream",
+            message_preview=body.message,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -221,7 +253,13 @@ async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> Str
         resume={"decision": body.decision, "feedback": body.feedback or ""}
     )
     return StreamingResponse(
-        _stream_graph(runtime, caller, resume_cmd),
+        _stream_graph(
+            runtime,
+            caller,
+            resume_cmd,
+            kind="approval",
+            message_preview=f"decision={body.decision}",
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

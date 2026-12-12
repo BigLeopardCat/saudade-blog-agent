@@ -28,16 +28,28 @@ EXPECTED_IOT_TOOLS = [
 def test_extension_registry_toggle_and_role_isolation() -> None:
     client = BlogV1Client(base_url="http://blog.test")
 
+    # Never expose an unbacked stub scheduler even when enabled=True.
+    unbacked = ExtensionRegistry([SchedulerExtension(enabled=True)])
+    assert unbacked.enabled_names() == []
+    assert unbacked.tools_for(Role.ADMIN, client) == []
+
     disabled = ExtensionRegistry([SchedulerExtension(enabled=False)])
     assert disabled.enabled_names() == []
     assert disabled.tools_for(Role.ADMIN, client) == []
 
-    enabled = ExtensionRegistry([SchedulerExtension(enabled=True)])
+    async def real_dispatch(
+        action: str, name: str, cron: str, prompt: str, schedule_id: str
+    ) -> str:
+        return f"dispatched:{action}:{name}:{cron}:{prompt}:{schedule_id}"
+
+    enabled = ExtensionRegistry([SchedulerExtension(enabled=True, dispatcher=real_dispatch)])
     assert enabled.enabled_names() == ["dbos_scheduler"]
     assert enabled.tools_for(Role.VISITOR, client) == []
     assert enabled.tools_for(Role.ZAKO, client) == []
     admin_ext = enabled.tools_for(Role.ADMIN, client)
     assert [t.name for t in admin_ext] == ["manage_schedule"]
+    assert classify_risk("manage_schedule", {"action": "list"}) is RiskTier.TIER_0_READ
+    assert classify_risk("manage_schedule", {"action": "create"}) is RiskTier.TIER_2_HIGH_WRITE
 
 
 @pytest.mark.anyio

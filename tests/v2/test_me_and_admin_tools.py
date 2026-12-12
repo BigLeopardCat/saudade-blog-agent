@@ -16,8 +16,8 @@ def test_static_tool_counts_per_role() -> None:
     assert len(tools_for_role(Role.ZAKO)) == 0
     assert len(tools_for_role(Role.VISITOR)) == 4
     assert len(tools_for_role(Role.USER)) == 7
-    assert len(tools_for_role(Role.ADMIN)) == 15
-    assert len(tools_for_role(Role.SUPERADMIN)) == 15
+    assert len(tools_for_role(Role.ADMIN)) == 17
+    assert len(tools_for_role(Role.SUPERADMIN)) == 17
     # Verify zero dynamic `load_*` fake tools exist in any role.
     for role in (Role.VISITOR, Role.USER, Role.ADMIN):
         names = [t.name for t in tools_for_role(role)]
@@ -125,6 +125,59 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
                     ]
                 },
             )
+        if req.url.path == "/api/v1/admin/diagnostics":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "observedAt": "2026-12-13T00:20:00Z",
+                        "host": {
+                            "cpuCount": 2,
+                            "cpuPercent": 12.5,
+                            "load": [0.2, 0.15, 0.1],
+                            "uptimeSeconds": 86400,
+                            "memory": {
+                                "totalBytes": 4 * 1024**3,
+                                "availableBytes": 2 * 1024**3,
+                                "swapTotalBytes": 0,
+                                "swapUsedBytes": 0,
+                            },
+                            "disks": [
+                                {
+                                    "mount": "/",
+                                    "totalBytes": 50 * 1024**3,
+                                    "availableBytes": 30 * 1024**3,
+                                }
+                            ],
+                        },
+                        "services": [
+                            {"name": "blog", "state": "running"},
+                            {"name": "database", "state": "ready"},
+                        ],
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/admin/reports":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "generatedAt": "2026-12-13 00:20",
+                        "totalUsers": 20,
+                        "activeUsers7d": 5,
+                        "activeUsers30d": 11,
+                        "totalConversations": 40,
+                        "totalMessages": 200,
+                        "totalComments": 9,
+                        "roleCounts": [{"role": "user", "count": 19}],
+                        "users": [{"id": 3, "name": "alice", "role": "user", "messages": 12}],
+                        "totals": {"views": 1200, "likes": 30, "favorites": 10, "comments": 9},
+                        "topViews": [{"id": 7, "title": "Rust 笔记", "views": 600}],
+                        "daily": [{"date": "2026-12-12", "views": 88}],
+                        "periods": [{"key": "2026-W50", "label": "2026 年第 50 周", "views": 300}],
+                    }
+                },
+            )
         return httpx.Response(200, json={"data": []})
 
     client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(handler))
@@ -137,6 +190,21 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
     accounts = await tools["admin_list"].ainvoke({"resource": "accounts"}, config=cfg)
     assert "alice（Alice） | 角色: user | 状态: 正常" in accounts
     assert "bob（Bob） | 角色: user | 状态: 冻结" in accounts
+
+    diag = await tools["admin_diagnostics"].ainvoke({}, config=cfg)
+    assert "CPU：2 核" in diag and "database: **ready**" in diag
+
+    rep_users = await tools["admin_report"].ainvoke({"kind": "users"}, config=cfg)
+    assert "注册用户总数：20" in rep_users and "alice" in rep_users
+
+    rep_notes = await tools["admin_report"].ainvoke({"kind": "notes"}, config=cfg)
+    assert "Rust 笔记" in rep_notes
+
+    rep_daily = await tools["admin_report"].ainvoke({"kind": "daily"}, config=cfg)
+    assert "2026-12-12: 88 次" in rep_daily
+
+    rep_week = await tools["admin_report"].ainvoke({"kind": "week", "limit": 4}, config=cfg)
+    assert "2026 年第 50 周" in rep_week
 
     todo = await tools["admin_manage_todo"].ainvoke(
         {"action": "create", "text": "写 v2 复盘", "due_date": "2026-12-20"}, config=cfg

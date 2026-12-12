@@ -1,0 +1,208 @@
+"""Read-only administrator diagnostics & multi-dimensional traffic/user report tools."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool, StructuredTool
+from pydantic import BaseModel, Field
+
+from agent.v2.client import BlogV1Client
+
+_GIB = 1024**3
+
+
+class AdminDiagnosticsArgs(BaseModel):
+    """No arguments required; inspects live blog host metrics and service readiness."""
+
+
+class AdminReportArgs(BaseModel):
+    kind: Literal["users", "notes", "daily", "week", "month", "year"] = Field(
+        default="notes",
+        description=(
+            "报表类型：users=用户活跃明细，notes=文章累计合计与排行，daily=近30天日访问趋势，"
+            "week/month/year=自然周/月/年分期报表。"
+        ),
+    )
+    limit: int = Field(
+        default=12,
+        ge=1,
+        le=26,
+        description="分期报表期数（week/month/year 时有效，默认 12）。",
+    )
+
+
+def _gib(raw: Any) -> float:
+    return float(raw or 0) / _GIB
+
+
+def _fmt_uptime(seconds: int) -> str:
+    days, rem = divmod(max(0, seconds), 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    return f"{days}天{hours}小时{mins}分" if days else f"{hours}小时{mins}分"
+
+
+def _format_diagnostics(data: dict[str, Any]) -> str:
+    host = data.get("host") or {}
+    mem = host.get("memory") or {}
+    total_mem = _gib(mem.get("totalBytes"))
+    avail_mem = _gib(mem.get("availableBytes"))
+    used_mem = max(0.0, total_mem - avail_mem)
+    mem_pct = (used_mem / total_mem * 100.0) if total_mem > 0 else 0.0
+    swap_total = _gib(mem.get("swapTotalBytes"))
+    swap_used = _gib(mem.get("swapUsedBytes"))
+    cpu_pct = host.get("cpuPercent")
+    cpu_text = f"{float(cpu_pct):.1f}%" if cpu_pct is not None else "采样中"
+    load = host.get("load") or []
+    load_text = " / ".join(f"{float(x):.2f}" for x in load[:3]) if load else "未知"
+
+    lines = [
+        f"**服务器诊断快照**（采样时间：{data.get('observedAt', '-')}）",
+        f"- CPU：{host.get('cpuCount', '?')} 核 | 使用率 {cpu_text} | 负载（1/5/15m）：{load_text}",
+        f"- 内存：已用 {used_mem:.2f} / {total_mem:.2f} GiB（{mem_pct:.1f}%）"
+        + (f" | Swap：{swap_used:.2f} / {swap_total:.2f} GiB" if swap_total > 0 else ""),
+        f"- 运行时长：{_fmt_uptime(int(host.get('uptimeSeconds') or 0))}",
+    ]
+    disks = host.get("disks") or []
+    if disks:
+        disk_parts: list[str] = []
+        for d in disks[:4]:
+            dt = _gib(d.get("totalBytes"))
+            da = _gib(d.get("availableBytes"))
+            du = max(0.0, dt - da)
+            pct = (du / dt * 100.0) if dt > 0 else 0.0
+            disk_parts.append(f"`{d.get('mount', '/')}` {du:.1f}/{dt:.1f} GiB ({pct:.0f}%)")
+        lines.append("- 磁盘：" + "；".join(disk_parts))
+
+    services = data.get("services") or []
+    if services:
+        svc_text = " | ".join(
+            f"{s.get('name', '?')}: **{s.get('state', 'unknown')}**" for s in services
+        )
+        lines.append(f"- 核心服务：{svc_text}")
+    return "\n".join(lines)
+
+
+def _format_user_report(data: dict[str, Any]) -> str:
+    roles = data.get("roleCounts") or []
+    role_text = "、".join(f"{r.get('role')}={r.get('count')}" for r in roles) or "无"
+    lines = [
+        f"**用户活跃报表**（生成于 {data.get('generatedAt', '-')}）",
+        f"- 注册用户总数：{data.get('totalUsers', 0)}（角色分布：{role_text}）",
+        f"- 活跃人数：近 7 天 {data.get('activeUsers7d', 0)} 人 / 近 30 天 {data.get('activeUsers30d', 0)} 人",
+        f"- 互动总量：会话 {data.get('totalConversations', 0)} | 消息 {data.get('totalMessages', 0)}"
+        f" | 评论 {data.get('totalComments', 0)}",
+    ]
+    users = data.get("users") or []
+    if users:
+        lines.append("- 活跃明细（前 10）：")
+        for u in users[:10]:
+            lines.append(
+                f"  - #{u.get('id')} {u.get('name')}（{u.get('role')}）："
+                f"消息 {u.get('messages', 0)} / 会话 {u.get('conversations', 0)}"
+                f" / 评论 {u.get('comments', 0)} | 最近活跃 {u.get('lastActiveAt') or '-'}"
+            )
+    return "\n".join(lines)
+
+
+def _format_notes_report(data: dict[str, Any], *, daily_only: bool) -> str:
+    totals = data.get("totals") or {}
+    daily = data.get("daily") or []
+    if daily_only:
+        total_30d = sum(int(row.get("views") or 0) for row in daily)
+        lines = [
+            f"**近 {len(daily)} 天文章日访问趋势**（合计 {total_30d} 次阅读）",
+        ]
+        for row in daily[-14:]:
+            lines.append(f"- {row.get('date')}: {row.get('views', 0)} 次")
+        return "\n".join(lines)
+
+    lines = [
+        "**文章流量累计报表**",
+        f"- 累计总计：阅读 {totals.get('views', 0)} | 点赞 {totals.get('likes', 0)}"
+        f" | 收藏 {totals.get('favorites', 0)} | 评论 {totals.get('comments', 0)}",
+    ]
+    top_views = data.get("topViews") or data.get("topByViews") or []
+    if top_views:
+        lines.append("- 累计阅读排行（前 5）：")
+        for item in top_views[:5]:
+            lines.append(
+                f"  - [#{item.get('id')} {item.get('title')}](/article/{item.get('id')})："
+                f"阅读 {item.get('views', 0)} / 点赞 {item.get('likes', 0)}"
+                f" / 收藏 {item.get('favorites', 0)}"
+            )
+    if daily:
+        recent_7d = sum(int(r.get("views") or 0) for r in daily[-7:])
+        recent_30d = sum(int(r.get("views") or 0) for r in daily)
+        lines.append(f"- 滚动趋势：近 7 天 {recent_7d} 次阅读 / 近 {len(daily)} 天 {recent_30d} 次阅读")
+    return "\n".join(lines)
+
+
+def _format_period_report(kind: str, data: dict[str, Any]) -> str:
+    label_map = {"week": "自然周", "month": "自然月", "year": "自然年"}
+    periods = data.get("periods") or []
+    lines = [f"**文章分期访问报表（按{label_map.get(kind, kind)}，共 {len(periods)} 期）**"]
+    for p in periods[:8]:
+        top = p.get("top") or []
+        top_str = (
+            "；热门：" + "、".join(f"《{t.get('title')}》({t.get('views', 0)})" for t in top[:3])
+            if top
+            else ""
+        )
+        lines.append(f"- {p.get('label', p.get('key', '-'))}：阅读 {p.get('views', 0)}{top_str}")
+    return "\n".join(lines)
+
+
+def _format_report(kind: str, data: dict[str, Any]) -> str:
+    if kind == "users":
+        return _format_user_report(data)
+    if kind in {"notes", "daily"}:
+        return _format_notes_report(data, daily_only=(kind == "daily"))
+    return _format_period_report(kind, data)
+
+
+def build_admin_report_tools(client: BlogV1Client) -> list[BaseTool]:
+    """Build read-only Tier 0 diagnostics & report tools for administrators."""
+
+    async def admin_diagnostics(config: RunnableConfig) -> str:
+        res = await client.get("/api/v1/admin/diagnostics", config=config)
+        if not res.ok:
+            return res.format_error()
+        return _format_diagnostics(res.data if isinstance(res.data, dict) else {})
+
+    async def admin_report(
+        config: RunnableConfig,
+        kind: Literal["users", "notes", "daily", "week", "month", "year"] = "notes",
+        limit: int = 12,
+    ) -> str:
+        res = await client.get(
+            "/api/v1/admin/reports",
+            params={"kind": kind, "limit": limit},
+            config=config,
+        )
+        if not res.ok:
+            return res.format_error()
+        return _format_report(kind, res.data if isinstance(res.data, dict) else {})
+
+    return [
+        StructuredTool.from_function(
+            coroutine=admin_diagnostics,
+            name="admin_diagnostics",
+            description=(
+                "查看博客宿主服务器实时状态（CPU、负载、内存、磁盘、运行时长）与 "
+                "blog/database/agent 核心服务健康状况（只读，无需确认）。"
+            ),
+            args_schema=AdminDiagnosticsArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine=admin_report,
+            name="admin_report",
+            description=(
+                "查询博客详细运营报表：用户活跃统计与明细(users)、文章累计排行(notes)、"
+                "近30天日趋势(daily)及周/月/年分期排行(week/month/year)（只读，无需确认）。"
+            ),
+            args_schema=AdminReportArgs,
+        ),
+    ]

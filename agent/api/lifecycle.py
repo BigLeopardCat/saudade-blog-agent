@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
+from agent.v2.extensions import ExtensionRegistry, IotMcpExtension
 from agent.v2.persistence import open_v2_checkpointer
 from agent.v2.router import V2Runtime
 from config.settings import settings
@@ -37,7 +37,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     try:
         provider = settings.check_provider()
-        logger.info("LLM provider ready (provider=%s, model=%s)", provider, settings.active_llm_model)
+        logger.info(
+            "LLM provider ready (provider=%s, model=%s)",
+            provider,
+            settings.active_llm_model,
+        )
         if not settings.is_api_key_configured:
             logger.warning("LLM 凭据缺失（provider=%s），/ready 将返回 missing_credentials。", provider)
     except Exception as exc:  # noqa: BLE001
@@ -50,7 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with open_v2_checkpointer() as v2_checkpointer:
             iot_ext = IotMcpExtension()
             await iot_ext.discover()
-            extensions = ExtensionRegistry([SchedulerExtension(), iot_ext])
+            extensions = ExtensionRegistry([iot_ext])
             app.state.v2_runtime = V2Runtime(
                 checkpointer=v2_checkpointer,
                 extensions=extensions,

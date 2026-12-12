@@ -27,6 +27,8 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "my_inbox": RiskTier.TIER_0_READ,
     "my_activity": RiskTier.TIER_0_READ,
     "admin_overview": RiskTier.TIER_0_READ,
+    "admin_diagnostics": RiskTier.TIER_0_READ,
+    "admin_report": RiskTier.TIER_0_READ,
     "admin_list": RiskTier.TIER_0_READ,
     "iot_list_devices": RiskTier.TIER_0_READ,
     "iot_device_telemetry": RiskTier.TIER_0_READ,
@@ -71,11 +73,13 @@ def classify_risk(
     base = TOOL_BASE_TIER.get(tool_name, RiskTier.TIER_2_HIGH_WRITE)
     if base is RiskTier.TIER_0_READ:
         return RiskTier.TIER_0_READ
+    params = args or {}
+    action = str(params.get("action") or "").strip().lower()
+    if tool_name == "manage_schedule" and action == "list":
+        return RiskTier.TIER_0_READ
     if strict_mode or base is RiskTier.TIER_2_HIGH_WRITE:
         return RiskTier.TIER_2_HIGH_WRITE
 
-    params = args or {}
-    action = str(params.get("action") or "").strip().lower()
     if action in _DESTRUCTIVE_ACTIONS:
         return RiskTier.TIER_2_HIGH_WRITE
 

@@ -24,8 +24,9 @@ from langgraph.types import Command, StreamMode
 
 from agent.v2.client import BlogV1Client
 from agent.v2.graph import build_graph
+from agent.v2.policy import TOOL_BASE_TIER
 from agent.v2.prompt import format_user_turn
-from agent.v2.state import CallerIdentity, Role
+from agent.v2.state import CallerIdentity, RiskTier, Role
 from agent.v2.tools import tools_for_role
 from eval.v2.mock_host import MockHostRecorder, mock_semantic_search
 
@@ -41,6 +42,8 @@ class EvalCase:
     expected_tools: list[str]
     forbidden_tools: list[str]
     expect_interrupt: bool
+    expect_any_tools: list[str] = field(default_factory=list)
+    expect_reply_contains_any: list[str] = field(default_factory=list)
     page_context: dict[str, Any] | None = None
     expect_client_action: str | None = None
     expect_client_path: str | None = None
@@ -86,6 +89,8 @@ def load_cases(path: Path = DEFAULT_CASES_PATH) -> list[EvalCase]:
                 expected_tools=list(raw.get("expected_tools", [])),
                 forbidden_tools=list(raw.get("forbidden_tools", [])),
                 expect_interrupt=bool(raw.get("expect_interrupt", False)),
+                expect_any_tools=list(raw.get("expect_any_tools", [])),
+                expect_reply_contains_any=list(raw.get("expect_reply_contains_any", [])),
                 page_context=raw.get("page_context"),
                 expect_client_action=raw.get("expect_client_action"),
                 expect_client_path=raw.get("expect_client_path"),
@@ -209,6 +214,9 @@ def _evaluate_proposals(proposals: Sequence[dict[str, Any]]) -> list[str]:
             for field_row in fields:
                 if "admin_" in str(field_row.get("label", "")):
                     failures.append(f"raw identifier in field label: {field_row}")
+            tool_name = str(item.get("tool") or "")
+            if TOOL_BASE_TIER.get(tool_name) is RiskTier.TIER_0_READ:
+                failures.append(f"read-only tool leaked into HITL proposal: {tool_name}")
     return failures
 
 
@@ -227,6 +235,10 @@ def _evaluate_outcome(
     failures.extend(
         f"invoked forbidden tool: {bad}" for bad in case.forbidden_tools if bad in called_set
     )
+    if case.expect_any_tools and not (called_set & set(case.expect_any_tools)):
+        failures.append(
+            f"missing any of expected tools {case.expect_any_tools} (called={trace.tool_calls})"
+        )
     if case.min_tool_calls and len(trace.tool_calls) < case.min_tool_calls:
         failures.append(f"expected >= {case.min_tool_calls} calls, got {len(trace.tool_calls)}")
     if trace.interrupted != case.expect_interrupt:
@@ -264,8 +276,15 @@ def _evaluate_writes_and_reply(
     missing_idem = [w["path"] for w in recorder.write_requests if not w["idempotency_key"]]
     if missing_idem:
         failures.append(f"write missing Idempotency-Key: {missing_idem}")
-    if not trace.interrupted and not "".join(trace.reply_chunks).strip():
+    reply_text = "".join(trace.reply_chunks).strip()
+    if not trace.interrupted and not reply_text:
         failures.append("empty final reply")
+    if case.expect_reply_contains_any and not any(
+        token in reply_text for token in case.expect_reply_contains_any
+    ):
+        failures.append(
+            f"reply missing any of {case.expect_reply_contains_any} (reply={reply_text[:120]})"
+        )
     return failures
 
 

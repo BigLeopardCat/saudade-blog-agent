@@ -245,6 +245,84 @@ def _handle_admin_get(path: str) -> httpx.Response:
                 "todos_open": 2,
             }
         )
+    if path == "/api/v1/admin/diagnostics":
+        return _ok(
+            {
+                "schemaVersion": 1,
+                "observedAt": "2026-12-13T00:15:00Z",
+                "scope": "blog_host",
+                "host": {
+                    "cpuCount": 2,
+                    "cpuPercent": 18.4,
+                    "load": [0.35, 0.28, 0.21],
+                    "uptimeSeconds": 432000,
+                    "memory": {
+                        "totalBytes": 3_865_470_566,
+                        "availableBytes": 2_147_483_648,
+                        "swapTotalBytes": 4_187_593_113,
+                        "swapUsedBytes": 536_870_912,
+                    },
+                    "disks": [
+                        {
+                            "mount": "/",
+                            "totalBytes": 53_687_091_200,
+                            "availableBytes": 28_991_029_248,
+                        }
+                    ],
+                },
+                "services": [
+                    {"name": "blog", "state": "running"},
+                    {"name": "database", "state": "ready"},
+                    {"name": "agent", "state": "ready"},
+                ],
+            }
+        )
+    if path == "/api/v1/admin/reports":
+        return _ok(
+            {
+                "generatedAt": "2026-12-13 00:15",
+                "totalUsers": 48,
+                "activeUsers7d": 12,
+                "activeUsers30d": 29,
+                "totalConversations": 96,
+                "totalMessages": 640,
+                "totalComments": 19,
+                "roleCounts": [{"role": "user", "count": 46}, {"role": "admin", "count": 2}],
+                "users": [
+                    {
+                        "id": 7,
+                        "name": "alice",
+                        "role": "user",
+                        "conversations": 14,
+                        "messages": 98,
+                        "comments": 5,
+                        "lastActiveAt": "2026-12-12 22:10",
+                    }
+                ],
+                "totals": {"views": 4820, "likes": 192, "favorites": 84, "comments": 19},
+                "topViews": [
+                    {
+                        "id": 101,
+                        "title": ARTICLES[101]["title"],
+                        "views": 1820,
+                        "likes": 76,
+                        "favorites": 31,
+                    }
+                ],
+                "daily": [
+                    {"date": "2026-12-11", "views": 145},
+                    {"date": "2026-12-12", "views": 188},
+                ],
+                "periods": [
+                    {
+                        "key": "2026-W50",
+                        "label": "2026 年第 50 周",
+                        "views": 940,
+                        "top": [{"id": 101, "title": ARTICLES[101]["title"], "views": 420}],
+                    }
+                ],
+            }
+        )
     if path == "/api/v1/admin/comments":
         return _ok(
             [

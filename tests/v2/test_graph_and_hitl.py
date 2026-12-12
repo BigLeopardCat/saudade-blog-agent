@@ -190,3 +190,44 @@ async def test_tier2_rejection_skips_write_and_lets_agent_respond() -> None:
     )
     assert executed == []
     assert "取消删除" in resumed["messages"][-1].content
+
+
+@pytest.mark.anyio
+async def test_mixed_batch_hitl_excludes_readonly_from_proposal_and_executes_on_reject() -> None:
+    executed: list[str] = []
+    model = _ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "read1", "name": "search_articles", "args": {"query": "rust"}},
+                    {
+                        "id": "del3",
+                        "name": "my_action",
+                        "args": {"action": "delete_notification", "ids": [12]},
+                    },
+                ],
+            ),
+            AIMessage(content="文章已查到，通知 #12 保留未删。"),
+        ]
+    )
+    graph = build_graph(
+        model=model,
+        tools=_make_tools(executed),
+        role=Role.USER,
+        checkpointer=MemorySaver(),
+    )
+    cfg = {"configurable": {"thread_id": "u1:c4"}}
+
+    paused = await graph.ainvoke(
+        {"messages": [HumanMessage(content="搜 Rust 文章并删通知 #12")]},
+        config=cfg,
+    )
+    assert "__interrupt__" in paused
+    proposal = paused["__interrupt__"][0].value
+    assert [item["tool"] for item in proposal["items"]] == ["my_action"]
+    assert "search_articles" not in str(proposal)
+
+    resumed = await graph.ainvoke(Command(resume={"decision": "reject"}), config=cfg)
+    assert executed == ["search:rust"]
+    assert "保留未删" in resumed["messages"][-1].content
