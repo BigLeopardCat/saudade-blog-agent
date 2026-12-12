@@ -6,7 +6,7 @@ Linux + systemd 的博客集成部署参考 Ubuntu 24.04、Python 3.12 和 Postg
 
 ## 正式发行
 
-维护者从[Agent 发行维护](releasing.md)准备候选和附件。安装者选择下面的试装步骤或正式集成部署。
+维护者按 [v2 工程规范](v2/engineering-standards.md) 与 [上线切换清单](cutover-checklist.md) 准备发布。安装者选择下面的试装步骤或正式集成部署。
 
 ## 发行附件安装
 
@@ -173,7 +173,7 @@ curl --fail http://127.0.0.1:8010/version
 `/version.sha` 必须等于 `AGENT_REV`。内部 8010、数据库和 embedding 端口不暴露公网；公网经过博客鉴权代理，不转发任意内部 Agent 路由。nginx 的 SSE 使用博客模板，关闭缓冲并保留足够读取超时。
 
 模型无数据超时 `LLM_TIMEOUT` 默认 45 秒，应短于 Agent 和宿主的流空闲超时（默认 120 秒），
-留出返回错误及释放连接的时间。持续有数据的长回复不受这个空闲时限截断；框架最多重试一次尚未产生输出的连接错误、协议中断、超时或可重试 429/5xx，受剩余期限、Retry-After 和任务预算限制，见[会话预算](conversation-memory.md#预算)。
+留出返回错误及释放连接的时间。持续有数据的长回复不受这个空闲时限截断，超时和预算限制见 [ADR-0040](adr/adr-0040-v2-architecture.md)。
 超时变短只限制异常等待，不证明供应商可用性或正常请求延迟改善。
 
 ### 5. 验证功能和可选能力
@@ -183,7 +183,7 @@ curl --fail http://127.0.0.1:8010/version
 | 可选能力 | 启用前的准备 |
 | --- | --- |
 | 后台计划 | 按[调度部署](scheduling.md#部署)安装独立 DBOS Worker，确认宿主迁移及授权接口，发布加 `DEPLOY_SCHEDULER=1` |
-| 本地 embedding / 混合检索 | 按[embedding 输入](embedding-inputs.md)及固定资产清单准备模型、tokenizer 和服务；服务验证后再启用 `RAG_HYBRID_ENABLED` |
+| 本地 embedding / 混合检索 | 按 [RAG 设计](rag-design.md) 准备模型、tokenizer 和服务；服务验证后再启用 `RAG_HYBRID_ENABLED` |
 | trace 保留 | 先以运行账号、相同配置执行 `python -m eval.trace_retention` 查看候选，再启用 `saudade-agent-maintenance.timer` |
 | 设备 | 默认关闭，配置对应后端、委托和网络后再启用；不随博客一键安装 MQTT 平台 |
 
@@ -222,7 +222,7 @@ hybrid 路由。首次迁移重新嵌入公开语料，不读取旧文件。新�
 CI 使用可丢弃 pgvector 服务和合成 embedding，不读取维护者配置。开发者的普通离线测试
 不需要数据库；真实存储测试仅在显式 `SAUDADE_RAG_TEST_DSN` 下运行，会创建表并清理自己的
 随机 collection。不得设置为生产 DSN。固定模型评测另用 `SAUDADE_RAG_EVAL_DSN` 与独立
-`eval-` collection，见 [检索评测](../eval/offline-rag.md)。
+`eval-` collection，见 [v2 黄金评测报告](v2/eval-report-v2.md)。
 
 ## 升级与回滚
 
@@ -257,4 +257,4 @@ curl --fail http://127.0.0.1:8010/health
 
 CI 的 `deployment-rehearsal` 在可丢弃 Linux 运行机上使用真实 systemd、PostgreSQL 与生产发布脚本，验证首次安装、健康检查失败后的旧版本恢复、正常升级及数据库备份还原。它不调用模型或宿主业务 API；实际站点仍须核对自己的凭据、网络、权限与可选服务。
 
-发行前按[发布验收](release-acceptance.md)为改动选择验证范围，确认待安装包和部署步骤均来自同一候选。目标环境仍需完成外部接线和上线核对。
+发行前按 [v2 工程规范](v2/engineering-standards.md) 为改动选择验证范围，确认待安装包和部署步骤均来自同一候选。目标环境仍需完成外部接线和上线核对。

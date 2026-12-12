@@ -65,7 +65,8 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                 const silent = !!opts.silent;
                 const msg = silent ? (opts.message || '') : input.value.trim();
                 const imgs = silent ? [] : (ctx.state.pendingImages || []);
-                if ((!msg && !imgs.length && !opts.resumeTask && !opts.confirmToken && !opts.imageEvent && !opts.taskEvent) || ctx.state.isSending
+                const hasApproval = opts.approvalDecision === 'approve' || opts.approvalDecision === 'reject';
+                if ((!msg && !imgs.length && !opts.resumeTask && !opts.confirmToken && !hasApproval && !opts.imageEvent && !opts.taskEvent) || ctx.state.isSending
                     || ctx.state.steeringSubmitting || Object.keys(ctx.state.remoteRounds || {}).length) {
                     if (silent && typeof opts.onDropped === 'function')
                         opts.onDropped('此刻有轮次在跑');
@@ -95,9 +96,9 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                 const roundConvId = ctx.state.conv;
                 const resumedAsk = opts.resumeTask && ctx.state.pendingAsk
                     && ctx.state.pendingAsk.task_id === opts.resumeTask ? ctx.state.pendingAsk : null;
-                if (silent && (opts.confirmToken || resumedAsk)) {
+                if (silent && (opts.confirmToken || hasApproval || resumedAsk)) {
                     ctx.state.confirmRound = { ask: opts.confirmAsk || resumedAsk, failed: '',
-                        continuation: !!resumedAsk };
+                        continuation: !!resumedAsk, decision: opts.approvalDecision || 'approve' };
                     reportAskStage('sent', { id: String((opts.confirmAsk || {}).id || ''),
                         conv: roundConvId });
                 }
@@ -197,31 +198,29 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         idleTimer = setTimeout(() => { ctx.state.timedOut = true; ctrl.abort(); }, 60000);
                     };
                     totalTimer = setTimeout(() => { ctx.state.timedOut = true; ctrl.abort(); }, 300000);
-                    const resp = await fetch('/api/chat/stream', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token,
-                            'X-Agent-Stream-Version': '2' },
-                        body: JSON.stringify({
-                            task_inputs: !!steering && (!silent || !!opts.resumeTask),
+                    const endpoint = hasApproval ? '/api/v1/chat/approval' : '/api/v1/chat/stream';
+                    const requestPayload = hasApproval
+                        ? {
+                            conversation_id: roundConvId,
+                            decision: opts.approvalDecision,
+                            ...(opts.approvalFeedback ? { feedback: opts.approvalFeedback } : {}),
+                        }
+                        : {
+                            conversation_id: roundConvId,
                             message: msg,
-                            turn_id: roundState.turnId,
-                            ...(!silent || opts.imageEvent || opts.taskEvent ? { task_id: roundId } : {}),
-                            browser_feedback: !opts.imageEvent && !opts.taskEvent && !!browserActions,
-                            ...(opts.resumeTask ? { resume_task: opts.resumeTask } : {}),
-                            ...(opts.browserResult ? { browser_result: opts.browserResult } : {}),
-                            ...(opts.imageEvent ? { image_event: opts.imageEvent } : {}),
-                            ...(opts.taskEvent ? { task_event: opts.taskEvent } : {}),
-                            ...(roundConvId !== null ? { conversation_id: roundConvId } : {}),
-                            ...(imgs.length ? { image: imgs } : {}),
-                            current_url: window.location.href,
-                            page_title: document.title,
-                            current_weather: readWeather(),
-                            current_effects: (window.__effectStateList || ''),
-                            current_darkmode: (window.__darkMode ? 'on' : 'off'),
-                            ...(silent && opts.confirmToken ? { confirm_token: opts.confirmToken } : {}),
-                            ...(silent && opts.confirmToken && opts.confirmPick
-                                ? { confirm_pick: opts.confirmPick } : {}),
-                        }),
+                            page_context: {
+                                url: window.location.pathname + window.location.search,
+                                title: document.title,
+                                weather: readWeather(),
+                                effects: (window.__effectStateList || ''),
+                                dark_mode: (window.__darkMode ? 'on' : 'off'),
+                            },
+                            ...(imgs.length ? { images: imgs } : {}),
+                        };
+                    const resp = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+                        body: JSON.stringify(requestPayload),
                         signal: ctrl.signal,
                     });
                     if (!ownsRound())
@@ -245,7 +244,10 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             d = JSON.parse(text);
                         }
                         catch (e) { }
-                        if (resp.status === 404 && d && d.error === 'conversation_not_found') {
+                        const errObj = d && typeof d.error === 'object' ? d.error : null;
+                        const errCode = (typeof d?.error === 'string' ? d.error : errObj?.code) || '';
+                        const errText = errObj?.message || (typeof d?.error === 'string' ? d.error : '') || d?.detail || '';
+                        if (resp.status === 404 && errCode === 'conversation_not_found') {
                             if (!silent) {
                                 ctx.state.pendingImages = imgs;
                                 renderPreviews();
@@ -262,7 +264,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             goneErr.skipFailedPersist = true;
                             throw goneErr;
                         }
-                        if (resp.status === 409 && d && d.error === 'confirm_already_used') {
+                        if (resp.status === 409 && errCode === 'confirm_already_used') {
                             ctx.state.confirmRound = null;
                             askSettle('这张卡片已经用过一次了（同一张只兑现一次），这次没有重复执行', undefined, 'used');
                             const usedErr = new Error('这张确认卡片已经用过一次了，这次没有重复执行');
@@ -271,7 +273,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         }
                         if (resp.status >= 500)
                             throw new Error('服务暂时繁忙（' + resp.status + '），请稍后再试');
-                        throw new Error((d && d.error) || ('服务响应异常（' + resp.status + '），请稍后再试'));
+                        throw new Error(errText || ('服务响应异常（' + resp.status + '），请稍后再试'));
                     }
                     if (!resp.body)
                         throw new Error('浏览器不支持流式响应');
@@ -307,6 +309,47 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                 reportAskStage('frame', { id: String(data.id || ''), opts: data.opts.length,
                                     exp: data.exp ? 'yes' : 'no', q: data.q.slice(0, 40) });
                                 syncAsk();
+                                return true;
+                            }
+                            if (type === 'approval_request') {
+                                const items = Array.isArray(data.items) ? data.items : [];
+                                const askCard = {
+                                    id: 'v2-' + (items[0]?.call_id || roundId),
+                                    token: 'hitl-v2',
+                                    v2: true,
+                                    q: data.title || '以下高风险操作需要你确认后才执行：',
+                                    opts: [
+                                        { value: 'yes', label: '确认执行' },
+                                        { value: 'no', label: '取消操作' },
+                                    ],
+                                    details: {
+                                        fields: items.map((item, idx) => ({
+                                            label: String(item.tool || ('操作 ' + (idx + 1))),
+                                            value: String(item.summary || JSON.stringify(item.args || {})),
+                                        })),
+                                    },
+                                };
+                                if (approval.receive(askCard, roundConvId, div)) {
+                                    syncAsk();
+                                }
+                                return true;
+                            }
+                            if (type === 'client_action') {
+                                const cmd = data.action === 'navigate'
+                                    ? { kind: 'navigate', url: data.path }
+                                    : data.action === 'theme'
+                                    ? { kind: 'darkmode', mode: data.mode === 'toggle'
+                                        ? (window.__darkMode ? 'off' : 'on')
+                                        : (data.mode === 'dark' ? 'on' : 'off') }
+                                    : data.action === 'effect'
+                                    ? { kind: 'effect', effect: data.effect, action: data.effect === 'off' ? 'off' : 'on' }
+                                    : data.action === 'scroll'
+                                    ? { kind: 'scroll', position: data.position || 'top' }
+                                    : null;
+                                if (cmd) {
+                                    programCmds.push(cmd);
+                                    applyCmd(cmd, contentSpan, false);
+                                }
                                 return true;
                             }
                             if (type === 'command') {
@@ -470,7 +513,10 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             else {
                                 if (ctx.state.pendingAsk && cr.ask && ctx.state.pendingAsk.id === cr.ask.id)
                                     ctx.state.pendingAsk = null;
-                                askSettle('已确认，结果见后续回复', undefined, 'ok', cr.ask);
+                                if (cr.decision === 'reject')
+                                    askSettle('已取消，未执行改动', undefined, 'cancel', cr.ask);
+                                else
+                                    askSettle('已确认，结果见后续回复', undefined, 'ok', cr.ask);
                                 if (ctx.state.pendingAsk)
                                     saveAsk(ctx.state.pendingAsk);
                             }

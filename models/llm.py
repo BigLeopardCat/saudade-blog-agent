@@ -98,24 +98,31 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
         "timeout": kwargs.pop("timeout", settings.llm_timeout),
         **kwargs,
     }
-    from agent.runtime.control import model_options
+    try:
+        from agent.runtime.control import model_options
 
-    deadline_options = model_options(params["timeout"])
-    if deadline_options:
-        params.update(deadline_options)
-        params["max_retries"] = 0
+        deadline_options = model_options(params["timeout"])
+        if deadline_options:
+            params.update(deadline_options)
+            params["max_retries"] = 0
+    except ImportError:
+        pass
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.callbacks.manager import CallbackManager
 
-    from agent.runtime.budget import current_budget
-    from agent.runtime.model_budget import ModelBudgetHandler
     from models.media import ModelMediaHandler
 
-    budget = current_budget()
     handlers: list[BaseCallbackHandler] = [ModelMediaHandler()]
-    if budget is not None:
-        handlers.append(ModelBudgetHandler(budget))
-        params["max_retries"] = 0
+    try:
+        from agent.runtime.budget import current_budget
+        from agent.runtime.model_budget import ModelBudgetHandler
+
+        budget = current_budget()
+        if budget is not None:
+            handlers.append(ModelBudgetHandler(budget))
+            params["max_retries"] = 0
+    except ImportError:
+        pass
     params["callbacks"] = CallbackManager.configure(params.get("callbacks"), handlers)
     # Provider-specific thinking fields belong in extra_body. Preserve caller fields:
     # strict providers require consistent reasoning metadata when replaying tool calls.

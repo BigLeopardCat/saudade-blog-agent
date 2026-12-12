@@ -1,94 +1,121 @@
 <div align="center">
 
-# Saudade Blog Agent
+# Saudade Blog Agent v2
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Build and checks](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/eval.yml/badge.svg?branch=main)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/eval.yml)
-[![Latest release](https://img.shields.io/github/v/release/BigLeopardCat/saudade-blog-agent?label=release&color=2563EB)](https://github.com/BigLeopardCat/saudade-blog-agent/releases/latest)
+[![v2 Python CI](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml/badge.svg?branch=v2)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat&logo=python&logoColor=white)](pyproject.toml)
 [![Code license: MIT](https://img.shields.io/badge/code-MIT-64748B?style=flat)](LICENSE)
 
 [![Live demo](https://img.shields.io/badge/-Live_demo-7C3AED?style=for-the-badge)](https://saudade.site/)
-[![Documentation](https://img.shields.io/badge/-Documentation-4F46E5?style=for-the-badge)](docs/en/README.md)
-[![Engineering cases](https://img.shields.io/badge/-Engineering_cases-475569?style=for-the-badge)](docs/en/engineering-cases.md)
+[![Architecture ADR-0040](https://img.shields.io/badge/-ADR--0040-4F46E5?style=for-the-badge)](docs/adr/adr-0040-v2-architecture.md)
+[![v2 Benchmark Report](https://img.shields.io/badge/-Eval_40%2F40-059669?style=for-the-badge)](docs/v2/eval-report-v2.md)
 
 </div>
 
-An agent application running inside a live blog. **泠月喵 (Lingyue)** helps readers find and understand articles, assists authors in the editor, and prepares permission-controlled content management operations and scheduled tasks.
+A clean, production-oriented **LangGraph v2** blog assistant (**泠月喵 / Lingyue**), paired with a Live2D chat widget and a unified **Rust BFF** ([Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)).
 
-The project connects a Python agent service and a chat widget to a separate Rust blog host. LangChain and LangGraph provide the model/tool loop and durable execution primitives; application code implements trusted identity, context and task budgets, source evidence, approval handling, and product integration.
+- **Visitors**: natural navigation, site Q&A, Hybrid RAG article search & section-level deep reading, and direct browser actions (`page_action`).
+- **Signed-in Users**: personal inbox, favorites/likes/comments history, and one-step idempotent actions.
+- **Admins**: consolidated blog management (`admin_overview`, `admin_list`, articles, moderation, taxonomy, announcements, todos, accounts) + optional scheduled tasks and standalone **MCP Servers** (ESP32 IoT showcase).
 
-The widget supports English and Chinese interface controls, sharing the blog's language preference without resetting a conversation. Articles and messages retain their original language. The live site reflects its deployed version; content administration and collaborative editing require an authorized account.
+---
 
-## Interface preview
+## Architecture (v2)
 
-### Lingyue chat
-
-![Lingyue chat with conversation controls, suggested prompts and the message composer](docs/assets/readme/lingyue-chat-en.jpg)
-
-Use suggested prompts to explore the blog, find articles or read together, or enter your own question. Authorized users can also collaborate on writing and prepare content management operations; writes requiring approval show a review step first.
-
-### Blog homepage
-
-![Saudade Blog homepage with navigation, article browsing and the Lingyue mascot](docs/assets/readme/blog-home-en.jpg)
-
-Browse articles, categories and tags, search the site, and open Lingyue from the mascot toolbar in the lower left.
-
-Actual screenshots of the public interface at [saudade.site](https://saudade.site/). Interface controls support English and Chinese; article content retains its original language. See the [tutorials (中文)](docs/wiki/Home.md) for more workflows.
-
-## What you can inspect
-
-| Capability | Implementation and evidence |
-| --- | --- |
-| Article questions and full-document summaries | Versioned public sources, validated passages, and separate full-document coverage checks. [Retrieval and context](docs/en/context-and-retrieval.md) |
-| Tool use under application permissions | Identity comes from the host; discovery, invocation, and approved execution each enforce permissions. [Safety and recovery](docs/en/safety-and-recovery.md) |
-| Stateful conversations and human approval | Checkpoints, explicit interrupts/resume, and a durable write ledger. [Architecture](docs/en/architecture.md) |
-| Bounded execution | Complete-request capacity checks, cumulative task usage, cancellation, and bounded retries. [Context and budgets](docs/en/context-and-retrieval.md) |
-| Evaluation and delivery | Offline contracts, disposable PostgreSQL, browser tests, model-task evaluation, and installation/recovery checks. [Evaluation](docs/en/evaluation.md) |
+Built strictly on **textbook native LangGraph** (`StateGraph` 3-node topology + `AsyncPostgresSaver` + native parallel `ToolNode` + native `interrupt()` / `Command(resume=...)`), eliminating custom middleware stacks and dynamic tool menus:
 
 ```mermaid
 flowchart LR
-    UI[Chat widget] --> Host[Rust blog host]
-    Host --> API[Python application]
-    API --> Loop[LangChain agent / LangGraph]
-    Loop <--> Checkpoint[Execution checkpoint]
-    Loop --> Tools[Authorized domain tools]
-    Tools --> Host
-    Tools --> Sources[Public article retrieval]
-    API --> Approval[Approval and execution ledger]
-    Approval --> Host
+    Widget["Live2D Widget (/api/v1/chat/*)"] --> RustBFF["Rust BFF (/api/v1/* + Idempotency-Key + RBAC)"]
+    RustBFF -->|"POST /v2/chat/stream & /approval (SSE)"| API["FastAPI v2 Router"]
+    API --> Graph["LangGraph 3-Node StateGraph"]
+    subgraph Graph ["Native LangGraph Core (agent/v2/)"]
+        Agent["agent node (Static Role Prompt Prefix + KV Cache)"]
+        Tools["ToolNode (Tier 0 Reads + Tier 1 Idempotent Writes, Parallel)"]
+        Approval["approval node (Tier 2 interrupt() -> Confirmation Card)"]
+        Agent -->|"Tier 0 / Tier 1"| Tools --> Agent
+        Agent -->|"Tier 2 High Risk"| Approval
+        Approval -->|"approve"| Tools
+        Approval -->|"reject + feedback"| Agent
+    end
+    Graph <-->|"AsyncPostgresSaver"| PG[(Agent PostgreSQL)]
+    Tools -->|"Unified REST"| RustBFF
+    Tools -->|"BM25 + pgvector (RRF)"| RAG["Hybrid RAG + HMAC Webhook Sync"]
+    Tools -.->|"JSON-RPC 2.0 stdio"| MCP["Standalone MCP Server (mcp_servers/iot/)"]
 ```
 
-## Start locally
+### Three-Tier Risk-Based HITL
 
-Use Python 3.12+ and uv in an isolated development environment:
+| Tier | Policy | Examples | Behavior |
+| :--- | :--- | :--- | :--- |
+| **Tier 0** | Read-only & transient UI | `search_articles`, `read_article`, `browse_site`, `page_action` | Parallel execution, zero popups |
+| **Tier 1** | Low-risk reversible writes | Favorite/unfavorite, mark read, single todo create/complete, single-article pin/tags, new tag/category | Immediate execution with `Idempotency-Key` & receipt |
+| **Tier 2** | High-risk / irreversible / batch > 1 | Delete articles, bulk edits (`len > 1`), public broadcast/publish, account freeze/mute/role, moderation, unknown MCP tools (fail-closed) | Native `interrupt()` confirmation card before any write |
+
+---
+
+## v0.3 Production Baseline vs. v2 Measured Benchmark
+
+Both runs evaluated on the **same model (`deepseek-v4.1-flash`)** — comparing 3,685 real v0.3 production traces ([baseline-v0.3.md](docs/v2/baseline-v0.3.md)) against our 40-case golden evaluation suite ([eval-report-v2.md](docs/v2/eval-report-v2.md)):
+
+| Metric | v0.3 Production (3,685 sessions) | v2 Benchmark (40 golden cases) | Delta |
+| :--- | :---: | :---: | :--- |
+| **Core agent codebase** | 18,152 LoC (`runtime` + `domains`, 11 middlewares) | **2,649 LoC (`agent/v2/`)** | **-85.4%** |
+| **Pass rate** | Interrupted by `reply_withdrawn` / `tool_skipped` | **40 / 40 (100.0%)** | Visitor 10/10 · RAG 12/12 · Admin HITL 10/10 · Security 8/8 |
+| **Bound tools per LLM call** | Avg 28.3 / Max 52 (150 registered) | **Avg 7.7 / Max 15** (0–15 per role) | **-72.8%**, static prefix preserves KV Prompt Cache |
+| **`load_*` loader wasted turns** | **57.8%** of tool sessions | **0 (0%)** | Eliminated completely |
+| **Tool-trace E2E latency** | Avg **11.79s** (P50 10.28s / P90 17.67s) | Avg **8.47s** (P50 7.77s / P90 13.62s) | **-28.2%** faster |
+
+---
+
+## 5-Minute Quickstart
+
+Requires **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/):
 
 ```sh
-git clone https://github.com/BigLeopardCat/saudade-blog-agent.git
+git clone -b v2 https://github.com/BigLeopardCat/saudade-blog-agent.git
 cd saudade-blog-agent
-uv sync --locked
-uv run --frozen pytest -q tests/test_docs_links.py tests/runtime/test_application_boundaries.py
+uv sync --locked --group dev
+
+# 1. Run offline contract tests, ASGI smoke & link checks (no API key needed)
+uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
+
+# 2. Strict static quality gates (C901<=12, PLR0915<=50, mypy --strict)
+uv run --frozen ruff check --select E,F,I,W,B,UP,SIM,ASYNC,C901,PLR0915 \
+  --config 'lint.mccabe.max-complexity=12' --config 'lint.pylint.max-statements=50' \
+  agent/v2 mcp_servers eval/v2 tests/v2
+uv run --frozen mypy --strict --explicit-package-bases --ignore-missing-imports agent/v2 mcp_servers eval/v2
+
+# 3. Start the v2 ASGI server
+cp .env.example .env  # configure LLM_* and AGENT_ASSERTION_SECRET
+uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 ```
 
-These offline checks do not require a model key or a running blog. A working chat deployment also needs the [blog host](https://github.com/BigLeopardCat/Saudade-Blog), service identity configuration, a model provider, and the state stores required by the enabled features. Follow the [English setup guide](docs/en/getting-started.md); production installation is documented in the [deployment manual (中文)](docs/deployment.md).
+Run the 40-case golden evaluation against your configured LLM:
 
-Set `AGENT_CONTEXT_TOKENS` to the actual context window of your model endpoint. Input capacity, output reservations, and cumulative task limits have separate roles; see [context and budgets](docs/en/context-and-retrieval.md).
+```sh
+uv run python -m eval.v2.run --concurrency 5 --report-md docs/v2/eval-report-v2.md
+```
 
-## Read the engineering
+---
 
-Start with [the system boundary](docs/en/architecture.md), then follow [three engineering cases](docs/en/engineering-cases.md): preserving full-document coverage, recovering a write after a lost response, and evaluating answers against actual evidence. Each case links to implementation and regression tests.
+## Pluggable MCP Server Example (ESP32 IoT)
 
-The application does not claim arbitrary writes execute exactly once, that a checkpoint keeps a disconnected chat running, or that reading every source character guarantees a faithful summary. Current boundaries and tradeoffs are part of the guides. Release-specific results belong to the [evidence index](eval/release-status.md), rather than a floating README score.
+External showcase capabilities live cleanly outside the core graph under [mcp_servers/iot/](mcp_servers/iot/README.md) via standard JSON-RPC 2.0 stdio transport:
 
-## Documentation and contribution
+```sh
+python mcp_servers/iot/server.py
+```
 
-- **Guides:** [English](docs/en/README.md) · [中文](docs/README.md) · [Wiki tutorials (中文)](https://github.com/BigLeopardCat/saudade-blog-agent/wiki)
-- **Engineering:** [Cases](docs/en/engineering-cases.md) · [Code reading (中文)](docs/code-reading.md)
-- **Contribute:** [Contribution guide](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
+Unknown or external write tools default **fail-closed** to **Tier 2 HITL** via [agent/v2/policy.py](agent/v2/policy.py). See [agent/v2/extensions/mcp_client.py](agent/v2/extensions/mcp_client.py) to mount any stdio MCP server into the v2 runtime.
 
-English guides explain the core paths; the Chinese reference documents retain detailed operational and protocol contracts. Follow the documentation for the source revision or release you use. English contributions are welcome; the contribution guide describes the shared checks and commit format.
+---
 
-## License
+## Documentation
 
-Code is [MIT licensed](LICENSE). Character models, textures, and artwork have a separate [CC BY-NC-SA 4.0 license](frontend/ASSETS-LICENSE.md); see the [third-party notices](frontend/THIRD-PARTY.md) for other assets and dependencies.
+- [Documentation Index](docs/README.md) · [Architecture ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [PRD v2](docs/v2/prd.md)
+- [Engineering Standards](docs/v2/engineering-standards.md) · [Code Reading Guide](docs/code-reading.md)
+- [Unified `/api/v1/` Contract](docs/v2/api-v1-contract.md) · [Staging Cutover & Rollback Checklist](docs/cutover-checklist.md)
+- [Live2D Chat Widget](frontend/README.md) (MIT code; character assets under [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md))

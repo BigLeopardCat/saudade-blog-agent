@@ -1,5 +1,7 @@
 """HTTP request bounds and trace context propagation."""
 
+from __future__ import annotations
+
 import logging
 import time
 
@@ -7,7 +9,6 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from agent import delegation
 from config.settings import settings
 from utils.logging import request_id, reset_trace_id, set_trace_id
 
@@ -17,7 +18,6 @@ logger = logging.getLogger(__name__)
 
 
 async def trace_id_middleware(request: Request, call_next):
-    credential_context = delegation.clear()
     trace_id = request_id(request.headers.get(_TRACE_ID_HEADER))
     set_trace_id(trace_id)
     started = time.monotonic()
@@ -26,16 +26,22 @@ async def trace_id_middleware(request: Request, call_next):
         response = await call_next(request)
         response.headers[_TRACE_ID_HEADER] = trace_id
         route = getattr(request.scope.get("route"), "path", "<unmatched>")
-        logger.info("http_response_started method=%s route=%s status=%s headers_ms=%.2f",
-                    request.method, route, response.status_code,
-                    (time.monotonic() - started) * 1000)
+        logger.info(
+            "http_response_started method=%s route=%s status=%s headers_ms=%.2f",
+            request.method,
+            route,
+            response.status_code,
+            (time.monotonic() - started) * 1000,
+        )
         return response
     except Exception:
-        logger.exception("http_request_failed method=%s headers_ms=%.2f", request.method,
-                         (time.monotonic() - started) * 1000)
+        logger.exception(
+            "http_request_failed method=%s headers_ms=%.2f",
+            request.method,
+            (time.monotonic() - started) * 1000,
+        )
         raise
     finally:
-        delegation.reset(credential_context)
         reset_trace_id()
 
 
@@ -72,7 +78,6 @@ class BodyLimitMiddleware:
             if pending:
                 pending = False
                 return {"type": "http.request", "body": buffered, "more_body": False}
-            # Once the body is consumed, preserve real disconnect notifications for SSE.
             return await receive()
 
         return await self.app(scope, replay, send)

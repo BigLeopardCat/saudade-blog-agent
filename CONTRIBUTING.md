@@ -45,7 +45,7 @@ bash scripts/dev/coverage.sh
 函数复杂度和语句数由 Ruff C901、PLR0915 直接检查，配置在 `pyproject.toml`。
 不维护单独的 AST 计数器或复杂度台账；生成物和冻结报告沿用仓库忽略规则。
 
-真实模型、小批量与全量线上评测独立于普通 PR CI，见[评测说明](docs/eval-observability.md)。
+真实模型与 40 用例黄金评测独立于普通 PR CI，见 [v2 评测报告](docs/v2/eval-report-v2.md)。
 
 `Dependency audit` 使用 pip-audit 检查锁定的生产、开发依赖及可选 extras，并以 npm audit
 检查组件的生产和开发依赖；不安装这些项目依赖、
@@ -115,7 +115,7 @@ README 保留定位和起步；`docs/` 解释当前架构、操作与契约，�
 避免评审中的新文档尚未合并而产生断链。核对 Wiki 当前分支、差异与远程更新后单独提交推送；
 不强推、不覆盖他人改动、不删除未由本次源稿管理的页面。Wiki 没有普通源码 PR，发布记录应附
 来源提交和源码 PR；后续修改先回到源稿，避免双向漂移。
-截图来源与替换步骤见[教程截图](docs/screenshots.md)。同步时递归复制 assets，
+截图目录位于 `docs/wiki/assets`；同步 Wiki 时递归复制 assets，
 将相对图片地址转换为 raw.githubusercontent.com/wiki 对应地址，确保网页 Wiki 能加载图片。
 
 ## 跨仓协作与交接

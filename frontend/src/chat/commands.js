@@ -21,7 +21,12 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
             else if (!/^https?:/i.test(navUrl))
                 navUrl = window.location.origin + navUrl;
             const isDirect = c.mode !== 'confirm';
-            const BLOG_ROUTES = [/^\/$/, /^\/about\/?$/, /^\/guestbook\/?$/, /^\/talk\/?$/, /^\/times\/?$/, /^\/login\/?$/, /^\/dashboard/, /^\/category\//, /^\/article\//, /^\/device-console\/?/];
+            const BLOG_ROUTES = [
+                /^\/$/, /^\/about\/?$/, /^\/articles?\/?$/, /^\/archive\/?$/,
+                /^\/categories\/?$/, /^\/tags\/?$/, /^\/talks?\/?$/, /^\/board\/?$/,
+                /^\/graph\/?$/, /^\/guestbook\/?$/, /^\/times\/?$/, /^\/login\/?$/,
+                /^\/dashboard/, /^\/category\//, /^\/article\//, /^\/device-console\/?/,
+            ];
             const navPath = (() => {
                 try {
                     return new URL(navUrl).pathname;
@@ -80,6 +85,15 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
             const on = c.mode !== 'off';
             markVisitorChoice(on);
             applyDarkMode(on, true);
+            c.__done = true;
+            return true;
+        }
+        if (c.kind === 'scroll') {
+            const targetTop = c.position === 'bottom'
+                ? Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0)
+                : 0;
+            if (typeof window.scrollTo === 'function')
+                window.scrollTo({ top: targetTop, behavior: 'smooth' });
             c.__done = true;
             return true;
         }

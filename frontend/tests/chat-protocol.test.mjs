@@ -126,6 +126,39 @@ test('rendering and history matching preserve command-looking prose', () => {
   }
 });
 
+test('v2 SSE events (token, tool_start, tool_end, client_action, approval_request, done, error) decode cleanly', () => {
+  const seen = [];
+  const parser = createStream((event) => seen.push(event));
+  parser.feed(
+    frame('tool_start', { call_id: 'c1', tool: 'search_articles' })
+      + frame('tool_end', { call_id: 'c1', tool: 'search_articles', status: 'success' })
+      + frame('client_action', { action: 'navigate', path: '/archive' })
+      + frame('token', { text: '已打开归档页面。' })
+      + frame('done', { reply: '已打开归档页面。' }),
+  );
+  parser.finish();
+  assert.deepEqual(seen.map((e) => e.type), ['progress', 'progress', 'client_action', 'text', 'done']);
+
+  const hitlSeen = [];
+  const hitlParser = createStream((event) => hitlSeen.push(event));
+  hitlParser.feed(
+    frame('approval_request', {
+      kind: 'hitl_approval',
+      title: '高风险操作确认',
+      items: [{ call_id: 'c2', tool: 'admin_manage_article', args: { action: 'delete', article_ids: [103] }, summary: '删除文章 #103' }],
+    }),
+  );
+  hitlParser.finish();
+  assert.equal(hitlSeen[0].type, 'approval_request');
+  assert.throws(() => hitlParser.feed(done));
+
+  const errSeen = [];
+  const errParser = createStream((event) => errSeen.push(event));
+  errParser.feed(frame('error', { code: 'RuntimeError', message: '服务异常' }));
+  errParser.finish();
+  assert.deepEqual(errSeen, [{ type: 'error', data: '服务异常' }]);
+});
+
 
 test('typed work remains progress while malformed states never dispatch controls', () => {
   const update = {text:'正在生成图片',work:{id:'opaque:__CMD__',stage:'generating',status:'running'}};

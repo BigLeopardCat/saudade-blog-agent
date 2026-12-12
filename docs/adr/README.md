@@ -6,7 +6,7 @@
 | [ADR-0039：条件任务的预授权与后台执行](adr-0039-conditional-task-authorization.md) | 采纳设计；通用委托授权尚未实现，当前调度范围以 scheduling 为准 |
 | [ADR-0040：Saudade v2 双端联动极简架构决策](adr-0040-v2-architecture.md) | **已采纳（v2 主线）**；取代 v0.3 叠层 Middleware、30 领域动态加载与平行后端路由 |
 
-当前实现与契约见[架构](../agent-architecture.md)、[会话与记忆](../conversation-memory.md)、
+当前 v2 架构与实现契约见 [ADR-0040](adr-0040-v2-architecture.md)、[代码导读](../code-reading.md)、
 [身份与写入](../identity-and-permissions.md)、[RAG](../rag-design.md)和[后台计划](../scheduling.md)。
 
 旧 ADR 目录在文档整理提交 `b4e18338` 中移除，可从

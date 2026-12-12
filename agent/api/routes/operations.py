@@ -1,75 +1,118 @@
-"""Liveness, readiness and immutable build identity without model requests."""
+"""Liveness, readiness and immutable build identity for Saudade Agent v2."""
+
+from __future__ import annotations
 
 import logging
-from dataclasses import asdict
+import os
+import platform
+import subprocess
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from agent import runtime_probe
-from agent.runtime.budget import BudgetLimits
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+STARTED_AT = datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _build_sha() -> tuple[str, str]:
+    got = (os.environ.get("DEPLOY_SHA") or "").strip()
+    if got:
+        return got, "env"
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(Path(__file__).resolve().parent),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip(), "git"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown", "unknown"
+
+
+BUILD_IDENTITY = _build_sha()
+
+
+def _checkpoint_db_name(dsn: str) -> str:
+    raw = (dsn or "").strip()
+    if not raw:
+        return ""
+    try:
+        return urlsplit(raw).path.lstrip("/") or "postgres"
+    except ValueError:
+        return "configured"
 
 
 @router.get("/health")
-async def health(request: Request):
-    """Report liveness and in-process configuration without credentials or service URLs."""
-    runtime = request.app.state.runtime
-    # Diagnostics must stay available when configuration or the index is unavailable.
+async def health(request: Request) -> dict[str, object]:
+    """Report liveness and runtime configuration without leaking secrets."""
+    runtime = getattr(request.app.state, "v2_runtime", None)
     try:
-        _model = settings.active_llm_model
+        model = settings.active_llm_model
     except Exception:  # noqa: BLE001
-        _model = f"<认不出 provider={getattr(settings, 'llm_provider', '')!r}>"
+        model = f"<unknown provider={getattr(settings, 'llm_provider', '')!r}>"
     try:
         from rag.vector_index import route_status
 
-        _rag = route_status()
+        rag_status = route_status()
     except Exception as exc:  # noqa: BLE001
-        logger.warning("/health 读向量档位失败（%s）——按未生效报", exc)
-        _rag = {
-            "enabled": bool(getattr(settings, "rag_hybrid_enabled", False)),
-            "active": False,
-            "missing": 0,
-            "state": "unknown",
-        }
+        logger.warning("/health 读向量状态失败（%s）", exc)
+        rag_status = {"enabled": False, "active": False, "missing": 0, "state": "unknown"}
+
+    saver = getattr(runtime, "checkpointer", None)
+    saver_name = type(saver).__name__ if saver is not None else "none"
     return {
         "status": "ok",
         "agent_ready": runtime is not None,
-        "model_transport": ({"ready": runtime.model_io.ready,
-                             "pending_cleanup": runtime.model_io.pending_cleanup}
-                            if getattr(runtime, "model_io", None) is not None else None),
+        "runtime": "langgraph-v2",
         "dials": {
-            "runtime": runtime_probe.runtime_name(runtime),
-            "budget": {**asdict(BudgetLimits()),
-                       "output_tokens": settings.agent_output_tokens,
-                       "summary_output_tokens": settings.agent_summary_output_tokens},
             "llm_provider": getattr(settings, "llm_provider", ""),
-            "llm_model": _model,
-            "rag_hybrid_enabled": bool(_rag["enabled"]),
-            "rag_hybrid_active": bool(_rag["active"]),
-            "rag_state": str(_rag.get("state") or "unknown"),
-            "vector_missing": int(_rag["missing"]),
-            "checkpoint_backend": runtime_probe.checkpoint_backend(runtime),
-            "checkpoint_db": runtime_probe.checkpoint_db(settings.checkpoint_dsn),
+            "llm_model": model,
+            "checkpoint_backend": saver_name,
+            "checkpoint_db": _checkpoint_db_name(settings.checkpoint_dsn),
+            "rag_hybrid_enabled": bool(rag_status.get("enabled")),
+            "rag_hybrid_active": bool(rag_status.get("active")),
+            "rag_state": str(rag_status.get("state") or "unknown"),
         },
     }
 
 
 @router.get("/version")
-async def version(request: Request):
-    """Report immutable build identity separately from live configuration."""
-    return runtime_probe.version_payload(request.app.version)
+async def version(request: Request) -> dict[str, object]:
+    sha, src = BUILD_IDENTITY
+    return {
+        "version": request.app.version,
+        "sha": sha,
+        "sha_source": src,
+        "started_at": STARTED_AT,
+        "python": platform.python_version(),
+    }
 
 
 @router.get("/ready")
-async def ready(request: Request):
-    """Report runtime and credential readiness without making a model request."""
-    runtime = request.app.state.runtime
-    code, body = runtime_probe.ready_payload(runtime, settings)
-    if request.app.state.workers is not None and request.app.state.workers.closing:
-        code, body["ready"] = 503, False
-        body["reasons"].append("shutting_down")
-    return JSONResponse(body, status_code=code)
+async def ready(request: Request) -> JSONResponse:
+    runtime = getattr(request.app.state, "v2_runtime", None)
+    reasons: list[str] = []
+    if runtime is None:
+        reasons.append("v2_runtime_not_built")
+    if not settings.agent_assertion_secret.strip():
+        reasons.append("missing_assertion_secret")
+    try:
+        provider = settings.check_provider()
+    except Exception:  # noqa: BLE001
+        provider = getattr(settings, "llm_provider", "")
+        reasons.append("unknown_provider")
+    else:
+        if not settings.is_api_key_configured:
+            reasons.append("missing_credentials")
+    code = 200 if not reasons else 503
+    return JSONResponse({"ready": not reasons, "reasons": reasons, "provider": provider}, code)

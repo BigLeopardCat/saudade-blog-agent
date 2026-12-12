@@ -26,12 +26,29 @@ interface TaskInputs {
   inputs?: TaskInput[];
   [key: string]: unknown;
 }
+interface ClientAction {
+  action: 'navigate' | 'theme' | 'effect' | 'scroll';
+  [key: string]: unknown;
+}
+interface ApprovalRequestItem {
+  call_id?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
+  summary?: string;
+}
+interface ApprovalRequest {
+  kind: 'hitl_approval';
+  title?: string;
+  items: ApprovalRequestItem[];
+}
 export type ChatEvent =
   | {type: 'text' | 'error'; data: string}
   | {type: 'progress'; data: string | {text: string; work: Work}}
   | {type: 'done' | 'text_reset'; data: Record<string, never>}
   | {type: 'confirmation'; data: Confirmation}
   | {type: 'command'; data: Command}
+  | {type: 'client_action'; data: ClientAction}
+  | {type: 'approval_request'; data: ApprovalRequest}
   | {type: 'task_input'; data: TaskInputs};
 export interface ImageJobEvent {
   id: string;
@@ -53,6 +70,26 @@ export function decode({event, data}: Pick<EventSourceMessage, 'event' | 'data'>
   catch { throw new Error('聊天事件格式不正确，请稍后重试'); }
   if (event === 'text' || event === 'error') {
     if (typeof value === 'string') return {type: event, data: value};
+    if (event === 'error' && object(value) && typeof value.message === 'string' && value.message) {
+      return {type: 'error', data: value.message};
+    }
+  }
+  if (event === 'token' && object(value) && typeof value.text === 'string') {
+    return {type: 'text', data: value.text};
+  }
+  if (event === 'tool_start' && object(value) && typeof value.tool === 'string' && value.tool) {
+    return {type: 'progress', data: `正在执行：${value.tool}`};
+  }
+  if (event === 'tool_end' && object(value) && typeof value.tool === 'string' && typeof value.status === 'string') {
+    return {type: 'progress', data: `${value.status === 'error' ? '执行失败' : '已完成'}：${value.tool}`};
+  }
+  if (event === 'client_action' && object(value)
+      && ['navigate', 'theme', 'effect', 'scroll'].includes(String(value.action))) {
+    return {type: 'client_action', data: value as ClientAction};
+  }
+  if (event === 'approval_request' && object(value) && value.kind === 'hitl_approval'
+      && Array.isArray(value.items)) {
+    return {type: 'approval_request', data: value as unknown as ApprovalRequest};
   }
   if (event === 'progress') {
     if (typeof value === 'string') return {type: event, data: value};
@@ -62,9 +99,13 @@ export function decode({event, data}: Pick<EventSourceMessage, 'event' | 'data'>
       return {type: event, data: value as {text: string; work: Work}};
     }
   }
-  if ((event === 'done' || event === 'text_reset') && object(value)
-      && Object.keys(value).length === 0) {
+  if (event === 'text_reset' && object(value) && Object.keys(value).length === 0) {
     return {type: event, data: {}};
+  }
+  if (event === 'done' && object(value)
+      && (Object.keys(value).length === 0
+        || (Object.keys(value).length === 1 && typeof value.reply === 'string'))) {
+    return {type: 'done', data: {}};
   }
   if (event === 'confirmation' && object(value)
       && typeof value.q === 'string' && value.q && typeof value.token === 'string' && value.token
@@ -94,7 +135,8 @@ export function createStream(onEvent: (event: ChatEvent) => void) {
     onEvent(event) {
       if (terminal) throw new Error('聊天结束后收到额外事件');
       const message = decode(event);
-      terminal = message.type === 'done' || message.type === 'error';
+      terminal = message.type === 'done' || message.type === 'error'
+        || message.type === 'approval_request';
       onEvent(message);
     },
   });

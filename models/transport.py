@@ -153,9 +153,10 @@ class ModelIO:
                 self._quarantine("stream_cleanup_failed")
 
     def iterate(self, source):
-        from agent.runtime.control import check_active
+        def _noop():
+            return None
 
-        check = _cancel_check.get() or check_active
+        check = _cancel_check.get() or _noop
         check()
         self.client
         queue, closed, cleaning = Queue(maxsize=32), Event(), Event()

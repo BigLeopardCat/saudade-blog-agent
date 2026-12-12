@@ -196,9 +196,8 @@ def _embed_raw(texts: list[str], space: Space) -> list[list[float]]:
     kwargs: dict = {"model": space.model, "input": texts}
     if space.dim > 0:
         kwargs["dimensions"] = space.dim
-    from agent.runtime.control import model_options
-
-    resp = client.embeddings.create(**kwargs, **model_options(float(_settings.embedding_timeout)))
+    kwargs["timeout"] = float(_settings.embedding_timeout)
+    resp = client.embeddings.create(**kwargs)
     ordered = sorted(resp.data, key=lambda v: v.index)
     if [v.index for v in ordered] != list(range(len(texts))):
         raise ValueError("Invalid embedding response indexes")
@@ -228,8 +227,16 @@ def _embed_texts(texts: list[str], space: Space) -> list[list[float] | None]:
     """Use one request per batch; split only a multi-input HTTP 413 rejection."""
     from openai import APIStatusError
 
-    from agent.runtime.budget import BudgetExceeded
-    from agent.runtime.control import AgentCancelled, check_active
+    try:
+        from agent.runtime.budget import BudgetExceeded
+        from agent.runtime.control import AgentCancelled, check_active
+    except ImportError:
+        BudgetExceeded = TimeoutError
+        AgentCancelled = RuntimeError
+
+        def check_active() -> None:
+            if _warm_stop.is_set():
+                raise TimeoutError("embedding warm stopped")
 
     validate_inputs(texts, space.profile)
     out: list[list[float] | None] = []
@@ -427,9 +434,8 @@ class VectorStore:
         stats = {"embedded": len(embedded), "reused": reused,
                  "api_calls": _http_requests.get(), "logical_batches": logical_batches}
         space_key = hashlib.sha256(json.dumps(space.as_dict(), sort_keys=True).encode()).hexdigest()
-        from agent.runtime.control import check_active
-
-        check_active()
+        if _warm_stop.is_set():
+            raise TimeoutError("embedding warm stopped")
         self.repository.commit(
             rows=[{"key": key, "dimension": len(value), "embedding": list(value)}
                   for key, value in embedded], chunks=chunks, keys=keys, space=space.as_dict(),
@@ -596,14 +602,8 @@ def warm_async(chunks: list[dict]) -> None:
     stop = _warm_stop
 
     def _run() -> None:
-        from agent.runtime.control import AgentCancelled, RequestControl, request_scope
-
         try:
-            control = RequestControl(stop, time.monotonic() + _settings.agent_task_seconds)
-            with request_scope(control):
-                get_store().update(vector_chunks(chunks), space_from_settings())
-        except AgentCancelled:
-            pass
+            get_store().update(vector_chunks(chunks), space_from_settings())
         except Exception:  # noqa: BLE001
             logger.warning("Vector background update failed", exc_info=True)
         finally:

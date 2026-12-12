@@ -26,7 +26,7 @@
 - 模型、数据库、工具和后台任务受资源与生命周期约束。连接断开不证明远端操作已撤销。
 - 凭据、私有会话及原始图片的非授权读取、日志泄露、跨用户访问和提示注入导致的越权均属于报告范围。
 
-详细契约见[架构](docs/agent-architecture.md)、[身份与确认](docs/identity-and-permissions.md)
+详细契约见 [ADR-0040](docs/adr/adr-0040-v2-architecture.md)、[身份与确认](docs/identity-and-permissions.md)
 和[部署](docs/deployment.md)。普通模型答错通过 issue 反馈；涉及数据泄露或越权时使用私密通道。
 已获得管理员权限也不代表可以突破确认、账号隔离或运行服务的权限边界。
 

@@ -44,3 +44,30 @@ jobs:
 
       - name: v2 behavior & doc-link tests
         run: uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
+
+  v2-frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install widget build & test dependencies
+        run: npm ci --ignore-scripts
+
+      - name: TypeScript & generated bundle verification
+        run: |
+          npm run typecheck
+          npm run check:generated
+
+      - name: Widget unit tests
+        run: npm test

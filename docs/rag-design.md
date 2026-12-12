@@ -1,7 +1,7 @@
 # RAG 文章检索与证据读取
 
 当前契约由版本化语料快照、结构感知检索、正文范围读取和证据检查组成。
-组件边界见 [架构说明](agent-architecture.md)。
+组件边界见 [ADR-0040](adr/adr-0040-v2-architecture.md) 与 [代码导读](code-reading.md)。
 
 ## 1. 数据与权限边界
 
@@ -63,7 +63,7 @@ rag/chunks.py 使用 LangChain 的 RecursiveCharacterTextSplitter 在小节内�
 词法与向量均使用文章标题、路径和正文，标题不再因跨过长度阈值而丢失。
 字符预算是模型无关的输入上限，不宣称等于供应商的精确 token 数。
 可选 embedding profile 只在向量侧细分超 token 预算的片段，完整计算标题、路径及
-指令，保留小节源范围；配置损坏仍可走词法，见 [输入预算说明](embedding-inputs.md)。
+指令，保留小节源范围；配置损坏仍可走词法检索。
 
 词法使用 jieba 搜索分词、中文二字回退和 Snowball 英文词干，保留技术标识符与原文偏移；
 查询优先内容词，全为停用词时保留原查询特征。`rag/lexical.py` 是 BM25S 的薄适配，
@@ -263,16 +263,9 @@ contentRevision 与 sectionSchema。sectionsOffset、sectionCount 和 nextSectio
 切片记录与按节读取一致。预算渲染保持可解析数据，并把 nextOffset/source.end
 调整到模型实际看到的正文末尾；剩余预算不足时不登记正文证据。
 
-## 7. 运行时证据规则
+## 7. v2 检索与文章读取接入
 
-文章能力运行于现有 LangChain Agent，通过
-[ArticleMiddleware](../agent/products/blog/articles.py) 的公开 middleware hooks 观察工具结果、
-处理最终回复，并在恢复时读取已保存的证据快照。工具选择与普通原文续读由 Agent 决定；
-summary 模式的完整正文遍历与汇总由代码负责。
-
-[ArticleEvidence](../agent/domains/articles/evidence.py) 分别记录公开搜索候选、
-模型实际可见的非空正文范围，以及已读正文提到的文章链接。正文先按本轮预算渲染，
-再登记可见字符、revision、小节及范围；到达选定范围末尾不等于读完全文。
+在 v2 中，文章检索与精读直接收口于 [public.py](../agent/v2/tools/public.py) 的 `search_articles`、`read_article`（与 [persistence.py](../agent/v2/persistence.py) 的 `default_semantic_search`），并通过 [rag_sync.py](../agent/v2/rag_sync.py) 接收宿主的文章变更 HMAC Webhook 完成增量失效。
 候选与其中的真实链接可用于文章推荐。经核验的可见原文片段登记为局部正文读取，
 未核验的索引摘录不登记；局部证据不证明看过整篇，也不支持任意正文结论。
 
@@ -297,11 +290,8 @@ RAG 搜索的 empty 与服务 failed 分别记录，
 和检索代码摘要。同 ID/篇数不代表相同语料。历史 recall@k 字段表示至少一个正确文档
 进入前 k，应按 Hit@k 解读，不作为多文档完整覆盖率。live 评测用于运维，固定语料用于回归。
 
-运行 python -m pytest tests/test_rag_contracts.py tests/test_rag_evidence.py。
-宿主包含 rag_corpus 单元测试和 TEST_PG_URL 指向的一次性 PG 集成测试。
-真实回答质量与 embedding 收益需要真实模型凭据，不能用桩结果冒充。
-
-固定离线检索评测及外部模型对照入口见 [固定语料评测](../eval/offline-rag.md)。
+运行 `uv run pytest -q tests/v2` 与 `uv run python -m eval.v2.run`。
+宿主包含增量游标导出与 Postgres 集成测试，详见 [v2 黄金评测报告](v2/eval-report-v2.md)。
 
 ## 9. 设计依据
 

@@ -1,1 +1,0 @@
-"""Native tag management."""

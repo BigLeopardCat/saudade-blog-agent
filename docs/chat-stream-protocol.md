@@ -85,7 +85,7 @@ Agent `POST /tasks/confirmation`。Agent 从 checkpoint 投影仍有效的当前
 登录用户的 `done` 还表示博客的完整回复、已收到的执行回执与待确认状态已经保存。
 数据库或短写任务失败返回安全的 `error`，不转发 `done`。访客不创建博客聊天记录。
 上下文摘要由 Agent 的框架中间件和 checkpoint 管理，不通过 HTTP 或私有 SSE 写回宿主。
-职责与来源边界见[会话记忆](conversation-memory.md)。
+职责与来源边界见 [ADR-0040](adr/adr-0040-v2-architecture.md) 与 [代码导读](code-reading.md)。
 
 正常请求等待写任务，浏览器断开只取消等待方；已开始的短写入继续完成并记录错误。
 没有收到完成事件不能推断远端操作未执行，应先核对结果。Python 的执行账继续负责

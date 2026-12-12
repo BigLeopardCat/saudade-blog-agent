@@ -1,1 +1,0 @@
-"""Native category management."""

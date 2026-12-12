@@ -23,6 +23,19 @@ export function bindConfirmationControls(ctx, approval, sendMessage, resizeInput
         sendMessage();
     };
     const cancelAsk = async (ask) => {
+        if (ask.v2) {
+            ctx.state.pendingAsk = null;
+            askSettle('取消中…', 'pending', 'cancelling', ask);
+            saveAsk(ask);
+            sendMessage({
+                silent: true,
+                approvalDecision: 'reject',
+                confirmAsk: ask,
+                onDropped: (why) => askRollback(ask, why),
+                message: '',
+            });
+            return;
+        }
         const conv = ctx.state.conv;
         const token = localStorage.getItem('tokenKey');
         const request = {};
@@ -92,8 +105,18 @@ export function bindConfirmationControls(ctx, approval, sendMessage, resizeInput
             return;
         }
         askSettle('确认中…', 'pending');
-        if (ask.replay_safe === true)
+        if (ask.replay_safe === true || ask.v2)
             saveAsk(ask);
+        if (ask.v2) {
+            sendMessage({
+                silent: true,
+                approvalDecision: 'approve',
+                confirmAsk: ask,
+                onDropped: (why) => askRollback(ask, why),
+                message: '',
+            });
+            return;
+        }
         sendMessage({ silent: true, confirmToken: ask.token, convId: ask.convId,
             confirmPick: (value === 'yes' ? '' : String(value)),
             confirmAsk: ask,

@@ -1,3 +1,5 @@
-from .base import get_all_tools
+"""Shared HTTP transport helpers retained for Hybrid RAG corpus loading."""
 
-__all__ = ["get_all_tools"]
+from .base import _get
+
+__all__ = ["_get"]

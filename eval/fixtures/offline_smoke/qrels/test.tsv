@@ -1,5 +1,0 @@
-query-id	corpus-id	score
-single	cursor	1
-multi	cursor	1
-multi	hash	1
-absent	noise	0
