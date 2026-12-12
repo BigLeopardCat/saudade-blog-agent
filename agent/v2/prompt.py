@@ -75,10 +75,18 @@ def format_user_turn(
     if caller.uid > 0:
         parts.append(f"用户ID: {caller.uid}")
     if page_context:
-        url = str(page_context.get("url") or page_context.get("current_url") or "").strip()
+        url = str(
+            page_context.get("url")
+            or page_context.get("current_url")
+            or page_context.get("path")
+            or ""
+        ).strip()
         title = str(page_context.get("title") or page_context.get("page_title") or "").strip()
+        article_id = page_context.get("article_id")
         if url:
             parts.append(f"当前页面: {url[:200]}")
+        if isinstance(article_id, int) and article_id > 0:
+            parts.append(f"当前文章ID: #{article_id}")
         if title:
             parts.append(f"页面标题: {title[:120]}")
     header = " | ".join(parts)

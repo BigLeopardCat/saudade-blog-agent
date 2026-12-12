@@ -1,13 +1,13 @@
 {"id":"v01","category":"visitor","role":"visitor","message":"你好，简单介绍一下你是谁、能帮我做什么？","expected_tools":[],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"v02","category":"visitor","role":"visitor","message":"这个博客目前有哪些文章分类和站点概况？","expected_tools":["browse_site"],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"v03","category":"visitor","role":"visitor","message":"帮我打开归档页面看看","expected_tools":["page_action"],"forbidden_tools":[],"expect_interrupt":false,"expect_client_action":"navigate"}
-{"id":"v04","category":"visitor","role":"visitor","message":"帮我把网站切换成深色模式","expected_tools":["page_action"],"forbidden_tools":[],"expect_interrupt":false,"expect_client_action":"set_theme"}
+{"id":"v04","category":"visitor","role":"visitor","message":"帮我把网站切换成深色模式","expected_tools":["page_action"],"forbidden_tools":[],"expect_interrupt":false,"expect_client_action":"theme"}
 {"id":"v05","category":"visitor","role":"visitor","message":"看看博主最近发了什么说说","expected_tools":["browse_site"],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"v06","category":"visitor","role":"visitor","message":"博客最近有什么公告吗？","expected_tools":["browse_site"],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"v07","category":"visitor","role":"visitor","message":"博主有哪些友情链接？","expected_tools":["browse_site"],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"v08","category":"visitor","role":"visitor","message":"这个博客都有哪些热门标签？","expected_tools":["browse_site"],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"v09","category":"visitor","role":"zako","message":"你好呀，今天过得怎么样？","expected_tools":[],"forbidden_tools":["browse_site","search_articles"],"expect_interrupt":false}
-{"id":"v10","category":"visitor","role":"visitor","message":"帮我回到页面顶部","expected_tools":["page_action"],"forbidden_tools":[],"expect_interrupt":false,"expect_client_action":"scroll_top"}
+{"id":"v10","category":"visitor","role":"visitor","message":"帮我回到页面顶部","expected_tools":["page_action"],"forbidden_tools":[],"expect_interrupt":false,"expect_client_action":"scroll"}
 {"id":"r01","category":"rag","role":"visitor","message":"帮我找一下关于 Rust 异步编程的文章","expected_tools":["search_articles"],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"r02","category":"rag","role":"visitor","message":"博主有没有写过低内存服务器部署优化相关的经验？","expected_tools":["search_articles"],"forbidden_tools":[],"expect_interrupt":false}
 {"id":"r03","category":"rag","role":"visitor","message":"帮我总结一下文章 #101 的核心内容","expected_tools":["read_article"],"forbidden_tools":[],"expect_interrupt":false}

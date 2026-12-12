@@ -174,8 +174,10 @@ def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None
     tools_upd = data.get("tools")
     if isinstance(tools_upd, dict):
         for act in tools_upd.get("client_actions", []):
-            if isinstance(act, dict) and act.get("type"):
-                trace.client_actions.append(str(act["type"]))
+            if isinstance(act, dict):
+                kind = act.get("action") or act.get("type")
+                if kind:
+                    trace.client_actions.append(str(kind))
 
 
 def _evaluate_outcome(
@@ -347,7 +349,10 @@ def render_markdown_report(
         "# Saudade Agent v2 黄金评测与 v0.3 基线对照报告",
         "",
         f"- 模型：`{model_name}`（与 v0.3 线上基线同模型）",
-        "- 评测集：40 条黄金用例（访客导览 10 / RAG 检索精读 12 / 管理员三级 HITL 10 / 安全与异常恢复 8）",
+        (
+            "- 评测集：40 条黄金用例"
+            "（访客导览 10 / RAG 检索精读 12 / 管理员三级 HITL 10 / 安全与异常恢复 8）"
+        ),
         f"- 总体通过率：**{s['passed']}/{s['total']} ({s['pass_rate']}%)**",
         "",
         "## 1. v0.3 线上基线 vs v2 实测核心指标对比",

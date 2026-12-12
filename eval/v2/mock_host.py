@@ -107,12 +107,16 @@ def _err(status: int, code: str, message: str) -> httpx.Response:
 
 
 def _article_summary(row: dict[str, Any]) -> dict[str, Any]:
+    cat_ids = {"后端开发": 1, "AI 工程": 2, "运维与部署": 3, "测试": 4}
+    cat_name = str(row["category"])
     return {
         "id": row["id"],
         "title": row["title"],
+        "url": f"/article/{row['id']}",
         "summary": row["summary"],
-        "category": row["category"],
+        "category": {"id": cat_ids.get(cat_name, 0), "name": cat_name},
         "tags": row["tags"],
+        "stats": {"views": 120 + int(row["id"]), "likes": 18, "comments": 4},
         "is_top": row["is_top"],
         "created_at": row["created_at"],
     }
@@ -120,49 +124,69 @@ def _article_summary(row: dict[str, Any]) -> dict[str, Any]:
 
 def _search_articles(params: httpx.QueryParams) -> httpx.Response:
     q = (params.get("q") or "").strip().lower()
-    cat = (params.get("category") or "").strip().lower()
+    cat_id_raw = (params.get("category_id") or "").strip()
+    cat_id = int(cat_id_raw) if cat_id_raw.isdigit() else None
     tag = (params.get("tag") or "").strip().lower()
     matches: list[dict[str, Any]] = []
     for row in ARTICLES.values():
         if not row["is_public"]:
             continue
+        card = _article_summary(row)
         haystack = f"{row['title']} {row['summary']} {row['content']}".lower()
         if q and q not in haystack:
             continue
-        if cat and cat not in str(row["category"]).lower():
+        if cat_id is not None and card["category"]["id"] != cat_id:
             continue
         if tag and not any(tag in str(t).lower() for t in row["tags"]):
             continue
-        matches.append(_article_summary(row))
+        matches.append(card)
     return _ok(matches, meta={"total": len(matches), "page": 1, "page_size": 10})
 
 
-def _read_article(article_id: int, params: httpx.QueryParams) -> httpx.Response:
+def _read_article(article_id: int, _params: httpx.QueryParams) -> httpx.Response:
     row = ARTICLES.get(article_id)
     if row is None:
         return _err(404, "not_found", f"文章 #{article_id} 不存在")
-    mode = (params.get("mode") or "outline").strip().lower()
-    section = (params.get("section") or "").strip().lower()
-    payload = dict(row)
-    if mode == "outline" and not section:
-        payload["content"] = row["summary"]
-    elif section:
-        parts = [p for p in str(row["content"]).split("\n\n") if section in p.lower()]
-        payload["content"] = "\n\n".join(parts) if parts else row["content"]
+    payload = _article_summary(row)
+    payload["content"] = row["content"]
+    payload["headings"] = [{"level": 1, "title": h} for h in row["headings"]]
     return _ok(payload)
 
 
 def _site_overview() -> httpx.Response:
     return _ok(
         {
-            "stats": {"articles": 3, "categories": 3, "tags": 6, "talks": 2, "links": 2},
-            "categories": [
-                {"id": 1, "name": "后端开发", "count": 1},
-                {"id": 2, "name": "AI 工程", "count": 1},
-                {"id": 3, "name": "运维与部署", "count": 1},
-            ],
-            "tags": ["Rust", "Tokio", "LangGraph", "Agent", "PostgreSQL", "Linux"],
-            "latest_articles": [_article_summary(ARTICLES[102]), _article_summary(ARTICLES[101])],
+            "about": {
+                "site_name": "Saudade Blog (saudade.site)",
+                "author": "BigLeopardCat",
+                "bio": "个人技术博客，记录 Rust、AI Agent 与全栈工程实战。",
+                "friend_links": (
+                    "Rust 语言官网 (https://www.rust-lang.org); "
+                    "LangGraph Docs (https://langchain-ai.github.io/langgraph/)"
+                ),
+            },
+            "taxonomy": {
+                "categories": [
+                    {"id": 1, "name": "后端开发"},
+                    {"id": 2, "name": "AI 工程"},
+                    {"id": 3, "name": "运维与部署"},
+                ],
+                "tags": [
+                    {
+                        "name": "后端与系统",
+                        "children": [
+                            {"name": "Rust"},
+                            {"name": "Tokio"},
+                            {"name": "PostgreSQL"},
+                            {"name": "Linux"},
+                        ],
+                    },
+                    {
+                        "name": "AI 工程",
+                        "children": [{"name": "LangGraph"}, {"name": "Agent"}],
+                    },
+                ],
+            },
             "talks": [
                 {
                     "id": 1,
@@ -183,17 +207,8 @@ def _site_overview() -> httpx.Response:
                     "status": "published",
                 },
             ],
-            "links": [
-                {
-                    "name": "Rust 语言官网",
-                    "url": "https://www.rust-lang.org",
-                    "description": "系统级编程语言",
-                },
-                {
-                    "name": "LangGraph Docs",
-                    "url": "https://langchain-ai.github.io/langgraph/",
-                    "description": "Agent 状态图框架",
-                },
+            "guestbook": [
+                {"id": 1, "author": "alice", "content": "来踩踩博客，界面真好看！"},
             ],
         }
     )
