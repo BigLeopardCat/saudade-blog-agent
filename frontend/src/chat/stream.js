@@ -208,6 +208,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         }
                         : {
                             conversation_id: roundConvId,
+                            turn_id: roundId,
                             message: msg,
                             page_context: {
                                 url: window.location.pathname + window.location.search,
