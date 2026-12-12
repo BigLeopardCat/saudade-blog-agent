@@ -73,6 +73,46 @@ def _split_tool_calls(
     return safe, high_risk
 
 
+def _cancel_reason(decision: Any) -> str:
+    feedback = ""
+    if isinstance(decision, dict) and isinstance(decision.get("feedback"), str):
+        feedback = decision["feedback"].strip()
+    if feedback:
+        return f"用户取消了本次操作，并补充说明：{feedback}"
+    return "用户取消了本次操作，未执行任何写入。"
+
+
+async def _reject_update(
+    *,
+    tool_node: ToolNode | None,
+    safe_calls: list[Any],
+    high_risk_calls: list[Any],
+    decision: Any,
+    config: RunnableConfig,
+) -> dict[str, Any]:
+    reason = _cancel_reason(decision)
+    safe_messages: list[AnyMessage] = []
+    if safe_calls and tool_node is not None:
+        safe_result = await tool_node.ainvoke(
+            {"messages": [AIMessage(content="", tool_calls=safe_calls)]},
+            config=config,
+        )
+        safe_messages = list(safe_result.get("messages", []))
+    cancelled_messages = [
+        ToolMessage(
+            content=reason,
+            name=call["name"],
+            tool_call_id=call["id"],
+            status="error",
+        )
+        for call in high_risk_calls
+    ]
+    return {
+        "messages": safe_messages + cancelled_messages,
+        "client_actions": _extract_client_actions(safe_messages),
+    }
+
+
 def build_graph(
     *,
     model: BaseChatModel,
@@ -104,12 +144,8 @@ def build_graph(
         last = messages[-1]
         if not isinstance(last, AIMessage) or not last.tool_calls:
             return "__end__"
-        has_high_risk = any(
-            classify_risk(call["name"], call.get("args"), strict_mode=strict_approval)
-            is RiskTier.TIER_2_HIGH_WRITE
-            for call in last.tool_calls
-        )
-        return "approval" if has_high_risk else "tools"
+        _, high_risk = _split_tool_calls(last.tool_calls, strict_approval=strict_approval)
+        return "approval" if high_risk else "tools"
 
     async def tools_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         if tool_node is None:
@@ -145,37 +181,14 @@ def build_graph(
         if approved:
             return Command(goto="tools")
 
-        feedback = ""
-        if isinstance(decision, dict) and isinstance(decision.get("feedback"), str):
-            feedback = decision["feedback"].strip()
-        reason = (
-            f"用户取消了本次操作，并补充说明：{feedback}"
-            if feedback
-            else "用户取消了本次操作，未执行任何写入。"
+        update = await _reject_update(
+            tool_node=tool_node,
+            safe_calls=safe_calls,
+            high_risk_calls=high_risk_calls,
+            decision=decision,
+            config=config,
         )
-        safe_messages: list[AnyMessage] = []
-        if safe_calls and tool_node is not None:
-            safe_result = await tool_node.ainvoke(
-                {"messages": [AIMessage(content="", tool_calls=safe_calls)]},
-                config=config,
-            )
-            safe_messages = list(safe_result.get("messages", []))
-        cancelled_messages = [
-            ToolMessage(
-                content=reason,
-                name=call["name"],
-                tool_call_id=call["id"],
-                status="error",
-            )
-            for call in high_risk_calls
-        ]
-        return Command(
-            goto="agent",
-            update={
-                "messages": safe_messages + cancelled_messages,
-                "client_actions": _extract_client_actions(safe_messages),
-            },
-        )
+        return Command(goto="agent", update=update)
 
     builder: StateGraph[AgentState] = StateGraph(AgentState)
     builder.add_node("agent", agent_node)

@@ -66,7 +66,9 @@ class SchedulerExtension:
             StructuredTool.from_function(
                 coroutine=manage_schedule,
                 name="manage_schedule",
-                description="管理管理员的 DBOS 后台定时提醒与周期任务（查看直接执行，写操作需确认）。",
+                description=(
+                    "管理管理员的 DBOS 后台定时提醒与周期任务（查看直接执行，写操作需确认）。"
+                ),
                 args_schema=ManageScheduleArgs,
             )
         ]

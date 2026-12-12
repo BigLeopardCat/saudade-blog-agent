@@ -11,6 +11,13 @@ from langchain_core.messages import AIMessage, ToolMessage
 from agent.v2.trace import TurnTrace, record_v2_trace
 
 
+def _load_single_trace(base_dir: Path) -> dict[str, object]:
+    files = list(base_dir.rglob("v2-traces.jsonl"))
+    assert len(files) == 1
+    data: dict[str, object] = json.loads(files[0].read_text(encoding="utf-8").strip())
+    return data
+
+
 @pytest.mark.anyio
 async def test_turn_trace_records_tools_tokens_and_writes_redacted_jsonl(
     tmp_path: Path,
@@ -54,9 +61,7 @@ async def test_turn_trace_records_tools_tokens_and_writes_redacted_jsonl(
     trace.mark_token("服务器健康。")
     await record_v2_trace(trace, base_dir=tmp_path)
 
-    files = list(tmp_path.rglob("v2-traces.jsonl"))
-    assert len(files) == 1
-    row = json.loads(files[0].read_text(encoding="utf-8").strip())
+    row = _load_single_trace(tmp_path)
     assert row["thread_id"] == "u1:c99"
     assert row["status"] == "ok"
     assert row["rounds"] == 1

@@ -91,9 +91,14 @@ def _format_user_report(data: dict[str, Any]) -> str:
     lines = [
         f"**用户活跃报表**（生成于 {data.get('generatedAt', '-')}）",
         f"- 注册用户总数：{data.get('totalUsers', 0)}（角色分布：{role_text}）",
-        f"- 活跃人数：近 7 天 {data.get('activeUsers7d', 0)} 人 / 近 30 天 {data.get('activeUsers30d', 0)} 人",
-        f"- 互动总量：会话 {data.get('totalConversations', 0)} | 消息 {data.get('totalMessages', 0)}"
-        f" | 评论 {data.get('totalComments', 0)}",
+        (
+            f"- 活跃人数：近 7 天 {data.get('activeUsers7d', 0)} 人 / "
+            f"近 30 天 {data.get('activeUsers30d', 0)} 人"
+        ),
+        (
+            f"- 互动总量：会话 {data.get('totalConversations', 0)} | "
+            f"消息 {data.get('totalMessages', 0)} | 评论 {data.get('totalComments', 0)}"
+        ),
     ]
     users = data.get("users") or []
     if users:
@@ -136,7 +141,9 @@ def _format_notes_report(data: dict[str, Any], *, daily_only: bool) -> str:
     if daily:
         recent_7d = sum(int(r.get("views") or 0) for r in daily[-7:])
         recent_30d = sum(int(r.get("views") or 0) for r in daily)
-        lines.append(f"- 滚动趋势：近 7 天 {recent_7d} 次阅读 / 近 {len(daily)} 天 {recent_30d} 次阅读")
+        lines.append(
+            f"- 滚动趋势：近 7 天 {recent_7d} 次阅读 / 近 {len(daily)} 天 {recent_30d} 次阅读"
+        )
     return "\n".join(lines)
 
 
