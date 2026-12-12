@@ -149,15 +149,19 @@ async def _stream_graph(
     interrupted = False
 
     try:
-        async for mode, data in graph.astream(
+        async for item in graph.astream(
             graph_input,
             config=config,
             stream_mode=("messages", "updates"),
         ):
-            if mode == "messages":
+            if not isinstance(item, tuple) or len(item) != 2:
+                continue
+            mode, data = item
+            if mode == "messages" and isinstance(data, tuple) and len(data) == 2:
                 chunk, metadata = data
                 if (
                     isinstance(chunk, AIMessageChunk)
+                    and isinstance(metadata, dict)
                     and metadata.get("langgraph_node") == "agent"
                     and isinstance(chunk.content, str)
                     and chunk.content
