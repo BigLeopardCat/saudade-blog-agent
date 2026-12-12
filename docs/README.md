@@ -12,6 +12,7 @@
 | [ADR-0040](adr/adr-0040-v2-architecture.md) | 教科书级 LangGraph、三层风险分级 HITL、粗粒度工具与双端架构 |
 | [v2 工程规范](v2/engineering-standards.md) | 反过度工程铁律、严格质量门禁、测试与评测金字塔 |
 | [v0.3 基准快照](v2/baseline-v0.3.md) | 3,692 份线上真实 trace 的延迟、轮数与体量基线 |
+| [双端 /api/v1/ 契约](v2/api-v1-contract.md) | 与 Rust 宿主共享的统一 REST、幂等键与 RAG 同步契约 |
 
 ## 从哪里开始
 
