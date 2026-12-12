@@ -14,10 +14,10 @@
    - 确认 `AGENT_INTERNAL_BASE=http://127.0.0.1:8010`（或实际端口）。
    - 确认 `RAG_WEBHOOK_SECRET` 与 `BLOG_INTERNAL_API_BASE` 已配置，确保文章增删改触发增量 RAG 失效。
    - 确认 `CHECKPOINT_DSN` 指向独立 Agent 数据库（非博客业务库），`AsyncPostgresSaver` 将在启动时自动建表。
-3. **PostgreSQL 迁移幂等检查（`0040_api_idempotency.sql`）**
+3. **PostgreSQL 迁移幂等检查（`0042_api_idempotency.sql`）**
    - 该迁移仅新增 `api_idempotency_keys` 幂等记录表，**不修改或删除任何 v0.3 业务表**，可在切换前安全提前执行。
    ```sh
-   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/migration/pg/0040_api_idempotency.sql
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/migration/pg/0042_api_idempotency.sql
    ```
 4. **低内存构建注意事项（3.6 GiB 服务器）**
    - 切勿在生产节点直接全量 `cargo build` / `vite build`；请使用 CI 构建好的 Release 产物或先停止非关键构建缓存后分步发布。
@@ -56,4 +56,4 @@
    sudo systemctl restart saudade-agent
    ```
 2. 将 `/srv/saudade-blog/` 二进制与前端 `dist/` 切回 `v0.3-prod-frozen` 备份目录并重启 `sudo systemctl restart saudade-rust`。
-3. **无需回滚数据库**：`0040_api_idempotency.sql` 与 `AsyncPostgresSaver` checkpoint 表均与 v0.3 完全隔离互不干扰。
+3. **无需回滚数据库**：`0042_api_idempotency.sql` 与 `AsyncPostgresSaver` checkpoint 表均与 v0.3 完全隔离互不干扰。

@@ -134,7 +134,7 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
     overview = await tools["admin_overview"].ainvoke({"days": 7}, config=cfg)
     assert "近 7 天阅读量：980" in overview
 
-    accounts = await tools["admin_list_resources"].ainvoke({"resource": "accounts"}, config=cfg)
+    accounts = await tools["admin_list"].ainvoke({"resource": "accounts"}, config=cfg)
     assert "alice（Alice） | 角色: user | 状态: 正常" in accounts
     assert "bob（Bob） | 角色: user | 状态: 冻结" in accounts
 
