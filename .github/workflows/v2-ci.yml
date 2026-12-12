@@ -2,9 +2,9 @@ name: v2 Python CI
 
 on:
   push:
-    branches: [v2]
+    branches: [main, v2]
   pull_request:
-    branches: [v2]
+    branches: [main, v2]
 
 concurrency:
   group: v2-python-ci-${{ github.ref }}

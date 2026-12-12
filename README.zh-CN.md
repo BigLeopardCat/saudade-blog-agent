@@ -4,13 +4,13 @@
 
 [English](README.md) · **简体中文**
 
-[![v2 Python CI](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml/badge.svg?branch=v2)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml)
+[![v2 Python CI](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml/badge.svg?branch=main)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat&logo=python&logoColor=white)](pyproject.toml)
 [![Code license: MIT](https://img.shields.io/badge/code-MIT-64748B?style=flat)](LICENSE)
 
 [![在线演示](https://img.shields.io/badge/-Live_demo-7C3AED?style=for-the-badge)](https://saudade.site/)
 [![架构决策 ADR-0040](https://img.shields.io/badge/-ADR--0040-4F46E5?style=for-the-badge)](docs/adr/adr-0040-v2-architecture.md)
-[![黄金评测 40/40](https://img.shields.io/badge/-Eval_40%2F40-059669?style=for-the-badge)](docs/v2/eval-report-v2.md)
+[![黄金评测 45/45](https://img.shields.io/badge/-Eval_45%2F45-059669?style=for-the-badge)](docs/v2/eval-report-v2.md)
 
 </div>
 
@@ -58,15 +58,26 @@ flowchart LR
 
 ## v0.3 线上基线 vs v2 实测对比（同模型 `deepseek-v4.1-flash`）
 
-基于线上 **3,685 次真实生产会话**（[baseline-v0.3.md](docs/v2/baseline-v0.3.md)）与 v2 **40 条黄金评测集**（[eval-report-v2.md](docs/v2/eval-report-v2.md)）同模型实测对照：
+基于线上 **3,685 次真实生产会话**（[baseline-v0.3.md](docs/v2/baseline-v0.3.md)）与 v2 **45 条黄金评测集**（[eval/v2/cases.jsonl](eval/v2/cases.jsonl)）同模型实测对照：
 
-| 指标 | v0.3 线上实测（3,685 会话） | v2 实测（40 条黄金用例） | 优化结果 |
+| 指标 | v0.3 线上实测（3,685 会话） | v2 实测（45 条黄金用例） | 优化结果 |
 | :--- | :---: | :---: | :--- |
-| **核心 Agent 代码体量** | 18,152 行（11 层 Middleware + 30 领域） | **2,649 行（`agent/v2/`）** | **-85.4%** |
-| **任务通过率** | 存在 `reply_withdrawn` / `tool_skipped` 中断 | **40 / 40（100.0%）** | 访客 10/10 · RAG 12/12 · 管理员 HITL 10/10 · 安全注入 8/8 |
-| **每次调用绑定工具数** | 均值 28.3 / 最大 52（总注册 150 个） | **均值 7.7 / 最大 15**（按角色 0~15） | **-72.8%**，静态前缀保住 KV Cache |
+| **核心 Agent 代码体量** | 18,152 行（11 层 Middleware + 30 领域） | **~3,100 行（`agent/v2/`）** | **~-83%** |
+| **任务通过率** | 存在 `reply_withdrawn` / `tool_skipped` 中断 | **45 / 45（100.0%）** | 访客 12/12 · RAG 12/12 · 管理员 HITL 12/12 · 安全 9/9 |
+| **每次调用绑定工具数** | 均值 28.3 / 最大 52（总注册 150 个） | **均值 7.8 / 最大 15**（按角色 0~15） | **-72.5%**，静态前缀保住 KV Cache |
 | **`load_*` 伪加载浪费** | 占工具会话 **57.8%** | **0 次（0%）** | 彻底消除加载器空转轮次 |
-| **含工具会话端到端耗时** | 均值 **11.79s**（P50 10.28s / P90 17.67s） | 均值 **8.47s**（P50 7.77s / P90 13.62s） | **-28.2%** |
+| **含工具会话端到端耗时** | 均值 **11.79s**（P50 10.28s / P90 17.67s） | 均值 **7.46s**（P50 7.36s / P90 9.99s） | **-36.7%** |
+
+### Hybrid RAG 单轨检索消融实测（`eval/v2/rag_eval.py`）
+
+基于线上真实公开语料（`bge-small-zh-v1.5-q8_0` + `bm25s` + PostgreSQL `pgvector`，18 条含精确、改写、跨文与负样本用例）：
+
+| 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | 负样本拒答率 | P50 / P95 (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `bm25` | 85.7% | 85.7% | 92.9% | 0.8816 | 0.8790 | 0.0% | 79.9 / 99.2 |
+| `vector` | 85.7% | 92.9% | 100.0% | 0.9107 | 0.9272 | 0.0% | 136.2 / 169.6 |
+| `hybrid`（RRF） | 85.7% | 92.9% | 100.0% | 0.9071 | 0.9298 | 0.0% | 192.3 / 242.8 |
+| **`hybrid_gated`（线上）** | **85.7%** | **92.9%** | **100.0%** | **0.9071** | **0.9298** | **100.0%** | **190.6 / 224.6** |
 
 ---
 
@@ -75,7 +86,7 @@ flowchart LR
 环境要求：**Python 3.12+** 与 [`uv`](https://docs.astral.sh/uv/)：
 
 ```sh
-git clone -b v2 https://github.com/BigLeopardCat/saudade-blog-agent.git
+git clone https://github.com/BigLeopardCat/saudade-blog-agent.git
 cd saudade-blog-agent
 uv sync --locked --group dev
 
@@ -93,10 +104,11 @@ cp .env.example .env  # 配置 LLM_* 与 AGENT_ASSERTION_SECRET
 uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 ```
 
-针对真实 LLM 运行 40 用例黄金评测：
+针对真实 LLM 运行 45 用例黄金评测，或运行单轨 RAG 消融评测：
 
 ```sh
-uv run python -m eval.v2.run --concurrency 5 --report-md docs/v2/eval-report-v2.md
+uv run python -m eval.v2.run --concurrency 6 --report-md docs/v2/eval-report-v2.md
+uv run python -m eval.v2.rag_eval --report-md docs/v2/rag-ablation.md
 ```
 
 ---
