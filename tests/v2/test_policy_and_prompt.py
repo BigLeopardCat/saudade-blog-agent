@@ -13,11 +13,20 @@ from agent.v2.state import CallerIdentity, RiskTier, Role
 def test_three_tier_risk_classification() -> None:
     # Tier 0: reads & browser UI
     assert classify_risk("search_articles", {"query": "rust"}) is RiskTier.TIER_0_READ
-    assert classify_risk("page_action", {"action": "navigate", "target": "/about"}) is RiskTier.TIER_0_READ
+    assert (
+        classify_risk("page_action", {"action": "navigate", "target": "/about"})
+        is RiskTier.TIER_0_READ
+    )
 
     # Tier 1: low-risk reversible writes
-    assert classify_risk("my_action", {"action": "favorite", "ids": [42]}) is RiskTier.TIER_1_LOW_WRITE
-    assert classify_risk("admin_manage_todo", {"action": "create", "text": "写博客"}) is RiskTier.TIER_1_LOW_WRITE
+    assert (
+        classify_risk("my_action", {"action": "favorite", "ids": [42]})
+        is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert (
+        classify_risk("admin_manage_todo", {"action": "create", "text": "写博客"})
+        is RiskTier.TIER_1_LOW_WRITE
+    )
     assert (
         classify_risk("admin_manage_article", {"action": "pin", "article_ids": [42]})
         is RiskTier.TIER_1_LOW_WRITE
@@ -38,7 +47,10 @@ def test_three_tier_risk_classification() -> None:
     )
 
     # Always Tier 2 & unknown tools fail closed
-    assert classify_risk("admin_manage_account", {"action": "mute", "user_id": 9}) is RiskTier.TIER_2_HIGH_WRITE
+    assert (
+        classify_risk("admin_manage_account", {"action": "mute", "user_id": 9})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
     assert classify_risk("unknown_future_mcp_tool", {}) is RiskTier.TIER_2_HIGH_WRITE
 
     # Strict mode upgrades Tier 1 to Tier 2 while leaving Tier 0 direct
@@ -71,7 +83,15 @@ def test_user_turn_context_and_proposal_formatting() -> None:
     assert "/article/42" in turn
     assert turn.endswith("帮我查文章")
 
-    proposal = build_proposal([{"id": "c1", "name": "admin_manage_article", "args": {"action": "delete", "article_ids": [42]}}])
+    proposal = build_proposal(
+        [
+            {
+                "id": "c1",
+                "name": "admin_manage_article",
+                "args": {"action": "delete", "article_ids": [42]},
+            }
+        ]
+    )
     payload = proposal.to_dict()
     assert payload["kind"] == "hitl_approval"
     assert len(payload["items"]) == 1

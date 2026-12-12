@@ -33,7 +33,10 @@ from agent.v2.state import AgentState, RiskTier, Role
 MAX_HISTORY_MESSAGES = 36
 
 
-def _window_messages(messages: Sequence[AnyMessage], limit: int = MAX_HISTORY_MESSAGES) -> list[AnyMessage]:
+def _window_messages(
+    messages: Sequence[AnyMessage],
+    limit: int = MAX_HISTORY_MESSAGES,
+) -> list[AnyMessage]:
     """Slice recent messages without stranding orphan ToolMessages at the start."""
     if len(messages) <= limit:
         return list(messages)

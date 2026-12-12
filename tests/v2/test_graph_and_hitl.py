@@ -110,7 +110,8 @@ async def test_parallel_tier0_and_direct_tier1_skip_approval() -> None:
         {"messages": [HumanMessage(content="搜两篇文章并收藏 #42")]},
         config={"configurable": {"thread_id": "u1:c1"}},
     )
-    assert "已收藏" in result["messages"][-1].content or "收藏了文章 #42" in result["messages"][-1].content
+    reply = result["messages"][-1].content
+    assert "收藏了文章 #42" in reply
     assert "search:rust" in executed
     assert "search:langgraph" in executed
     assert "my_action:favorite:[42]" in executed

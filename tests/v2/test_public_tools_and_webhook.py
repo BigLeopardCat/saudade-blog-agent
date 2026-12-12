@@ -23,7 +23,10 @@ def _mock_client(handler: object) -> BlogV1Client:
 
 @pytest.mark.anyio
 async def test_search_and_read_article_return_clean_markdown() -> None:
-    long_body = "# 第一章\n背景介绍。\n\n## 核心实现\n这里讲 Tokio 调度器。\n\n## 总结\n完结。" + ("填充" * 3500)
+    long_body = (
+        "# 第一章\n背景介绍。\n\n## 核心实现\n这里讲 Tokio 调度器。\n\n## 总结\n完结。"
+        + ("填充" * 3500)
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v1/public/articles":
@@ -90,12 +93,22 @@ async def test_search_and_read_article_return_clean_markdown() -> None:
 async def test_page_action_emits_client_action_artifact() -> None:
     tools = {t.name: t for t in build_public_tools(_mock_client(lambda r: httpx.Response(200)))}
     nav = await tools["page_action"].ainvoke(
-        {"name": "page_action", "args": {"action": "navigate", "target": "about"}, "id": "p1", "type": "tool_call"}
+        {
+            "name": "page_action",
+            "args": {"action": "navigate", "target": "about"},
+            "id": "p1",
+            "type": "tool_call",
+        }
     )
     assert nav.artifact == {"client_action": {"action": "navigate", "path": "/about"}}
 
     bad = await tools["page_action"].ainvoke(
-        {"name": "page_action", "args": {"action": "navigate", "target": "//evil.example"}, "id": "p2", "type": "tool_call"}
+        {
+            "name": "page_action",
+            "args": {"action": "navigate", "target": "//evil.example"},
+            "id": "p2",
+            "type": "tool_call",
+        }
     )
     assert bad.artifact == {}
     assert "不支持" in bad.content
@@ -111,7 +124,9 @@ def test_extract_section_ignores_code_fences() -> None:
 
 def test_rag_webhook_hmac_verification() -> None:
     secret = "test-webhook-secret-32-bytes-minimum"
-    body = json.dumps({"event": "upsert", "article_id": 42, "updated_at": "2026-12-12T19:00:00"}).encode()
+    body = json.dumps(
+        {"event": "upsert", "article_id": 42, "updated_at": "2026-12-12T19:00:00"}
+    ).encode()
     sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
     assert verify_signature(body, sig, secret=secret) is True

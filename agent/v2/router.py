@@ -90,6 +90,38 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {data}\n\n"
 
 
+def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
+    """Translate a LangGraph `updates` chunk into SSE frames and an interrupted flag."""
+    if "__interrupt__" in data:
+        interrupts = data["__interrupt__"]
+        proposal = interrupts[0].value if interrupts else {}
+        frame = _sse("approval_request", proposal if isinstance(proposal, dict) else {})
+        return [frame], True
+
+    frames: list[str] = []
+    agent_update = data.get("agent")
+    if isinstance(agent_update, dict):
+        for msg in agent_update.get("messages", []):
+            for call in getattr(msg, "tool_calls", []) or []:
+                frames.append(
+                    _sse("tool_start", {"call_id": call.get("id"), "tool": call.get("name")})
+                )
+
+    tools_update = data.get("tools")
+    if isinstance(tools_update, dict):
+        for msg in tools_update.get("messages", []):
+            if isinstance(msg, ToolMessage):
+                frames.append(
+                    _sse(
+                        "tool_end",
+                        {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status},
+                    )
+                )
+        for action in tools_update.get("client_actions", []):
+            frames.append(_sse("client_action", action))
+    return frames, False
+
+
 async def _stream_graph(
     runtime: V2Runtime,
     caller: CallerIdentity,
@@ -131,44 +163,15 @@ async def _stream_graph(
                 ):
                     reply_chunks.append(chunk.content)
                     yield _sse("token", {"text": chunk.content})
-                continue
-
-            if mode != "updates" or not isinstance(data, dict):
-                continue
-
-            if "__interrupt__" in data:
-                interrupted = True
-                interrupts = data["__interrupt__"]
-                proposal = interrupts[0].value if interrupts else {}
-                yield _sse("approval_request", proposal if isinstance(proposal, dict) else {})
-                continue
-
-            agent_update = data.get("agent")
-            if isinstance(agent_update, dict):
-                for msg in agent_update.get("messages", []):
-                    for call in getattr(msg, "tool_calls", []) or []:
-                        yield _sse(
-                            "tool_start",
-                            {"call_id": call.get("id"), "tool": call.get("name")},
-                        )
-
-            tools_update = data.get("tools")
-            if isinstance(tools_update, dict):
-                for msg in tools_update.get("messages", []):
-                    if isinstance(msg, ToolMessage):
-                        yield _sse(
-                            "tool_end",
-                            {
-                                "call_id": msg.tool_call_id,
-                                "tool": msg.name,
-                                "status": msg.status,
-                            },
-                        )
-                for action in tools_update.get("client_actions", []):
-                    yield _sse("client_action", action)
+            elif mode == "updates" and isinstance(data, dict):
+                frames, did_interrupt = _sse_events_from_update(data)
+                interrupted = interrupted or did_interrupt
+                for frame in frames:
+                    yield frame
     except Exception as exc:
         logger.exception("[v2.stream] execution failed for thread=%s", caller.thread_id)
-        yield _sse("error", {"code": type(exc).__name__, "message": "处理请求时发生异常，请稍后重试。"})
+        err_payload = {"code": type(exc).__name__, "message": "处理请求时发生异常，请稍后重试。"}
+        yield _sse("error", err_payload)
         return
 
     if not interrupted:

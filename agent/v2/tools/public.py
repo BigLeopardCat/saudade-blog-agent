@@ -196,6 +196,146 @@ def _resolve_navigation_path(target: str) -> str | None:
     return None
 
 
+async def _run_search_articles(
+    client: BlogV1Client,
+    semantic_search: Callable[[str, int], list[dict[str, Any]]] | None,
+    *,
+    query: str = "",
+    category_id: int | None = None,
+    tag: str = "",
+    sort_by: Literal["latest", "views", "likes"] = "latest",
+    limit: int = 5,
+    config: RunnableConfig | None = None,
+) -> str:
+    res = await client.get(
+        "/api/v1/public/articles",
+        params={
+            "q": query.strip() or None,
+            "category_id": category_id,
+            "tag": tag.strip() or None,
+            "sort": sort_by,
+            "page": 1,
+            "page_size": limit,
+        },
+        config=config,
+    )
+    if not res.ok:
+        return f"查询文章失败：{res.error_message}"
+
+    items: list[dict[str, Any]] = res.data if isinstance(res.data, list) else []
+    total = (res.meta or {}).get("total", len(items))
+    lines = [format_article_card(card) for card in items]
+
+    if query.strip() and semantic_search is not None and len(items) < limit:
+        seen_ids = {int(c["id"]) for c in items if isinstance(c.get("id"), int)}
+        for hit in semantic_search(query.strip(), limit):
+            hid = hit.get("id")
+            if isinstance(hid, int) and hid not in seen_ids:
+                seen_ids.add(hid)
+                title = hit.get("title") or f"文章 #{hid}"
+                snippet = str(hit.get("snippet") or "").strip()[:200]
+                lines.append(
+                    f"- [#{hid} {title}](/article/{hid})（语义检索相关）\n  片段：{snippet}"
+                )
+
+    if not lines:
+        return f"未找到匹配的文章（检索条件：query={query!r}, tag={tag!r}）。"
+    return f"共找到 {total} 篇相关公开文章（展示前 {len(lines)} 篇）：\n" + "\n".join(lines)
+
+
+async def _run_read_article(
+    client: BlogV1Client,
+    *,
+    article_id: int,
+    mode: Literal["auto", "outline", "full"] = "auto",
+    section_title: str = "",
+    config: RunnableConfig | None = None,
+) -> str:
+    res = await client.get(f"/api/v1/public/articles/{article_id}", config=config)
+    if not res.ok:
+        return f"读取文章 #{article_id} 失败：{res.error_message}"
+
+    data = res.data if isinstance(res.data, dict) else {}
+    header = format_article_card(data)
+    content = str(data.get("content") or "")
+    headings = data.get("headings") if isinstance(data.get("headings"), list) else []
+
+    if section_title.strip():
+        extracted = extract_section(content, section_title)
+        if extracted:
+            clipped = extracted[:MAX_SECTION_CHARS]
+            suffix = "\n\n（章节内容较长已截断）" if len(extracted) > MAX_SECTION_CHARS else ""
+            return f"{header}\n\n---\n{clipped}{suffix}"
+        return (
+            f"{header}\n\n未找到匹配「{section_title}」的章节。本文目录如下：\n"
+            + _format_outline(headings)
+        )
+
+    if mode == "outline" or (mode == "auto" and len(content) > AUTO_FULL_TEXT_CHARS):
+        intro = content[:1200].strip()
+        return (
+            f"{header}\n\n文章全文共 {len(content)} 字，已为你返回目录与开头概览。"
+            f"如需精读某一部分，请再次调用 `read_article` 并传入 `section_title`：\n\n"
+            f"### 目录\n{_format_outline(headings)}\n\n### 开头摘录\n{intro}"
+        )
+
+    clipped = content[:MAX_SECTION_CHARS]
+    suffix = (
+        "\n\n（全文较长已截断，可传 section_title 读取后续章节）"
+        if len(content) > MAX_SECTION_CHARS
+        else ""
+    )
+    return f"{header}\n\n---\n{clipped}{suffix}"
+
+
+async def _run_browse_site(
+    client: BlogV1Client,
+    *,
+    resource: Literal["all", "about", "taxonomy", "announcements", "talks", "guestbook"] = "all",
+    limit: int = 8,
+    config: RunnableConfig | None = None,
+) -> str:
+    include = None if resource == "all" else resource
+    res = await client.get(
+        "/api/v1/public/site-overview",
+        params={"include": include, "limit": limit},
+        config=config,
+    )
+    if not res.ok:
+        return f"读取站点信息失败：{res.error_message}"
+    return _format_site_overview(res.data if isinstance(res.data, dict) else {})
+
+
+async def _run_page_action(
+    *,
+    action: Literal["navigate", "theme", "effect"],
+    target: str,
+) -> tuple[str, dict[str, Any]]:
+    if action == "navigate":
+        path = _resolve_navigation_path(target)
+        if path is None:
+            return f"不支持的站内路径：{target}", {}
+        return (
+            f"已发送页面跳转指令：{path}",
+            {"client_action": {"action": "navigate", "path": path}},
+        )
+    if action == "theme":
+        mode = target.strip().lower()
+        if mode not in {"dark", "light", "toggle"}:
+            return "theme 仅支持 dark、light 或 toggle。", {}
+        return (
+            f"已切换主题模式：{mode}",
+            {"client_action": {"action": "theme", "mode": mode}},
+        )
+    effect = target.strip().lower()
+    if effect not in {"sakura", "rain", "snow", "off"}:
+        return "effect 仅支持 sakura、rain、snow 或 off。", {}
+    return (
+        f"已切换页面特效：{effect}",
+        {"client_action": {"action": "effect", "effect": effect}},
+    )
+
+
 def build_public_tools(
     client: BlogV1Client,
     *,
@@ -211,39 +351,16 @@ def build_public_tools(
         limit: int = 5,
         config: RunnableConfig | None = None,
     ) -> str:
-        res = await client.get(
-            "/api/v1/public/articles",
-            params={
-                "q": query.strip() or None,
-                "category_id": category_id,
-                "tag": tag.strip() or None,
-                "sort": sort_by,
-                "page": 1,
-                "page_size": limit,
-            },
+        return await _run_search_articles(
+            client,
+            semantic_search,
+            query=query,
+            category_id=category_id,
+            tag=tag,
+            sort_by=sort_by,
+            limit=limit,
             config=config,
         )
-        if not res.ok:
-            return f"查询文章失败：{res.error_message}"
-
-        items: list[dict[str, Any]] = res.data if isinstance(res.data, list) else []
-        total = (res.meta or {}).get("total", len(items))
-        lines = [format_article_card(card) for card in items]
-
-        # Optionally enrich with semantic RAG hits when keyword query found few matches.
-        if query.strip() and semantic_search is not None and len(items) < limit:
-            seen_ids = {int(c["id"]) for c in items if isinstance(c.get("id"), int)}
-            for hit in semantic_search(query.strip(), limit):
-                hid = hit.get("id")
-                if isinstance(hid, int) and hid not in seen_ids:
-                    seen_ids.add(hid)
-                    title = hit.get("title") or f"文章 #{hid}"
-                    snippet = str(hit.get("snippet") or "").strip()[:200]
-                    lines.append(f"- [#{hid} {title}](/article/{hid})（语义检索相关）\n  片段：{snippet}")
-
-        if not lines:
-            return f"未找到匹配的文章（检索条件：query={query!r}, tag={tag!r}）。"
-        return f"共找到 {total} 篇相关公开文章（展示前 {len(lines)} 篇）：\n" + "\n".join(lines)
 
     async def read_article(
         article_id: int,
@@ -251,80 +368,28 @@ def build_public_tools(
         section_title: str = "",
         config: RunnableConfig | None = None,
     ) -> str:
-        res = await client.get(f"/api/v1/public/articles/{article_id}", config=config)
-        if not res.ok:
-            return f"读取文章 #{article_id} 失败：{res.error_message}"
-
-        data = res.data if isinstance(res.data, dict) else {}
-        header = format_article_card(data)
-        content = str(data.get("content") or "")
-        headings = data.get("headings") if isinstance(data.get("headings"), list) else []
-
-        if section_title.strip():
-            extracted = extract_section(content, section_title)
-            if extracted:
-                clipped = extracted[:MAX_SECTION_CHARS]
-                suffix = "\n\n（章节内容较长已截断）" if len(extracted) > MAX_SECTION_CHARS else ""
-                return f"{header}\n\n---\n{clipped}{suffix}"
-            return (
-                f"{header}\n\n未找到匹配「{section_title}」的章节。本文目录如下：\n"
-                + _format_outline(headings)
-            )
-
-        if mode == "outline" or (mode == "auto" and len(content) > AUTO_FULL_TEXT_CHARS):
-            intro = content[:1200].strip()
-            return (
-                f"{header}\n\n文章全文共 {len(content)} 字，已为你返回目录与开头概览。"
-                f"如需精读某一部分，请再次调用 `read_article` 并传入 `section_title`：\n\n"
-                f"### 目录\n{_format_outline(headings)}\n\n### 开头摘录\n{intro}"
-            )
-
-        clipped = content[:MAX_SECTION_CHARS]
-        suffix = "\n\n（全文较长已截断，可传 section_title 读取后续章节）" if len(content) > MAX_SECTION_CHARS else ""
-        return f"{header}\n\n---\n{clipped}{suffix}"
+        return await _run_read_article(
+            client,
+            article_id=article_id,
+            mode=mode,
+            section_title=section_title,
+            config=config,
+        )
 
     async def browse_site(
-        resource: Literal["all", "about", "taxonomy", "announcements", "talks", "guestbook"] = "all",
+        resource: Literal[
+            "all", "about", "taxonomy", "announcements", "talks", "guestbook"
+        ] = "all",
         limit: int = 8,
         config: RunnableConfig | None = None,
     ) -> str:
-        include = None if resource == "all" else resource
-        res = await client.get(
-            "/api/v1/public/site-overview",
-            params={"include": include, "limit": limit},
-            config=config,
-        )
-        if not res.ok:
-            return f"读取站点信息失败：{res.error_message}"
-        return _format_site_overview(res.data if isinstance(res.data, dict) else {})
+        return await _run_browse_site(client, resource=resource, limit=limit, config=config)
 
     async def page_action(
         action: Literal["navigate", "theme", "effect"],
         target: str,
     ) -> tuple[str, dict[str, Any]]:
-        if action == "navigate":
-            path = _resolve_navigation_path(target)
-            if path is None:
-                return f"不支持的站内路径：{target}", {}
-            return (
-                f"已发送页面跳转指令：{path}",
-                {"client_action": {"action": "navigate", "path": path}},
-            )
-        if action == "theme":
-            mode = target.strip().lower()
-            if mode not in {"dark", "light", "toggle"}:
-                return "theme 仅支持 dark、light 或 toggle。", {}
-            return (
-                f"已切换主题模式：{mode}",
-                {"client_action": {"action": "theme", "mode": mode}},
-            )
-        effect = target.strip().lower()
-        if effect not in {"sakura", "rain", "snow", "off"}:
-            return "effect 仅支持 sakura、rain、snow 或 off。", {}
-        return (
-            f"已切换页面特效：{effect}",
-            {"client_action": {"action": "effect", "effect": effect}},
-        )
+        return await _run_page_action(action=action, target=target)
 
     return [
         StructuredTool.from_function(
