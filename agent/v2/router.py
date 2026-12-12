@@ -163,6 +163,8 @@ async def _stream_graph(
     reply_chunks: list[str] = []
     interrupted = False
 
+    yield _sse("accepted", {"thread_id": caller.thread_id})
+
     stream_modes: list[StreamMode] = ["messages", "updates"]
     try:
         async for item in graph.astream(

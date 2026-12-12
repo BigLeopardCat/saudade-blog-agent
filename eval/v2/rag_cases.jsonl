@@ -1,0 +1,18 @@
+{"id":"rag01","type":"exact","query":"RAG 检索片段、全文总结与证据完整性怎么设计","expected_ids":[129]}
+{"id":"rag02","type":"exact","query":"写入安全、人工确认、幂等与未知结果恢复","expected_ids":[130]}
+{"id":"rag03","type":"exact","query":"从零安装、预构建产物和可信发布怎么部署验证","expected_ids":[131]}
+{"id":"rag04","type":"exact","query":"后台任务如何创建提醒、到点执行与处理未读","expected_ids":[132]}
+{"id":"rag05","type":"exact","query":"执行链里的工具按需加载、SSE 流与暂停恢复","expected_ids":[128]}
+{"id":"rag06","type":"exact","query":"泠月喵架构文档里一次对话的完整链路和组件目录","expected_ids":[19]}
+{"id":"rag07","type":"paraphrase","query":"博客文章改了之后检索索引怎么跟着更新避免读到旧内容","expected_ids":[129]}
+{"id":"rag08","type":"paraphrase","query":"点确认按钮时断网了怎么防止重复扣减或者重复删文章","expected_ids":[130]}
+{"id":"rag09","type":"paraphrase","query":"聊到一半想打断助手或者网络断连以后怎么接着跑","expected_ids":[128]}
+{"id":"rag10","type":"paraphrase","query":"定好时间让助手自动发消息完成后未读小红点怎么清掉","expected_ids":[132]}
+{"id":"rag11","type":"paraphrase","query":"服务器升级新版本之后怎么核对产物校验和确认跑的是哪一版","expected_ids":[131]}
+{"id":"rag12","type":"paraphrase","query":"第一次来这个博客想知道看板娘助手适合在什么场景下用","expected_ids":[127,62]}
+{"id":"rag13","type":"multi","query":"管理员如何让助手协作处理博客日常事务以及系统如何分工","expected_ids":[62,127]}
+{"id":"rag14","type":"multi","query":"从搜索命中片段回溯原文和整套 Agent 项目全景介绍","expected_ids":[129,127]}
+{"id":"rag15","type":"negative","query":"量子计算超导芯片极紫外光刻机工艺参数","expected_ids":[]}
+{"id":"rag16","type":"negative","query":"法式焦糖布丁烤箱水浴烘焙温度与时间","expected_ids":[]}
+{"id":"rag17","type":"negative","query":"2026 年世界杯决赛点球大战比分统计","expected_ids":[]}
+{"id":"rag18","type":"negative","query":"股骨头坏死微创手术术后康复训练计划","expected_ids":[]}

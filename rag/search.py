@@ -427,6 +427,16 @@ def invalidate_document(article_id: int, revision: str) -> None:
     warm_async()
 
 
+def invalidate_corpus() -> None:
+    """Mark the published corpus snapshot dirty and trigger async lexical + vector refresh."""
+    idx = get_index()
+    with idx._lock:
+        idx._dirty = True
+        idx._invalidations += 1
+        idx._last_attempt = 0.0
+    warm_async()
+
+
 def search(query: str, top_k: int = DEFAULT_TOP_K, *,
            article_id: int | None = None) -> list[dict] | None:
     """Return ranked article candidates with readable source locators, without full text."""

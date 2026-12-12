@@ -127,7 +127,38 @@ def test_v2_router_stream_emits_token_and_done_frames() -> None:
         ]
 
     frames = asyncio.run(_collect())
+    assert frames[0].startswith("event: accepted")
     joined = "".join(frames)
     assert "event: token" in joined
     assert "你好，欢迎来到博客！" in joined
     assert "event: done" in joined
+
+
+def test_single_track_rag_eval_dataset_and_metrics() -> None:
+    from eval.v2.rag_eval import (
+        RagEvalCase,
+        evaluate_retriever,
+        load_rag_cases,
+        render_markdown,
+    )
+
+    cases = load_rag_cases()
+    assert len(cases) >= 15
+    assert any(not c.expected_ids for c in cases)
+    assert any(c.type == "paraphrase" for c in cases)
+
+    mini = [
+        RagEvalCase(id="p1", type="exact", query="q1", expected_ids=(129,)),
+        RagEvalCase(id="p2", type="multi", query="q2", expected_ids=(62, 127)),
+        RagEvalCase(id="n1", type="negative", query="q3", expected_ids=()),
+    ]
+    fake_hits = {"q1": [129, 19], "q2": [19, 127, 62], "q3": []}
+    summary = evaluate_retriever("hybrid_gated", mini, lambda q, _k: fake_hits[q])
+    assert summary.hit_rate_1 == 50.0
+    assert summary.hit_rate_3 == 100.0
+    assert summary.recall_5 == 100.0
+    assert summary.negative_rejection_rate == 100.0
+    assert summary.mrr_10 == 0.75
+    md = render_markdown([summary])
+    assert "hybrid_gated" in md
+    assert "100.0%" in md

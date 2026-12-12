@@ -126,18 +126,24 @@ test('rendering and history matching preserve command-looking prose', () => {
   }
 });
 
-test('v2 SSE events (token, tool_start, tool_end, client_action, approval_request, done, error) decode cleanly', () => {
+test('v2 SSE events (accepted, token, tool_start, tool_end, client_action, approval_request, done, error) decode cleanly', () => {
   const seen = [];
   const parser = createStream((event) => seen.push(event));
   parser.feed(
-    frame('tool_start', { call_id: 'c1', tool: 'search_articles' })
+    frame('accepted', { thread_id: 'u1:c1' })
+      + frame('tool_start', { call_id: 'c1', tool: 'search_articles' })
       + frame('tool_end', { call_id: 'c1', tool: 'search_articles', status: 'success' })
       + frame('client_action', { action: 'navigate', path: '/times' })
       + frame('token', { text: '已打开时光轴页面。' })
       + frame('done', { reply: '已打开时光轴页面。' }),
   );
   parser.finish();
-  assert.deepEqual(seen.map((e) => e.type), ['progress', 'progress', 'client_action', 'text', 'done']);
+  assert.deepEqual(
+    seen.map((e) => e.type),
+    ['accepted', 'progress', 'progress', 'client_action', 'text', 'done'],
+  );
+  assert.equal(seen[1].data, '正在检索站内文章…');
+  assert.equal(seen[2].data, '已完成：检索站内文章');
 
   const hitlSeen = [];
   const hitlParser = createStream((event) => hitlSeen.push(event));

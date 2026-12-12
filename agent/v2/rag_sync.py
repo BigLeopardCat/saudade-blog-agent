@@ -42,25 +42,29 @@ def verify_signature(body: bytes, signature_header: str, *, secret: str | None =
 
 
 def handle_rag_event(payload: RagWebhookEvent) -> dict[str, object]:
-    """Invalidate or trigger refresh for the single changed article in the local RAG index."""
+    """Invalidate the cached RAG corpus and trigger async lexical + vector refresh."""
+    refreshed = False
     try:
-        from rag.search import invalidate_document
+        from rag.search import invalidate_corpus
 
-        invalidate_document(payload.article_id, "")
+        invalidate_corpus()
+        refreshed = True
     except Exception as exc:
         logger.warning(
-            "[v2.rag_sync] local cache invalidation skipped for article %s: %s",
+            "[v2.rag_sync] corpus refresh trigger skipped for article %s: %s",
             payload.article_id,
             exc,
         )
     logger.info(
-        "[v2.rag_sync] accepted %s event for article_id=%s updated_at=%s",
+        "[v2.rag_sync] accepted %s event for article_id=%s updated_at=%s refreshed=%s",
         payload.event,
         payload.article_id,
         payload.updated_at,
+        refreshed,
     )
     return {
         "status": "accepted",
         "event": payload.event,
         "article_id": payload.article_id,
+        "refresh_scheduled": refreshed,
     }

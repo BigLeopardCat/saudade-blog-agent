@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from agent.v2.client import BlogV1Client
+from agent.v2.persistence import passes_relevance_gate
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.state import Role
 from agent.v2.tools.public import build_public_tools, extract_section
@@ -205,3 +206,56 @@ def test_rag_webhook_hmac_verification() -> None:
     res = handle_rag_event(RagWebhookEvent(event="upsert", article_id=42))
     assert res["status"] == "accepted"
     assert res["article_id"] == 42
+    assert res["refresh_scheduled"] is True
+
+
+@pytest.mark.anyio
+async def test_search_articles_prioritizes_hybrid_rag_with_section_path() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/public/articles":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 129,
+                            "title": "RAG 设计",
+                            "summary": "检索片段与证据完整性",
+                            "url": "/article/129",
+                            "category": {"id": 1, "name": "Agent"},
+                            "tags": ["RAG"],
+                            "is_top": False,
+                            "stats": {"views": 88, "likes": 5, "favorites": 2, "comments": 1},
+                        }
+                    ],
+                    "meta": {"total": 1, "page": 1, "page_size": 5},
+                },
+            )
+        return httpx.Response(404)
+
+    def fake_rag(query: str, limit: int) -> list[dict[str, object]]:
+        _ = (query, limit)
+        return [
+            {
+                "id": 129,
+                "title": "RAG 设计",
+                "section_path": "从检索候选回到原文",
+                "snippet": "先用混合检索定位章节，再按坐标精读原文。",
+                "scores": {"bm25": 9.2, "vector": 0.62},
+            }
+        ]
+
+    tools = {
+        t.name: t
+        for t in build_public_tools(_mock_client(handler), semantic_search=fake_rag)
+    }
+    out = await tools["search_articles"].ainvoke({"query": "证据完整性怎么保证"})
+    assert "命中章节：从检索候选回到原文" in out
+    assert "先用混合检索定位章节" in out
+
+    assert passes_relevance_gate({"vector": 0.62}) is True
+    assert passes_relevance_gate({"vector": 0.35}) is False
+    assert passes_relevance_gate({"bm25": 0.9}) is False
+    assert passes_relevance_gate({"bm25": 2.1}) is True
+    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.31}) is False
+    assert passes_relevance_gate({"bm25": 4.5, "vector": 0.42}) is True

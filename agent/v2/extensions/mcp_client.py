@@ -8,14 +8,45 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
+
+_JSON_TYPE_MAP: dict[str, type[Any]] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+
+def _schema_to_model(tool_name: str, input_schema: Mapping[str, Any]) -> type[BaseModel]:
+    """Build a flat Pydantic args_schema directly from an MCP tool's JSON Schema."""
+    props = input_schema.get("properties")
+    if not isinstance(props, Mapping):
+        return create_model(f"McpArgs_{tool_name}")
+    required = {
+        str(k) for k in (input_schema.get("required") or []) if isinstance(k, str)
+    }
+    fields: dict[str, Any] = {}
+    for prop_name, raw_spec in props.items():
+        if not isinstance(prop_name, str) or not isinstance(raw_spec, Mapping):
+            continue
+        py_type: Any = _JSON_TYPE_MAP.get(str(raw_spec.get("type") or ""), Any)
+        desc = str(raw_spec.get("description") or "")
+        if prop_name in required:
+            fields[prop_name] = (py_type, Field(..., description=desc))
+        else:
+            fields[prop_name] = (py_type | None, Field(default=None, description=desc))
+    return create_model(f"McpArgs_{tool_name}", **fields)
 
 
 @dataclass(frozen=True)
@@ -23,13 +54,6 @@ class McpToolSpec:
     name: str
     description: str
     input_schema: dict[str, Any]
-
-
-class _McpCallArgs(BaseModel):
-    arguments: dict[str, Any] = Field(
-        default_factory=dict,
-        description="传递给 MCP 工具的参数对象。",
-    )
 
 
 async def _rpc_exchange(
@@ -155,6 +179,7 @@ async def load_mcp_tools(
     command: Sequence[str],
     *,
     env: Mapping[str, str] | None = None,
+    env_provider: Callable[[RunnableConfig], Mapping[str, str]] | None = None,
 ) -> list[BaseTool]:
     """Discover MCP server tools and adapt each one into a LangChain StructuredTool."""
     specs = await discover_mcp_tools(command, env=env)
@@ -162,19 +187,30 @@ async def load_mcp_tools(
     adapted: list[BaseTool] = []
     for spec in specs:
         tool_name = spec.name
+        args_model = _schema_to_model(tool_name, spec.input_schema)
 
         async def _invoke(
-            arguments: dict[str, Any] | None = None,
+            config: RunnableConfig,
             _name: str = tool_name,
+            **kwargs: Any,
         ) -> str:
-            return await call_mcp_tool(cmd_tuple, _name, arguments or {}, env=env)
+            call_env = dict(env or {})
+            if env_provider is not None:
+                call_env.update(env_provider(config))
+            cleaned = {k: v for k, v in kwargs.items() if v is not None}
+            return await call_mcp_tool(
+                cmd_tuple,
+                _name,
+                cleaned,
+                env=call_env if call_env else None,
+            )
 
         adapted.append(
             StructuredTool.from_function(
                 coroutine=_invoke,
                 name=tool_name,
                 description=f"[MCP] {spec.description}",
-                args_schema=_McpCallArgs,
+                args_schema=args_model,
             )
         )
     return adapted

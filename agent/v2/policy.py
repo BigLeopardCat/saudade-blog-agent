@@ -28,17 +28,21 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "my_activity": RiskTier.TIER_0_READ,
     "admin_overview": RiskTier.TIER_0_READ,
     "admin_list": RiskTier.TIER_0_READ,
+    "iot_list_devices": RiskTier.TIER_0_READ,
+    "iot_device_telemetry": RiskTier.TIER_0_READ,
     # Tier 1 default (may dynamically escalate to Tier 2 based on args)
     "my_action": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_article": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_taxonomy": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_todo": RiskTier.TIER_1_LOW_WRITE,
-    # Tier 2 always: moderation/broadcast/account/scheduling/image-gen
+    "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
+    # Tier 2 always: moderation/broadcast/account/scheduling/image-gen/hardware-cmd
     "admin_moderate": RiskTier.TIER_2_HIGH_WRITE,
     "admin_manage_announcement": RiskTier.TIER_2_HIGH_WRITE,
     "admin_manage_account": RiskTier.TIER_2_HIGH_WRITE,
     "manage_schedule": RiskTier.TIER_2_HIGH_WRITE,
     "generate_image": RiskTier.TIER_2_HIGH_WRITE,
+    "iot_send_command": RiskTier.TIER_2_HIGH_WRITE,
 }
 
 _DESTRUCTIVE_ACTIONS = frozenset({
@@ -126,6 +130,8 @@ _TOOL_TITLES: dict[str, str] = {
     "my_action": "个人操作",
     "manage_schedule": "定时任务",
     "generate_image": "AI 绘图",
+    "iot_oled_display": "更新设备 OLED 屏幕",
+    "iot_send_command": "下发设备硬件指令",
 }
 
 _ACTION_LABELS: dict[tuple[str, str], str] = {
@@ -186,6 +192,7 @@ _RISK_HINTS: dict[tuple[str, str], str] = {
     ("admin_manage_account", "mute"): "禁言期间无法发表评论或留言",
     ("admin_manage_account", "set_role"): "将即时变更该账号的后台访问权限",
     ("generate_image", ""): "将消耗绘图配额生成图片",
+    ("iot_send_command", ""): "将向真实物联网设备下发硬件指令",
 }
 
 
@@ -208,6 +215,7 @@ def _format_scalar(val: Any) -> str:
 
 _TARGET_ID_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("user_id", "目标用户", "用户 #", ""),
+    ("device_id", "目标设备", "", ""),
     ("target_id", "对象编号", "#", ""),
     ("todo_id", "对象编号", "待办 #", ""),
     ("article_id", "文章编号", "文章 #", ""),
@@ -216,6 +224,10 @@ _TARGET_ID_SPECS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 _DETAIL_KEYS: tuple[tuple[str, str], ...] = (
+    ("command_type", "指令类型"),
+    ("pin", "引脚号"),
+    ("state", "电平状态"),
+    ("duration", "持续时间"),
     ("title", "标题"),
     ("name", "名称"),
     ("tags", "标签"),

@@ -44,7 +44,7 @@ interface ApprovalRequest {
 export type ChatEvent =
   | {type: 'text' | 'error'; data: string}
   | {type: 'progress'; data: string | {text: string; work: Work}}
-  | {type: 'done' | 'text_reset'; data: Record<string, never>}
+  | {type: 'done' | 'text_reset' | 'accepted'; data: Record<string, never>}
   | {type: 'confirmation'; data: Confirmation}
   | {type: 'command'; data: Command}
   | {type: 'client_action'; data: ClientAction}
@@ -64,10 +64,37 @@ const taskInput = (data: unknown): data is TaskInput => object(data)
   && ['queued', 'applied', 'not_applied'].includes(String(data.status))
   && (data.message_id == null || Number.isInteger(data.message_id));
 
+const TOOL_LABELS: Record<string, string> = {
+  search_articles: '检索站内文章',
+  read_article: '阅读文章内容',
+  browse_site: '查看站点信息',
+  page_action: '执行页面操作',
+  my_inbox: '查看站内消息',
+  my_activity: '查看个人动态',
+  my_action: '执行个人操作',
+  admin_overview: '获取站点概览',
+  admin_list: '查询后台列表',
+  admin_manage_article: '管理文章',
+  admin_moderate: '处理内容审核',
+  admin_manage_taxonomy: '管理分类标签',
+  admin_manage_announcement: '管理全站公告',
+  admin_manage_todo: '管理待办事项',
+  admin_manage_account: '管理用户账号',
+  manage_schedule: '管理定时任务',
+  iot_list_devices: '查询物联网设备',
+  iot_device_telemetry: '读取设备遥测',
+  iot_oled_display: '更新设备 OLED 显示',
+  iot_send_command: '下发设备控制指令',
+};
+const toolLabel = (name: string): string => TOOL_LABELS[name] || name;
+
 export function decode({event, data}: Pick<EventSourceMessage, 'event' | 'data'>): ChatEvent {
   let value: unknown;
   try { value = JSON.parse(data); }
   catch { throw new Error('聊天事件格式不正确，请稍后重试'); }
+  if (event === 'accepted' && object(value)) {
+    return {type: 'accepted', data: {}};
+  }
   if (event === 'text' || event === 'error') {
     if (typeof value === 'string') return {type: event, data: value};
     if (event === 'error' && object(value) && typeof value.message === 'string' && value.message) {
@@ -78,10 +105,11 @@ export function decode({event, data}: Pick<EventSourceMessage, 'event' | 'data'>
     return {type: 'text', data: value.text};
   }
   if (event === 'tool_start' && object(value) && typeof value.tool === 'string' && value.tool) {
-    return {type: 'progress', data: `正在执行：${value.tool}`};
+    return {type: 'progress', data: `正在${toolLabel(value.tool)}…`};
   }
   if (event === 'tool_end' && object(value) && typeof value.tool === 'string' && typeof value.status === 'string') {
-    return {type: 'progress', data: `${value.status === 'error' ? '执行失败' : '已完成'}：${value.tool}`};
+    const label = toolLabel(value.tool);
+    return {type: 'progress', data: `${value.status === 'error' ? '执行失败' : '已完成'}：${label}`};
   }
   if (event === 'client_action' && object(value)
       && ['navigate', 'theme', 'effect', 'scroll'].includes(String(value.action))) {

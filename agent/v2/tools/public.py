@@ -352,6 +352,47 @@ def _resolve_navigation_path(
     return None, "invalid"
 
 
+def _format_semantic_hit(
+    hit: dict[str, Any],
+    card_by_id: dict[int, dict[str, Any]],
+) -> str | None:
+    hid = hit.get("id")
+    if not isinstance(hid, int) or hid <= 0:
+        return None
+    card = card_by_id.get(hid)
+    title = str(hit.get("title") or f"文章 #{hid}")
+    head = (
+        format_article_card(card)
+        if card is not None
+        else f"- [#{hid} {title}](/article/{hid})（混合检索命中）"
+    )
+    extra: list[str] = []
+    section_path = str(hit.get("section_path") or "").strip()
+    if section_path:
+        extra.append(f"  命中章节：{section_path}")
+    snippet = str(hit.get("snippet") or "").strip().replace("\n", " ")[:220]
+    if snippet:
+        extra.append(f"  相关片段：{snippet}")
+    return "\n".join([head, *extra])
+
+
+def _append_semantic_hits(
+    hits: list[dict[str, Any]],
+    card_by_id: dict[int, dict[str, Any]],
+    seen_ids: set[int],
+    lines: list[str],
+    limit: int,
+) -> None:
+    for hit in hits:
+        hid = hit.get("id")
+        if not isinstance(hid, int) or hid in seen_ids or len(lines) >= limit:
+            continue
+        rendered = _format_semantic_hit(hit, card_by_id)
+        if rendered:
+            seen_ids.add(hid)
+            lines.append(rendered)
+
+
 async def _run_search_articles(
     client: BlogV1Client,
     semantic_search: Callable[[str, int], list[dict[str, Any]]] | None,
@@ -363,12 +404,14 @@ async def _run_search_articles(
     limit: int = 5,
     config: RunnableConfig | None = None,
 ) -> str:
+    cleaned_query = query.strip()
+    cleaned_tag = tag.strip()
     res = await client.get(
         "/api/v1/public/articles",
         params={
-            "q": query.strip() or None,
+            "q": cleaned_query or None,
             "category_id": category_id,
-            "tag": tag.strip() or None,
+            "tag": cleaned_tag or None,
             "sort": sort_by,
             "page": 1,
             "page_size": limit,
@@ -379,23 +422,36 @@ async def _run_search_articles(
         return f"查询文章失败：{res.error_message}"
 
     items: list[dict[str, Any]] = res.data if isinstance(res.data, list) else []
-    total = (res.meta or {}).get("total", len(items))
-    lines = [format_article_card(card) for card in items]
+    card_by_id = {int(c["id"]): c for c in items if isinstance(c.get("id"), int)}
+    rag_first = bool(
+        cleaned_query
+        and semantic_search is not None
+        and category_id is None
+        and not cleaned_tag
+        and sort_by == "latest"
+    )
+    lines: list[str] = []
+    seen_ids: set[int] = set()
 
-    if query.strip() and semantic_search is not None and len(items) < limit:
-        seen_ids = {int(c["id"]) for c in items if isinstance(c.get("id"), int)}
-        for hit in semantic_search(query.strip(), limit):
-            hid = hit.get("id")
-            if isinstance(hid, int) and hid not in seen_ids:
-                seen_ids.add(hid)
-                title = hit.get("title") or f"文章 #{hid}"
-                snippet = str(hit.get("snippet") or "").strip()[:200]
-                lines.append(
-                    f"- [#{hid} {title}](/article/{hid})（语义检索相关）\n  片段：{snippet}"
-                )
+    if rag_first and semantic_search is not None:
+        _append_semantic_hits(
+            semantic_search(cleaned_query, limit), card_by_id, seen_ids, lines, limit
+        )
+
+    for card in items:
+        cid = card.get("id")
+        if isinstance(cid, int) and cid not in seen_ids and len(lines) < limit:
+            seen_ids.add(cid)
+            lines.append(format_article_card(card))
+
+    if cleaned_query and semantic_search is not None and not rag_first and len(lines) < limit:
+        _append_semantic_hits(
+            semantic_search(cleaned_query, limit), card_by_id, seen_ids, lines, limit
+        )
 
     if not lines:
         return f"未找到匹配的文章（检索条件：query={query!r}, tag={tag!r}）。"
+    total = max(int((res.meta or {}).get("total", len(items))), len(lines))
     return f"共找到 {total} 篇相关公开文章（展示前 {len(lines)} 篇）：\n" + "\n".join(lines)
 
 

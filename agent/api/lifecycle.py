@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
 from agent.v2.persistence import open_v2_checkpointer
 from agent.v2.router import V2Runtime
 from config.settings import settings
@@ -47,7 +48,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     vector_index.start_background(rag_executor.submit)
     try:
         async with open_v2_checkpointer() as v2_checkpointer:
-            app.state.v2_runtime = V2Runtime(checkpointer=v2_checkpointer)
+            iot_ext = IotMcpExtension()
+            await iot_ext.discover()
+            extensions = ExtensionRegistry([SchedulerExtension(), iot_ext])
+            app.state.v2_runtime = V2Runtime(
+                checkpointer=v2_checkpointer,
+                extensions=extensions,
+            )
             app.state.runtime = app.state.v2_runtime
             warm_task = asyncio.create_task(_warm_rag_background())
             logger.info("Agent v2 ready")

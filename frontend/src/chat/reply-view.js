@@ -101,6 +101,8 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         if (type === 'done')
             return;
         if (type !== 'text_reset') onAccepted?.();
+        if (type === 'accepted')
+            return;
         if (type === 'text_reset') {
             state.text = '';
             contentSpan.textContent = '';
