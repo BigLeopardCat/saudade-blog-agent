@@ -76,5 +76,4 @@ class AgentState(TypedDict, total=False):
     """Single source of truth persisted by LangGraph AsyncPostgresSaver."""
 
     messages: Annotated[list[AnyMessage], add_messages]
-    summary: str
     client_actions: list[dict[str, Any]]

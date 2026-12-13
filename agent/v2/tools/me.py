@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from typing import Any, Literal
 
@@ -12,10 +14,29 @@ from pydantic import BaseModel, Field
 from agent.v2.client import BlogV1Client
 
 
-def make_idempotency_key(config: RunnableConfig | None, action: str) -> str:
-    """Create an ASCII Idempotency-Key (8..128 chars) scoped to the current invocation."""
-    configurable = (config or {}).get("configurable") or {}
+def make_idempotency_key(
+    config: RunnableConfig | None,
+    action: str,
+    *,
+    payload: Any = None,
+) -> str:
+    """Create a deterministic ASCII Idempotency-Key (8..128 chars) per LangGraph step."""
+    cfg = config or {}
+    configurable = cfg.get("configurable") or {}
+    metadata = cfg.get("metadata") or {}
     thread_id = str(configurable.get("thread_id") or "direct")
+    ckpt_map = configurable.get("checkpoint_map")
+    checkpoint_id = (
+        str(ckpt_map.get("") or "")
+        if isinstance(ckpt_map, dict)
+        else str(configurable.get("checkpoint_id") or "")
+    )
+    step = metadata.get("langgraph_step") if isinstance(metadata, dict) else None
+    if checkpoint_id or step is not None:
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+        seed = f"{thread_id}|{checkpoint_id}|{step}|{action}|{canonical}"
+        digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+        return f"v2-{thread_id}-{action}-{digest}"[:120]
     token = f"v2-{thread_id}-{action}-{uuid.uuid4().hex[:12]}"
     return token[:120]
 
@@ -166,7 +187,7 @@ async def _run_my_action(
     ids: list[int],
     config: RunnableConfig | None = None,
 ) -> str:
-    idem = make_idempotency_key(config, action)
+    idem = make_idempotency_key(config, action, payload={"ids": ids})
     if action in {"favorite", "unfavorite"}:
         if not ids:
             return "请提供要收藏或取消收藏的文章编号。"

@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.language_models import BaseChatModel
@@ -24,7 +25,11 @@ from pydantic import BaseModel, Field
 from agent.api.authentication import verify_assertion_claims
 from agent.v2.client import BlogV1Client
 from agent.v2.extensions.registry import ExtensionRegistry
-from agent.v2.graph import build_graph
+from agent.v2.graph import (
+    build_abandoned_tool_messages,
+    build_graph,
+    find_dangling_tool_calls,
+)
 from agent.v2.persistence import default_semantic_search
 from agent.v2.prompt import format_user_turn
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
@@ -113,15 +118,50 @@ class V2Runtime:
         self.semantic_search = (
             semantic_search if semantic_search is not None else default_semantic_search
         )
+        self._llm_http_client: httpx.AsyncClient | None = None
+        self._llm_http_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_llm_http_client(self) -> httpx.AsyncClient | None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        if (
+            self._llm_http_client is None
+            or self._llm_http_client.is_closed
+            or self._llm_http_loop is not loop
+        ):
+            llm_timeout = float(settings.llm_timeout)
+            self._llm_http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(
+                    llm_timeout,
+                    connect=min(10.0, llm_timeout),
+                    pool=10.0,
+                ),
+                limits=httpx.Limits(
+                    max_connections=32,
+                    max_keepalive_connections=16,
+                    keepalive_expiry=60.0,
+                ),
+            )
+            self._llm_http_loop = loop
+        return self._llm_http_client
 
     def get_model(self) -> BaseChatModel:
         if self._model_factory is not None:
             return self._model_factory()
         from models.llm import get_llm
 
+        http_client = self._get_llm_http_client()
+        if http_client is not None:
+            return get_llm(http_async_client=http_client)
         return get_llm()
 
     async def aclose(self) -> None:
+        if self._llm_http_client is not None and not self._llm_http_client.is_closed:
+            await self._llm_http_client.aclose()
+        self._llm_http_client = None
+        self._llm_http_loop = None
         await self.client.aclose()
 
 
@@ -287,6 +327,92 @@ async def _next_item_bounded(
         raise TimeoutError(reason) from None
 
 
+async def _prepare_graph_input(
+    graph: Any,
+    config: RunnableConfig,
+    graph_input: Any,
+    *,
+    kind: str,
+) -> tuple[Any, str | None]:
+    """Heal abandoned tool calls on new turns and guard against stale duplicate approvals."""
+    aget_state = getattr(graph, "aget_state", None)
+    if not callable(aget_state):
+        return graph_input, None
+    try:
+        snapshot = await aget_state(config)
+    except Exception:  # noqa: BLE001
+        logger.debug("[v2.stream] skipped pre-turn state inspection", exc_info=True)
+        return graph_input, None
+
+    if kind == "approval":
+        if not getattr(snapshot, "next", None):
+            return None, "该确认请求已处理或已过期，无需重复操作。"
+        return graph_input, None
+
+    if isinstance(graph_input, dict) and isinstance(graph_input.get("messages"), list):
+        values = getattr(snapshot, "values", None)
+        existing = values.get("messages", []) if isinstance(values, dict) else []
+        dangling = find_dangling_tool_calls(existing)
+        if dangling:
+            logger.info(
+                "[v2.stream] healing %d abandoned tool call(s) before new turn",
+                len(dangling),
+            )
+            repair = build_abandoned_tool_messages(dangling)
+            return {**graph_input, "messages": [*repair, *graph_input["messages"]]}, None
+    return graph_input, None
+
+
+def _build_run_config(caller: CallerIdentity) -> RunnableConfig:
+    return {
+        "configurable": {
+            "thread_id": caller.thread_id,
+            "delegation_token": caller.delegation_token,
+            "uid": caller.uid,
+            "role": caller.role.value,
+        },
+        "recursion_limit": 20,
+    }
+
+
+async def _finish_normal_stream(aiter: Any, trace: TurnTrace) -> None:
+    if aiter is not None:
+        await _close_stream_iterator(aiter)
+    await record_v2_trace(trace)
+
+
+def _build_turn_trace(
+    caller: CallerIdentity,
+    *,
+    kind: str,
+    message_preview: str,
+    hitl_decision: str | None,
+) -> TurnTrace:
+    return TurnTrace(
+        thread_id=caller.thread_id,
+        uid=caller.uid,
+        role=caller.role.value,
+        conversation_id=caller.conversation_id,
+        kind=kind,
+        message_preview=message_preview,
+        model=settings.active_llm_model,
+        hitl_decision=hitl_decision,
+    )
+
+
+def _error_sse_frame(trace: TurnTrace, exc: Exception, thread_id: str) -> str:
+    trace.status = "error"
+    trace.error = f"{type(exc).__name__}: {exc}"[:300]
+    if isinstance(exc, TimeoutError):
+        logger.warning("[v2.stream] timed out (%s) for thread=%s", exc, thread_id)
+        return _sse("error", {"code": "TimeoutError", "message": "响应超时，请稍后重试。"})
+    logger.exception("[v2.stream] execution failed for thread=%s", thread_id)
+    return _sse(
+        "error",
+        {"code": type(exc).__name__, "message": "处理请求时发生异常，请稍后重试。"},
+    )
+
+
 async def _stream_graph(
     runtime: V2Runtime,
     caller: CallerIdentity,
@@ -298,25 +424,9 @@ async def _stream_graph(
     slot_lease: SlotLease | None = None,
 ) -> AsyncIterator[str]:
     graph = _build_turn_graph(runtime, caller)
-    config: RunnableConfig = {
-        "configurable": {
-            "thread_id": caller.thread_id,
-            "delegation_token": caller.delegation_token,
-            "uid": caller.uid,
-            "role": caller.role.value,
-        },
-        "recursion_limit": 20,
-    }
-
-    trace = TurnTrace(
-        thread_id=caller.thread_id,
-        uid=caller.uid,
-        role=caller.role.value,
-        conversation_id=caller.conversation_id,
-        kind=kind,
-        message_preview=message_preview,
-        model=settings.active_llm_model,
-        hitl_decision=hitl_decision,
+    config = _build_run_config(caller)
+    trace = _build_turn_trace(
+        caller, kind=kind, message_preview=message_preview, hitl_decision=hitl_decision
     )
     reply_chunks: list[str] = []
     interrupted = False
@@ -328,39 +438,33 @@ async def _stream_graph(
 
     try:
         yield _sse("accepted", {"thread_id": caller.thread_id})
-        aiter = graph.astream(
-            graph_input,
-            config=config,
-            stream_mode=stream_modes,
-        ).__aiter__()
-        while True:
-            has_item, item = await _next_item_bounded(
-                aiter,
-                idle_timeout=idle_timeout,
-                total_deadline=total_deadline,
-            )
-            if not has_item:
-                break
-            frames, did_interrupt = _translate_stream_item(item, trace, reply_chunks)
-            interrupted = interrupted or did_interrupt
-            for frame in frames:
-                yield frame
+        effective_input, short_circuit = await _prepare_graph_input(
+            graph, config, graph_input, kind=kind
+        )
+        if short_circuit is not None:
+            reply_chunks.append(short_circuit)
+            trace.mark_token(short_circuit)
+            yield _sse("token", {"text": short_circuit})
+        else:
+            aiter = graph.astream(
+                effective_input, config=config, stream_mode=stream_modes
+            ).__aiter__()
+            while True:
+                has_item, item = await _next_item_bounded(
+                    aiter, idle_timeout=idle_timeout, total_deadline=total_deadline
+                )
+                if not has_item:
+                    break
+                frames, did_interrupt = _translate_stream_item(item, trace, reply_chunks)
+                interrupted = interrupted or did_interrupt
+                for frame in frames:
+                    yield frame
     except (asyncio.CancelledError, GeneratorExit):
         cancelled = True
         trace.status = "cancelled"
         raise
-    except TimeoutError as exc:
-        trace.status = "error"
-        trace.error = f"TimeoutError: {exc}"[:300]
-        logger.warning("[v2.stream] timed out (%s) for thread=%s", exc, caller.thread_id)
-        yield _sse("error", {"code": "TimeoutError", "message": "响应超时，请稍后重试。"})
-        return
     except Exception as exc:
-        trace.status = "error"
-        trace.error = f"{type(exc).__name__}: {exc}"[:300]
-        logger.exception("[v2.stream] execution failed for thread=%s", caller.thread_id)
-        err_payload = {"code": type(exc).__name__, "message": "处理请求时发生异常，请稍后重试。"}
-        yield _sse("error", err_payload)
+        yield _error_sse_frame(trace, exc, caller.thread_id)
         return
     finally:
         if slot_lease is not None:
@@ -369,9 +473,7 @@ async def _stream_graph(
             _schedule_close_iterator(aiter)
             write_trace_sync(trace.to_record())
         else:
-            if aiter is not None:
-                await _close_stream_iterator(aiter)
-            await record_v2_trace(trace)
+            await _finish_normal_stream(aiter, trace)
 
     if not interrupted:
         yield _sse("done", {"reply": "".join(reply_chunks)})
@@ -425,6 +527,13 @@ async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> Streaming
     caller = _authenticate(request, body.conversation_id)
     runtime = get_runtime(request)
     user_text = format_user_turn(body.message, caller, page_context=body.page_context)
+    if body.images:
+        logger.info(
+            "[v2.stream] received %d image(s) for thread=%s; vision input not enabled",
+            len(body.images),
+            caller.thread_id,
+        )
+        user_text = f"{user_text}\n\n[系统提示: 当前对话模型暂不支持图片识别，请如实告知用户。]"
     return await _start_sse_response(
         request,
         runtime,

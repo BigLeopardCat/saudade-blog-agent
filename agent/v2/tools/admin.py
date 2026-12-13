@@ -192,16 +192,17 @@ async def _run_admin_manage_article(
     category_id: int | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
+    body = {
+        "action": action,
+        "article_ids": article_ids,
+        "tags": tags,
+        "category_id": category_id,
+    }
     res = await client.post(
         "/api/v1/admin/articles/actions",
-        json_body={
-            "action": action,
-            "article_ids": article_ids,
-            "tags": tags,
-            "category_id": category_id,
-        },
+        json_body=body,
         config=config,
-        idempotency_key=make_idempotency_key(config, f"article-{action}"),
+        idempotency_key=make_idempotency_key(config, f"article-{action}", payload=body),
     )
     if not res.ok:
         return f"文章操作失败：{res.error_message}"
@@ -218,11 +219,12 @@ async def _run_admin_moderate(
     reason: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
+    body = {"resource": resource, "action": action, "ids": ids, "reason": reason or None}
     res = await client.post(
         "/api/v1/admin/moderation/actions",
-        json_body={"resource": resource, "action": action, "ids": ids, "reason": reason or None},
+        json_body=body,
         config=config,
-        idempotency_key=make_idempotency_key(config, f"mod-{action}"),
+        idempotency_key=make_idempotency_key(config, f"mod-{action}", payload=body),
     )
     if not res.ok:
         return f"审核操作失败：{res.error_message}"
@@ -241,7 +243,17 @@ async def _run_admin_taxonomy(
     color: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
-    idem = make_idempotency_key(config, f"tax-{action}")
+    idem = make_idempotency_key(
+        config,
+        f"tax-{action}",
+        payload={
+            "resource": resource,
+            "name": name,
+            "target_id": target_id,
+            "parent_id": parent_id,
+            "color": color,
+        },
+    )
     if action == "create":
         res = await client.post(
             f"/api/v1/admin/taxonomy/{resource}",
@@ -272,7 +284,11 @@ async def _run_admin_announcement(
     ids: list[int] | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
-    idem = make_idempotency_key(config, f"ann-{action}")
+    idem = make_idempotency_key(
+        config,
+        f"ann-{action}",
+        payload={"title": title, "content": content, "ids": ids or []},
+    )
     if action == "create":
         res = await client.post(
             "/api/v1/admin/announcements",
@@ -306,7 +322,11 @@ async def _run_admin_todo(
     due_date: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
-    idem = make_idempotency_key(config, f"todo-{action}")
+    idem = make_idempotency_key(
+        config,
+        f"todo-{action}",
+        payload={"text": text, "todo_id": todo_id, "ids": ids or [], "due_date": due_date},
+    )
     if action == "create":
         res = await client.post(
             "/api/v1/admin/todos",
@@ -361,17 +381,20 @@ async def _run_admin_account(
     content: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
+    body = {
+        "action": action,
+        "role": role or None,
+        "duration_hours": duration_hours,
+        "title": title or None,
+        "content": content or None,
+    }
     res = await client.post(
         f"/api/v1/admin/accounts/{user_id}/action",
-        json_body={
-            "action": action,
-            "role": role or None,
-            "duration_hours": duration_hours,
-            "title": title or None,
-            "content": content or None,
-        },
+        json_body=body,
         config=config,
-        idempotency_key=make_idempotency_key(config, f"acct-{action}"),
+        idempotency_key=make_idempotency_key(
+            config, f"acct-{action}", payload={"user_id": user_id, **body}
+        ),
     )
     if not res.ok:
         return f"账号操作失败：{res.error_message}"

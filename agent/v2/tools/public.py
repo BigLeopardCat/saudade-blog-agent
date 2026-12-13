@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable
 from typing import Any, Literal
@@ -406,7 +407,14 @@ async def _run_search_articles(
 ) -> str:
     cleaned_query = query.strip()
     cleaned_tag = tag.strip()
-    res = await client.get(
+    rag_first = bool(
+        cleaned_query
+        and semantic_search is not None
+        and category_id is None
+        and not cleaned_tag
+        and sort_by == "latest"
+    )
+    list_coro = client.get(
         "/api/v1/public/articles",
         params={
             "q": cleaned_query or None,
@@ -418,25 +426,24 @@ async def _run_search_articles(
         },
         config=config,
     )
+    if rag_first and semantic_search is not None:
+        res, semantic_hits = await asyncio.gather(
+            list_coro,
+            asyncio.to_thread(semantic_search, cleaned_query, limit),
+        )
+    else:
+        res = await list_coro
+        semantic_hits = None
     if not res.ok:
         return f"查询文章失败：{res.error_message}"
 
     items: list[dict[str, Any]] = res.data if isinstance(res.data, list) else []
     card_by_id = {int(c["id"]): c for c in items if isinstance(c.get("id"), int)}
-    rag_first = bool(
-        cleaned_query
-        and semantic_search is not None
-        and category_id is None
-        and not cleaned_tag
-        and sort_by == "latest"
-    )
     lines: list[str] = []
     seen_ids: set[int] = set()
 
-    if rag_first and semantic_search is not None:
-        _append_semantic_hits(
-            semantic_search(cleaned_query, limit), card_by_id, seen_ids, lines, limit
-        )
+    if semantic_hits is not None:
+        _append_semantic_hits(semantic_hits, card_by_id, seen_ids, lines, limit)
 
     for card in items:
         cid = card.get("id")
@@ -445,9 +452,8 @@ async def _run_search_articles(
             lines.append(format_article_card(card))
 
     if cleaned_query and semantic_search is not None and not rag_first and len(lines) < limit:
-        _append_semantic_hits(
-            semantic_search(cleaned_query, limit), card_by_id, seen_ids, lines, limit
-        )
+        fallback_hits = await asyncio.to_thread(semantic_search, cleaned_query, limit)
+        _append_semantic_hits(fallback_hits, card_by_id, seen_ids, lines, limit)
 
     if not lines:
         return f"未找到匹配的文章（检索条件：query={query!r}, tag={tag!r}）。"
