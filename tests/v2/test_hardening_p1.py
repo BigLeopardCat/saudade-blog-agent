@@ -265,3 +265,118 @@ def test_make_idempotency_key_is_deterministic_per_langgraph_step() -> None:
     assert k1 != k_diff_step
     assert k_direct_a != k_direct_b
     assert 8 <= len(k1) <= 120
+
+
+@pytest.mark.anyio
+async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    import jwt
+    from fastapi import FastAPI
+
+    from agent.v2.router import router as v2_router
+    from config.settings import settings
+
+    secret = "test-checkpoint-secret-key-32-bytes!!"
+    monkeypatch.setattr(settings, "agent_assertion_secret", secret)
+
+    model = _FakeSequenceModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_pub_99",
+                        "name": "admin_manage_article",
+                        "args": {"action": "publish", "article_ids": [99]},
+                    }
+                ],
+            )
+        ]
+    )
+    runtime = V2Runtime(model_factory=lambda: model, checkpointer=MemorySaver())  # type: ignore[arg-type, return-value]
+    caller = CallerIdentity(uid=1, role=Role.ADMIN, conversation_id=501)
+    await _collect_sse(
+        _stream_graph(
+            runtime,
+            caller,
+            {"messages": [HumanMessage(content="发布文章 99")]},
+            kind="stream",
+            message_preview="发布文章 99",
+        )
+    )
+
+    app = FastAPI()
+    app.include_router(v2_router)
+    app.state.v2_runtime = runtime
+
+    agent_tok = jwt.encode(
+        {"sub": 1, "role": "admin", "aud": "agent", "exp": int(time.time()) + 300},
+        secret,
+        algorithm="HS256",
+    )
+    delete_tok = jwt.encode(
+        {
+            "sub": 1,
+            "aud": "agent",
+            "exp": int(time.time()) + 300,
+            "checkpoint": {"conversation_id": 501, "operation": "delete_conversation"},
+        },
+        secret,
+        algorithm="HS256",
+    )
+    drop_tok = jwt.encode(
+        {
+            "sub": 1,
+            "aud": "agent",
+            "exp": int(time.time()) + 300,
+            "checkpoint": {"conversation_id": 501, "operation": "drop_turn", "turn_id": "t-1"},
+        },
+        secret,
+        algorithm="HS256",
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r_pending = await client.post(
+            "/tasks/confirmation",
+            headers={"X-Agent-Assertion": agent_tok},
+            json={"conversation_id": 501},
+        )
+        assert r_pending.status_code == 200
+        body = r_pending.json()
+        assert body["task_id"] == "v2-call_pub_99"
+        assert body["confirmation"]["task_id"] == "v2-call_pub_99"
+        assert body["confirmation"]["v2"] is True
+
+        # Wrong conversation_id on checkpoint delete must be rejected with 401.
+        r_bad = await client.delete(
+            "/checkpoint/999",
+            headers={"X-Agent-Assertion": delete_tok},
+        )
+        assert r_bad.status_code == 401
+
+        r_drop = await client.post(
+            "/checkpoint/501/drop_turn",
+            headers={"X-Agent-Assertion": drop_tok},
+            json={"uid": 1, "turn_id": "t-1"},
+        )
+        assert r_drop.status_code == 200 and r_drop.json() == {"dropped": True}
+
+        r_del = await client.delete(
+            "/checkpoint/501",
+            headers={"X-Agent-Assertion": delete_tok},
+        )
+        assert r_del.status_code == 200 and r_del.json() == {"deleted": True}
+
+        # After thread deletion, pending confirmation returns null cleanly.
+        r_after = await client.post(
+            "/tasks/confirmation",
+            headers={"X-Agent-Assertion": agent_tok},
+            json={"conversation_id": 501},
+        )
+        assert r_after.status_code == 200
+        assert r_after.json() == {"task_id": None, "confirmation": None}
+    await runtime.aclose()
