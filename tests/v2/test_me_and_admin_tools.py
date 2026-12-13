@@ -6,7 +6,8 @@ import httpx
 import pytest
 
 from agent.v2.client import BlogV1Client
-from agent.v2.state import Role
+from agent.v2.policy import build_proposal, classify_risk
+from agent.v2.state import RiskTier, Role
 from agent.v2.tools import tools_for_role
 from agent.v2.tools.admin import build_admin_tools
 from agent.v2.tools.me import build_me_tools
@@ -16,8 +17,8 @@ def test_static_tool_counts_per_role() -> None:
     assert len(tools_for_role(Role.ZAKO)) == 0
     assert len(tools_for_role(Role.VISITOR)) == 4
     assert len(tools_for_role(Role.USER)) == 7
-    assert len(tools_for_role(Role.ADMIN)) == 17
-    assert len(tools_for_role(Role.SUPERADMIN)) == 17
+    assert len(tools_for_role(Role.ADMIN)) == 18
+    assert len(tools_for_role(Role.SUPERADMIN)) == 18
     # Verify zero dynamic `load_*` fake tools exist in any role.
     for role in (Role.VISITOR, Role.USER, Role.ADMIN):
         names = [t.name for t in tools_for_role(role)]
@@ -223,3 +224,118 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
 
     # Every write endpoint carried an Idempotency-Key header.
     assert all(idem is not None for method, _, idem in calls if method != "GET")
+
+
+@pytest.mark.anyio
+async def test_admin_edit_article_and_draft_read_and_hitl_policy() -> None:
+    seen: list[tuple[str, str, str | None]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path, req.headers.get("Idempotency-Key")))
+        if req.method == "POST" and req.url.path == "/api/v1/admin/articles":
+            return httpx.Response(
+                201,
+                json={
+                    "data": {
+                        "id": 91,
+                        "title": "新草稿标题",
+                        "status": "draft",
+                        "is_public": False,
+                        "description": "摘要",
+                        "editor_url": "/dashboard/notes/newnote/91",
+                        "content_chars": 42,
+                        "updated_at": "2026-12-13T17:20:00",
+                    }
+                },
+            )
+        if req.method == "GET" and req.url.path == "/api/v1/admin/articles/91":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": 91,
+                        "title": "新草稿标题",
+                        "url": "/article/91",
+                        "status": "draft",
+                        "is_public": False,
+                        "editor_url": "/dashboard/notes/newnote/91",
+                        "content": "# 第一章\n\n草稿正文内容",
+                        "headings": [{"level": 1, "title": "第一章"}],
+                        "stats": {"views": 0, "likes": 0, "comments": 0},
+                    }
+                },
+            )
+        if req.method == "PATCH" and req.url.path == "/api/v1/admin/articles/91":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": 91,
+                        "title": "润色后的标题",
+                        "status": "draft",
+                        "is_public": False,
+                        "description": "润色摘要",
+                        "editor_url": "/dashboard/notes/newnote/91",
+                        "content_chars": 50,
+                        "updated_at": "2026-12-13T17:25:00",
+                    }
+                },
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "not found"}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(handler))
+    admin_tools = {t.name: t for t in tools_for_role(Role.ADMIN, client=client)}
+    cfg = {"configurable": {"thread_id": "u1:c9", "delegation_token": "admin-tok"}}
+
+    created = await admin_tools["admin_edit_article"].ainvoke(
+        {
+            "action": "create_draft",
+            "title": "新草稿标题",
+            "description": "摘要",
+            "content": "# 第一章\n\n草稿正文内容",
+        },
+        config=cfg,
+    )
+    assert "#91" in created and "/dashboard/notes/newnote/91" in created and "未公开发布" in created
+
+    draft_read = await admin_tools["read_article"].ainvoke({"article_id": 91}, config=cfg)
+    assert "[状态: draft]" in draft_read and "草稿正文内容" in draft_read
+
+    updated = await admin_tools["admin_edit_article"].ainvoke(
+        {
+            "action": "update_article",
+            "article_id": 91,
+            "title": "润色后的标题",
+            "description": "润色摘要",
+        },
+        config=cfg,
+    )
+    assert "已更新文章 #91" in updated and "润色后的标题" in updated
+    assert all(idem is not None for m, _, idem in seen if m in {"POST", "PATCH"})
+    await client.aclose()
+
+    # Policy: admin_edit_article MUST always require Tier 2 HITL confirmation.
+    assert (
+        classify_risk("admin_edit_article", {"action": "create_draft"})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    assert (
+        classify_risk("admin_edit_article", {"action": "update_article", "article_id": 91})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    proposal = build_proposal(
+        [
+            {
+                "id": "call_edit_1",
+                "name": "admin_edit_article",
+                "args": {
+                    "action": "create_draft",
+                    "title": "新草稿标题",
+                    "description": "摘要",
+                    "content": "# 第一章\n\n正文预览",
+                },
+            }
+        ]
+    ).to_dict()
+    assert proposal["title"] == "请确认：新建文章草稿"
+    assert "非公开草稿" in str(proposal["items"][0]["fields"])

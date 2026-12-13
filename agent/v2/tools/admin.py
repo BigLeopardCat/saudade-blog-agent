@@ -39,6 +39,30 @@ class AdminManageArticleArgs(BaseModel):
     category_id: int | None = Field(default=None, description="可选同时更新的分类 ID。")
 
 
+class AdminEditArticleArgs(BaseModel):
+    action: Literal["create_draft", "update_article"] = Field(
+        ...,
+        description=(
+            "文章编辑动作：create_draft（新建非公开草稿）或 update_article（更新已有文章内容）。"
+        ),
+    )
+    article_id: int | None = Field(
+        default=None,
+        gt=0,
+        description="update_article 时必填的文章编号。",
+    )
+    title: str = Field(
+        default="", description="文章标题（create_draft 必填，update_article 可选）。"
+    )
+    description: str = Field(default="", description="文章摘要/简介（可选）。")
+    content: str = Field(
+        default="",
+        description="Markdown 正文（create_draft 必填，update_article 传修改后的完整正文）。",
+    )
+    category_id: int | None = Field(default=None, gt=0, description="可选分类 ID。")
+    tags: list[str] | None = Field(default=None, description="可选已有标签名称列表。")
+
+
 class AdminModerateArgs(BaseModel):
     resource: Literal["comment", "guestbook"] = Field(..., description="审核对象类型。")
     action: Literal["approve", "reject", "delete"] = Field(..., description="审核动作。")
@@ -208,6 +232,81 @@ async def _run_admin_manage_article(
         return f"文章操作失败：{res.error_message}"
     affected = res.data.get("affected", 0) if isinstance(res.data, dict) else 0
     return f"已完成文章 `{action}` 操作，影响 {affected} 篇文章（目标：{article_ids}）。"
+
+
+async def _run_admin_edit_article(
+    client: BlogV1Client,
+    *,
+    action: Literal["create_draft", "update_article"],
+    article_id: int | None = None,
+    title: str = "",
+    description: str = "",
+    content: str = "",
+    category_id: int | None = None,
+    tags: list[str] | None = None,
+    config: RunnableConfig | None = None,
+) -> str:
+    if action == "create_draft":
+        if not title.strip() or not content.strip():
+            return "新建文章草稿必须提供非空的 title 与 content。"
+        body: dict[str, Any] = {
+            "title": title.strip(),
+            "content": content.strip(),
+            "description": description.strip() or None,
+            "category_id": category_id,
+            "tags": tags,
+        }
+        res = await client.post(
+            "/api/v1/admin/articles",
+            json_body=body,
+            config=config,
+            idempotency_key=make_idempotency_key(config, "article-create-draft", payload=body),
+        )
+        if not res.ok:
+            return f"创建文章草稿失败：{res.error_message}"
+        data = res.data if isinstance(res.data, dict) else {}
+        aid = data.get("id")
+        editor = data.get("editor_url") or f"/dashboard/notes/newnote/{aid}"
+        return (
+            f"已创建文章草稿 #{aid}《{data.get('title', title.strip())}》"
+            f"（共 {data.get('content_chars', len(content.strip()))} 字，未公开发布）。"
+            f"\n[在后台编辑器查看]({editor})"
+        )
+
+    if not article_id:
+        return "更新文章内容必须提供 article_id。"
+    patch: dict[str, Any] = {}
+    if title.strip():
+        patch["title"] = title.strip()
+    if description.strip():
+        patch["description"] = description.strip()
+    if content.strip():
+        patch["content"] = content.strip()
+    if category_id is not None:
+        patch["category_id"] = category_id
+    if tags is not None:
+        patch["tags"] = tags
+    if not patch:
+        return "更新文章至少需要提供 title、description、content、category_id 或 tags 之一。"
+
+    res = await client.patch(
+        f"/api/v1/admin/articles/{article_id}",
+        json_body=patch,
+        config=config,
+        idempotency_key=make_idempotency_key(
+            config, f"article-edit-{article_id}", payload=patch
+        ),
+    )
+    if not res.ok:
+        return f"更新文章 #{article_id} 失败：{res.error_message}"
+    data = res.data if isinstance(res.data, dict) else {}
+    status = data.get("status") or "draft"
+    editor = data.get("editor_url") or f"/dashboard/notes/newnote/{article_id}"
+    return (
+        f"已更新文章 #{article_id}《{data.get('title', '')}》"
+        f"（状态: {status}，共 {data.get('content_chars', 0)} 字）。"
+        f"\n[在后台编辑器查看]({editor})"
+    )
 
 
 async def _run_admin_moderate(
@@ -436,6 +535,28 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             config=config,
         )
 
+    async def admin_edit_article(
+        action: Literal["create_draft", "update_article"],
+        config: RunnableConfig,
+        article_id: int | None = None,
+        title: str = "",
+        description: str = "",
+        content: str = "",
+        category_id: int | None = None,
+        tags: list[str] | None = None,
+    ) -> str:
+        return await _run_admin_edit_article(
+            client,
+            action=action,
+            article_id=article_id,
+            title=title,
+            description=description,
+            content=content,
+            category_id=category_id,
+            tags=tags,
+            config=config,
+        )
+
     async def admin_moderate(
         resource: Literal["comment", "guestbook"],
         action: Literal["approve", "reject", "delete"],
@@ -534,6 +655,15 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             name="admin_manage_article",
             description="管理文章：置顶/取消置顶/改标签（单篇低风险直接执行），或发布/下架/删除/批量操作。",
             args_schema=AdminManageArticleArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine=admin_edit_article,
+            name="admin_edit_article",
+            description=(
+                "文章创作与润色落盘：新建草稿（不自动发布）或更新已有文章的标题、摘要与正文"
+                "（高影响写操作，将弹出确认卡由管理员确认后写入）。"
+            ),
+            args_schema=AdminEditArticleArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_moderate,

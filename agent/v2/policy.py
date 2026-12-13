@@ -38,7 +38,8 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_manage_taxonomy": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_todo": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
-    # Tier 2 always: moderation/broadcast/account/scheduling/image-gen/hardware-cmd
+    # Tier 2 always: article-edit/moderation/broadcast/account/scheduling/image-gen/hardware-cmd
+    "admin_edit_article": RiskTier.TIER_2_HIGH_WRITE,
     "admin_moderate": RiskTier.TIER_2_HIGH_WRITE,
     "admin_manage_announcement": RiskTier.TIER_2_HIGH_WRITE,
     "admin_manage_account": RiskTier.TIER_2_HIGH_WRITE,
@@ -126,6 +127,7 @@ class ApprovalProposal:
 
 _TOOL_TITLES: dict[str, str] = {
     "admin_manage_article": "文章管理",
+    "admin_edit_article": "文章编辑",
     "admin_moderate": "内容审核",
     "admin_manage_taxonomy": "分类标签管理",
     "admin_manage_announcement": "公告管理",
@@ -145,6 +147,8 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("admin_manage_article", "unpin"): "取消置顶",
     ("admin_manage_article", "set_tags"): "更新文章标签",
     ("admin_manage_article", "delete"): "永久删除文章",
+    ("admin_edit_article", "create_draft"): "新建文章草稿",
+    ("admin_edit_article", "update_article"): "更新文章内容",
     ("admin_moderate", "approve"): "审核通过",
     ("admin_moderate", "reject"): "审核驳回",
     ("admin_moderate", "delete"): "删除记录",
@@ -187,6 +191,10 @@ _RISK_HINTS: dict[tuple[str, str], str] = {
     ("admin_manage_article", "publish"): "发布后所有访客均可阅读，并同步检索索引",
     ("admin_manage_article", "unpublish"): "设私后访客将无法查看对应文章",
     ("admin_manage_article", "delete"): "文章将永久删除且不可恢复",
+    ("admin_edit_article", "create_draft"): "将保存为非公开草稿，不会自动向访客发布",
+    ("admin_edit_article", "update_article"): (
+        "将覆盖目标文章对应字段；若文章已公开会同步更新检索索引"
+    ),
     ("admin_moderate", "delete"): "对应审核记录将被删除",
     ("admin_manage_taxonomy", "delete"): "删除后将解除与已有文章的关联",
     ("admin_manage_announcement", "create"): "将在全站展示该公告",
@@ -233,6 +241,7 @@ _DETAIL_KEYS: tuple[tuple[str, str], ...] = (
     ("state", "电平状态"),
     ("duration", "持续时间"),
     ("title", "标题"),
+    ("description", "摘要"),
     ("name", "名称"),
     ("tags", "标签"),
     ("role", "目标角色"),

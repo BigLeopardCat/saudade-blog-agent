@@ -467,14 +467,27 @@ async def _run_read_article(
     article_id: int,
     mode: Literal["auto", "outline", "full"] = "auto",
     section_title: str = "",
+    is_admin: bool = False,
     config: RunnableConfig | None = None,
 ) -> str:
-    res = await client.get(f"/api/v1/public/articles/{article_id}", config=config)
+    endpoint = (
+        f"/api/v1/admin/articles/{article_id}"
+        if is_admin
+        else f"/api/v1/public/articles/{article_id}"
+    )
+    res = await client.get(endpoint, config=config)
     if not res.ok:
         return f"读取文章 #{article_id} 失败：{res.error_message}"
 
     data = res.data if isinstance(res.data, dict) else {}
     header = format_article_card(data)
+    status = str(data.get("status") or "").strip()
+    editor_url = str(data.get("editor_url") or "").strip()
+    if is_admin and status:
+        extra = f" [状态: {status}]"
+        if editor_url:
+            extra += f"（[后台编辑]({editor_url})）"
+        header = f"{header}{extra}"
     content = str(data.get("content") or "")
     raw_headings = data.get("headings")
     headings: list[dict[str, Any]] = (
@@ -617,6 +630,7 @@ def build_public_tools(
             article_id=article_id,
             mode=mode,
             section_title=section_title,
+            is_admin=is_admin,
             config=config,
         )
 
@@ -652,7 +666,11 @@ def build_public_tools(
         StructuredTool.from_function(
             coroutine=read_article,
             name="read_article",
-            description="阅读指定公开文章的正文、目录大纲或按章节标题精读。",
+            description=(
+                "阅读指定文章（含草稿与私密文章）的正文、目录大纲或按章节标题精读。"
+                if is_admin
+                else "阅读指定公开文章的正文、目录大纲或按章节标题精读。"
+            ),
             args_schema=ReadArticleArgs,
         ),
         StructuredTool.from_function(

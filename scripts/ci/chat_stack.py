@@ -585,6 +585,50 @@ def _verify_admin_idempotency_and_webhook(
     )
     assert good.status_code == 200 and good.json().get("status") == "accepted", good.text
 
+    # Contract 7: /api/v1/admin/articles draft create/read/patch + RBAC + idempotency.
+    assert (
+        client.post(
+            f"{blog_base}/api/v1/admin/articles",
+            headers={"Authorization": f"Bearer {user_tok}"},
+            json={"title": "Denied", "content": "No access"},
+        ).status_code
+        == 403
+    )
+    draft_headers = {
+        "Authorization": f"Bearer {admin_tok}",
+        "Idempotency-Key": f"v2-draft-{secrets.token_hex(6)}",
+    }
+    draft_payload = {
+        "title": "CI Draft Title",
+        "description": "CI draft summary",
+        "content": "# Intro\n\nInitial draft body.",
+    }
+    d1 = client.post(
+        f"{blog_base}/api/v1/admin/articles", headers=draft_headers, json=draft_payload
+    )
+    assert d1.status_code == 201, d1.text
+    created_id = int(d1.json()["data"]["id"])
+    assert d1.json()["data"]["status"] == "draft"
+    assert d1.json()["data"]["is_public"] is False
+    d2 = client.post(
+        f"{blog_base}/api/v1/admin/articles", headers=draft_headers, json=draft_payload
+    )
+    assert d2.status_code == 201 and int(d2.json()["data"]["id"]) == created_id
+    assert d2.json().get("meta", {}).get("idempotent_replay") is True
+    got = client.get(
+        f"{blog_base}/api/v1/admin/articles/{created_id}",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+    )
+    assert got.status_code == 200 and got.json()["data"]["title"] == "CI Draft Title", got.text
+    patched = client.patch(
+        f"{blog_base}/api/v1/admin/articles/{created_id}",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={"title": "CI Polished Title", "content": "# Intro\n\nPolished draft body."},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["data"]["title"] == "CI Polished Title"
+    assert patched.json()["data"]["is_public"] is False
+
 
 def _verify_backpressure_and_traces(
     client: httpx.Client,
@@ -782,6 +826,7 @@ def run(args: argparse.Namespace) -> None:
                 "v1_idempotency_replay_and_409",
                 "v2_chat_slots_429_zero_leak",
                 "v1_rag_hmac_webhook",
+                "v1_admin_article_draft_edit",
             ],
             "provider_calls": provider.snapshot()["calls"],
         }
