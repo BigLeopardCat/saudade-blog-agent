@@ -295,7 +295,6 @@ def main() -> None:
         "sys_db_pool_size": 4,
         "scheduler_polling_interval_sec": 10.0,
         "application_version": "v2",
-        "auto_upgrade": True,
         "run_migrations": True,
         "log_level": settings.log_level,
     }
