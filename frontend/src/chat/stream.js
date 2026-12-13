@@ -8,6 +8,7 @@ import { bindToolbar } from './toolbar.js';
 import { createAttachments } from './attachments.js';
 import { createRecovery } from './recovery.js';
 import { createCommandDispatcher } from './commands.js';
+import { readPageExcerpt } from './support-feedback.js';
 import { bindConfirmationControls } from './confirmation-controls.js';
 (function (g) {
     'use strict';
@@ -213,6 +214,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             page_context: {
                                 url: window.location.pathname + window.location.search,
                                 title: document.title,
+                                page_excerpt: readPageExcerpt(document),
                                 weather: readWeather(),
                                 effects: (window.__effectStateList || ''),
                                 dark_mode: (window.__darkMode ? 'on' : 'off'),
@@ -372,6 +374,13 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                     ? { kind: 'effect', effect: data.effect, action: data.effect === 'off' ? 'off' : 'on' }
                                     : data.action === 'scroll'
                                     ? { kind: 'scroll', position: data.position || 'top' }
+                                    : data.action === 'support_feedback'
+                                    ? {
+                                        kind: 'support_feedback',
+                                        case_id: data.case_id || null,
+                                        subject: data.subject || '',
+                                        summary: data.summary || '',
+                                    }
                                     : null;
                                 if (cmd) {
                                     programCmds.push(cmd);
@@ -667,6 +676,28 @@ import { bindConfirmationControls } from './confirmation-controls.js';
             document.getElementById('chat-close').addEventListener('click', () => {
                 chatPanel.classList.remove('active');
             });
+            if (!g.__saudadeChatPromptBound) {
+                g.__saudadeChatPromptBound = true;
+                window.addEventListener('saudade-chat-prompt', (ev) => {
+                    const detail = /** @type {any} */ (ev)?.detail || {};
+                    chatPanel.classList.add('active');
+                    if (chatPanel.dataset.windowMode === 'collapsed' || chatPanel.dataset.windowMode === 'docked') {
+                        chatPanel.dataset.windowMode = 'normal';
+                    }
+                    const text = String(detail.message || '').trim();
+                    if (text) {
+                        input.value = text;
+                        resizeInput();
+                        if (detail.autoSend && !ctx.state.isSending) {
+                            void sendMessage();
+                        } else {
+                            input.focus();
+                        }
+                    } else {
+                        input.focus();
+                    }
+                });
+            }
         };
         return { init };
     };

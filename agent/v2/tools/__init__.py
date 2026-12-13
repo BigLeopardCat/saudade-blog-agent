@@ -3,8 +3,8 @@
 Total built-in tools:
 - Zako:    0
 - Visitor: 4 (search_articles, read_article, browse_site, page_action)
-- User:    7 (+ my_inbox, my_activity, my_action)
-- Admin:  15 (+ 8 consolidated admin tools)
+- User:    8 (+ my_inbox, my_activity, my_action, my_support)
+- Admin:  20 (+ 12 consolidated admin tools)
 
 No `load_*_info_tools` dynamic loaders: every role receives a fixed, stable prefix
 to maximize KV Prompt Cache reuse on deepseek-v4.1-flash.

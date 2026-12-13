@@ -206,10 +206,12 @@ async def test_scheduler_service_owner_isolation_and_tool_dispatch() -> None:
     assert "已取消" in cancelled
     assert await service.list_for_owner(1) == []
 
-    # Policy check: list is Tier 0, all mutating/trigger actions require Tier 2 HITL.
+    # Policy check: list is Tier 0, create/pause/resume/trigger execute directly (Tier 1),
+    # and permanent cancel requires Tier 2 HITL.
     assert classify_risk("manage_schedule", {"action": "list"}) is RiskTier.TIER_0_READ
-    for act in ("create", "pause", "resume", "cancel", "trigger"):
-        assert classify_risk("manage_schedule", {"action": act}) is RiskTier.TIER_2_HIGH_WRITE
+    for act in ("create", "pause", "resume", "trigger"):
+        assert classify_risk("manage_schedule", {"action": act}) is RiskTier.TIER_1_LOW_WRITE
+    assert classify_risk("manage_schedule", {"action": "cancel"}) is RiskTier.TIER_2_HIGH_WRITE
 
     proposal = build_proposal(
         [

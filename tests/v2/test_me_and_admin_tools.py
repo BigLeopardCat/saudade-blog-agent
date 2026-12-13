@@ -16,9 +16,9 @@ from agent.v2.tools.me import build_me_tools
 def test_static_tool_counts_per_role() -> None:
     assert len(tools_for_role(Role.ZAKO)) == 0
     assert len(tools_for_role(Role.VISITOR)) == 4
-    assert len(tools_for_role(Role.USER)) == 7
-    assert len(tools_for_role(Role.ADMIN)) == 19
-    assert len(tools_for_role(Role.SUPERADMIN)) == 19
+    assert len(tools_for_role(Role.USER)) == 8
+    assert len(tools_for_role(Role.ADMIN)) == 20
+    assert len(tools_for_role(Role.SUPERADMIN)) == 20
     # Verify zero dynamic `load_*` fake tools exist in any role.
     for role in (Role.VISITOR, Role.USER, Role.ADMIN):
         names = [t.name for t in tools_for_role(role)]
@@ -314,14 +314,14 @@ async def test_admin_edit_article_and_draft_read_and_hitl_policy() -> None:
     assert all(idem is not None for m, _, idem in seen if m in {"POST", "PATCH"})
     await client.aclose()
 
-    # Policy: admin_edit_article MUST always require Tier 2 HITL confirmation.
+    # Policy: admin_edit_article executes directly (Tier 1) with Idempotency-Key.
     assert (
         classify_risk("admin_edit_article", {"action": "create_draft"})
-        is RiskTier.TIER_2_HIGH_WRITE
+        is RiskTier.TIER_1_LOW_WRITE
     )
     assert (
         classify_risk("admin_edit_article", {"action": "update_article", "article_id": 91})
-        is RiskTier.TIER_2_HIGH_WRITE
+        is RiskTier.TIER_1_LOW_WRITE
     )
     proposal = build_proposal(
         [
@@ -466,7 +466,7 @@ async def test_admin_gallery_tools_and_hitl_policy() -> None:
     assert all(idem is not None for m, _, idem in seen if m == "POST")
     await client.aclose()
 
-    # Policy: low-risk single-item writes stay Tier 1; batch & destructive ops escalate to Tier 2.
+    # Policy: non-destructive gallery ops stay Tier 1; deletions escalate to Tier 2.
     assert (
         classify_risk("admin_manage_gallery", {"action": "create_folder", "name": "旅行"})
         is RiskTier.TIER_1_LOW_WRITE
@@ -479,7 +479,7 @@ async def test_admin_gallery_tools_and_hitl_policy() -> None:
         classify_risk(
             "admin_manage_gallery", {"action": "move", "image_ids": [15, 16], "folder_id": 2}
         )
-        is RiskTier.TIER_2_HIGH_WRITE
+        is RiskTier.TIER_1_LOW_WRITE
     )
     assert (
         classify_risk("admin_manage_gallery", {"action": "delete_images", "image_ids": [15]})
@@ -501,3 +501,170 @@ async def test_admin_gallery_tools_and_hitl_policy() -> None:
     assert proposal["title"] == "请确认：删除图库图片"
     assert "#15、#16（共 2 张）" in str(proposal["items"][0]["fields"])
     assert "自动拦截" in str(proposal["items"][0]["fields"])
+
+
+@pytest.mark.anyio
+async def test_quota_and_support_tools_end_to_end() -> None:
+    seen: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path))
+        if req.url.path == "/api/v1/public/support/topics":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "quota-reset",
+                            "question": "对话额度用完了怎么申请重置？",
+                            "answer": "在对话框直接找泠月喵申请。",
+                            "href": "/support",
+                        }
+                    ]
+                },
+            )
+        if req.url.path == "/api/v1/me/quota":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "used": 18,
+                        "limit": 20,
+                        "remaining": 2,
+                        "unlimited": False,
+                        "pending_request": None,
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/me/quota/apply":
+            return httpx.Response(201, json={"data": {"id": 31, "reason": "学习需要"}})
+        if req.url.path == "/api/v1/admin/quota-requests":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 31,
+                            "user_id": 7,
+                            "username": "alice",
+                            "nickname": "Alice",
+                            "used": 18,
+                            "limit": 20,
+                            "reason": "学习需要",
+                            "status": 0,
+                        }
+                    ]
+                },
+            )
+        if req.url.path == "/api/v1/admin/quota-requests/31/review":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "request_id": 31,
+                        "user_id": 7,
+                        "name": "Alice",
+                        "approved": True,
+                        "used": 0,
+                        "limit": 20,
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/admin/accounts/7/action":
+            return httpx.Response(200, json={"data": {"user_id": 7, "action": "reset_quota"}})
+        if req.url.path == "/api/v1/me/support/cases" and req.method == "POST":
+            return httpx.Response(
+                201,
+                json={
+                    "data": {
+                        "id": 12,
+                        "kind": "question",
+                        "subject": "额度答疑",
+                        "status": "resolved",
+                        "rating": 5,
+                        "ratingComment": "太棒了",
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/admin/support/cases":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "items": [
+                            {
+                                "id": 12,
+                                "ownerId": 7,
+                                "kind": "ticket",
+                                "subject": "额度答疑",
+                                "status": "waiting_staff",
+                                "rating": 5,
+                            }
+                        ]
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/admin/support/cases/12/action":
+            return httpx.Response(
+                200, json={"data": {"id": 12, "status": "waiting_user", "kind": "ticket"}}
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "not found"}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(handler))
+    admin_tools = {t.name: t for t in tools_for_role(Role.ADMIN, client=client)}
+    cfg = {"configurable": {"thread_id": "u1:c15", "delegation_token": "tok"}}
+
+    faq = await admin_tools["browse_site"].ainvoke({"resource": "faq"}, config=cfg)
+    assert "对话额度用完了怎么申请重置" in faq and "/support" in faq
+
+    nav_msg = await admin_tools["page_action"].ainvoke(
+        {"action": "navigate", "target": "常见问题"}, config=cfg
+    )
+    assert "/support" in nav_msg
+
+    quota_txt = await admin_tools["my_activity"].ainvoke({"kind": "quota"}, config=cfg)
+    assert "剩余 **2** 轮" in quota_txt
+
+    apply_txt = await admin_tools["my_action"].ainvoke(
+        {"action": "apply_quota", "reason": "学习需要"}, config=cfg
+    )
+    assert "#31" in apply_txt
+
+    qlist = await admin_tools["admin_list"].ainvoke({"resource": "quota_requests"}, config=cfg)
+    assert "申请 #31" in qlist and "18/20" in qlist
+
+    qrev = await admin_tools["admin_moderate"].ainvoke(
+        {"resource": "quota_request", "action": "approve", "ids": [31]}, config=cfg
+    )
+    assert "已批准并重置额度" in qrev
+
+    qrst = await admin_tools["admin_manage_account"].ainvoke(
+        {"user_id": 7, "action": "reset_quota"}, config=cfg
+    )
+    assert "已重置用户 #7 的对话额度" in qrst
+
+    fb_msg = await admin_tools["my_support"].ainvoke(
+        {"action": "prompt_feedback", "subject": "额度答疑"}, config=cfg
+    )
+    assert "五星评分" in fb_msg
+
+    rated = await admin_tools["my_support"].ainvoke(
+        {
+            "action": "resolve_and_rate",
+            "subject": "额度答疑",
+            "rating": 5,
+            "rating_comment": "太棒了",
+        },
+        config=cfg,
+    )
+    assert "★★★★★" in rated and "太棒了" in rated
+
+    scases = await admin_tools["admin_list"].ainvoke({"resource": "support_cases"}, config=cfg)
+    assert "工单 #12" in scases and "5★" in scases
+
+    srep = await admin_tools["admin_moderate"].ainvoke(
+        {"resource": "support_case", "action": "reply", "ids": [12], "reply_text": "已处理"},
+        config=cfg,
+    )
+    assert "工单 #12" in srep
+    await client.aclose()

@@ -39,6 +39,14 @@ _PUBLIC_ROUTES: dict[str, str] = {
     "board": "/guestbook",
     "留言板": "/guestbook",
     "河灯": "/guestbook",
+    "support": "/support",
+    "faq": "/support",
+    "help": "/support",
+    "客服": "/support",
+    "客服中心": "/support",
+    "常见问题": "/support",
+    "帮助": "/support",
+    "工单": "/support",
     "login": "/login",
     "登录": "/login",
 }
@@ -85,6 +93,13 @@ _ADMIN_ROUTES: dict[str, str] = {
     "相册管理": "/dashboard/albums",
     "users": "/dashboard/users",
     "用户管理": "/dashboard/users",
+    "quota": "/dashboard/users",
+    "额度": "/dashboard/users",
+    "额度申请": "/dashboard/users",
+    "额度管理": "/dashboard/users",
+    "admin-support": "/dashboard/support",
+    "客服工作台": "/dashboard/support",
+    "工单管理": "/dashboard/support",
     "announcement": "/dashboard/announcement",
     "公告管理": "/dashboard/announcement",
     "usercontrol": "/dashboard/usercontrol",
@@ -125,9 +140,14 @@ class ReadArticleArgs(BaseModel):
 
 
 class BrowseSiteArgs(BaseModel):
-    resource: Literal["all", "about", "taxonomy", "announcements", "talks", "guestbook"] = Field(
+    resource: Literal[
+        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq"
+    ] = Field(
         default="all",
-        description="查看站点信息类型：all、about、taxonomy（分类与标签）、announcements、talks、guestbook。",
+        description=(
+            "查看站点信息类型：all、about、taxonomy（分类与标签）、"
+            "announcements、talks、guestbook、faq（常见问题自主查询）。"
+        ),
     )
     limit: int = Field(default=8, ge=1, le=20, description="每种动态返回的条数。")
 
@@ -272,6 +292,7 @@ def _describe_available_routes(*, is_admin: bool, iot_enabled: bool) -> str:
         "/talk（说说）",
         "/times（时光轴）",
         "/guestbook（留言板）",
+        "/support（客服与常见问题）",
         "/article/<id>（文章详情）",
         "/category/<id>（分类页）",
         "/login（登录）",
@@ -288,7 +309,8 @@ def _describe_available_routes(*, is_admin: bool, iot_enabled: bool) -> str:
             "/dashboard/notes/alltags（标签管理）",
             "/dashboard/comments（评论审核）",
             "/dashboard/albums（相册管理）",
-            "/dashboard/users（用户管理）",
+            "/dashboard/users（用户与额度管理）",
+            "/dashboard/support（客服工单工作台）",
             "/dashboard/announcement（公告管理）",
             "/dashboard/usercontrol（账号权限）",
         ])
@@ -524,13 +546,34 @@ async def _run_read_article(
     return f"{header}\n\n---\n{clipped}{suffix}"
 
 
+def _format_faq_topics(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return "当前暂无常见问题条目，可前往 [常见问题页](/support) 查看。"
+    lines = ["### 常见问题（自主查询）"]
+    for item in rows:
+        q = str(item.get("question") or "").strip()
+        a = str(item.get("answer") or "").strip()
+        href = str(item.get("href") or "/support").strip()
+        lines.append(f"- **{q}**：{a}（[相关页面]({href})）")
+    lines.append("\n也可以直接前往 [常见问题与客服中心](/support) 浏览。")
+    return "\n".join(lines)
+
+
 async def _run_browse_site(
     client: BlogV1Client,
     *,
-    resource: Literal["all", "about", "taxonomy", "announcements", "talks", "guestbook"] = "all",
+    resource: Literal[
+        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq"
+    ] = "all",
     limit: int = 8,
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource == "faq":
+        res = await client.get("/api/v1/public/support/topics", config=config)
+        if not res.ok:
+            return f"读取常见问题失败：{res.error_message}"
+        rows = [r for r in res.data if isinstance(r, dict)] if isinstance(res.data, list) else []
+        return _format_faq_topics(rows)
     include = None if resource == "all" else resource
     res = await client.get(
         "/api/v1/public/site-overview",
@@ -637,7 +680,7 @@ def build_public_tools(
     async def browse_site(
         config: RunnableConfig,
         resource: Literal[
-            "all", "about", "taxonomy", "announcements", "talks", "guestbook"
+            "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq"
         ] = "all",
         limit: int = 8,
     ) -> str:
@@ -676,7 +719,7 @@ def build_public_tools(
         StructuredTool.from_function(
             coroutine=browse_site,
             name="browse_site",
-            description="查看博客介绍、作者社交链接、分类标签目录、最新公告、说说或河灯留言。",
+            description="查看博客介绍、作者社交链接、分类标签目录、最新公告、说说、河灯留言或常见问题（faq）。",
             args_schema=BrowseSiteArgs,
         ),
         StructuredTool.from_function(

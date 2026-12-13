@@ -51,9 +51,9 @@ class MyInboxArgs(BaseModel):
 
 
 class MyActivityArgs(BaseModel):
-    kind: Literal["favorites", "guestbook", "all"] = Field(
+    kind: Literal["favorites", "guestbook", "quota", "all"] = Field(
         default="favorites",
-        description="查看个人记录：favorites（我的收藏）、guestbook（我的河灯留言）、all。",
+        description="查看个人记录：favorites（我的收藏）、guestbook（我的河灯留言）、quota（对话额度与申请状态）、all。",
     )
     limit: int = Field(default=20, ge=1, le=50, description="返回条数。")
 
@@ -65,11 +65,13 @@ class MyActionArgs(BaseModel):
         "mark_notifications_read",
         "mark_messages_read",
         "delete_notification",
+        "apply_quota",
     ] = Field(
         ...,
         description=(
             "个人操作：favorite/unfavorite（收藏/取消收藏文章，ids 传文章编号）、"
             "mark_notifications_read/mark_messages_read（标记已读，ids 留空表示全部已读）、"
+            "apply_quota（申请重置对话额度，可用 reason 说明理由）、"
             "delete_notification（永久删除本人通知副本，高危操作将自动弹出确认卡）。"
         ),
     )
@@ -77,6 +79,52 @@ class MyActionArgs(BaseModel):
         default_factory=list,
         description="目标编号列表（收藏填文章 ID，通知/私信填消息 ID）。",
     )
+    reason: str = Field(
+        default="",
+        description="apply_quota 时的申请理由（可选，最多 500 字）。",
+    )
+
+
+class MySupportArgs(BaseModel):
+    action: Literal[
+        "list",
+        "detail",
+        "open",
+        "reply",
+        "escalate",
+        "resolve_and_rate",
+        "prompt_feedback",
+    ] = Field(
+        ...,
+        description=(
+            "对话内客服与工单操作：list（查看我的工单）、detail（查看单条详情）、"
+            "open（新建咨询或人工工单）、reply（补充回复）、escalate（转为人工工单）、"
+            "resolve_and_rate（标记已解决并提交 1-5 星评分与评语）、"
+            "prompt_feedback（答疑/处理完毕后在对话框展示「确认已解决 + 五星评分」交互卡）。"
+        ),
+    )
+    case_id: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "工单编号（detail/reply/escalate 必填，resolve_and_rate/prompt_feedback 可选）。"
+        ),
+    )
+    kind: Literal["question", "ticket"] = Field(
+        default="question",
+        description="open 时的类型：question（咨询）或 ticket（需管理员人工跟进的工单）。",
+    )
+    subject: str = Field(
+        default="",
+        description="工单主题（open 必填；prompt_feedback/无工单快速评分时简写问题主题）。",
+    )
+    body: str = Field(default="", description="问题描述或回复内容。")
+    status: str = Field(
+        default="",
+        description="list 时可选状态筛选：waiting_staff、waiting_user、resolved。",
+    )
+    rating: int | None = Field(default=None, ge=1, le=5, description="1 至 5 星服务评分。")
+    rating_comment: str = Field(default="", description="可选服务评价文字（最多 500 字）。")
 
 
 def _format_inbox(data: dict[str, Any]) -> str:
@@ -157,21 +205,100 @@ async def _run_my_inbox(
     return _format_inbox(res.data if isinstance(res.data, dict) else {})
 
 
+def _format_quota(data: dict[str, Any]) -> str:
+    if data.get("unlimited"):
+        return "### 我的对话额度\n当前账号不限额。"
+    used = data.get("used", 0)
+    limit = data.get("limit", 0)
+    remaining = data.get("remaining", 0)
+    lines = [
+        f"### 我的对话额度\n- 已用 **{used}** / 上限 **{limit}** 轮，剩余 **{remaining}** 轮。"
+    ]
+    pending = data.get("pending_request")
+    if isinstance(pending, dict):
+        reason = str(pending.get("reason") or "未填理由")
+        created = pending.get("created_at", "")
+        lines.append(
+            f"- 待处理重置申请：#{pending.get('id')}（提交于 {created}，理由：{reason}）"
+        )
+    else:
+        lines.append("- 当前无待处理的额度重置申请。")
+    return "\n".join(lines)
+
+
+_SUPPORT_STATUS_LABELS: dict[str, str] = {
+    "waiting_staff": "待客服处理",
+    "waiting_user": "待用户确认",
+    "resolved": "已解决",
+}
+_SUPPORT_KIND_LABELS: dict[str, str] = {"question": "咨询", "ticket": "工单"}
+
+
+def _format_rating_suffix(case: dict[str, Any]) -> str:
+    rating = case.get("rating")
+    if not isinstance(rating, int) or rating < 1:
+        return ""
+    stars = "★" * rating + "☆" * (5 - rating)
+    comment = str(case.get("ratingComment") or case.get("rating_comment") or "").strip()
+    return f" | 评分: {stars} ({rating}/5" + (f"：{comment}" if comment else "") + ")"
+
+
+def _format_support_case_line(case: dict[str, Any]) -> str:
+    kind = _SUPPORT_KIND_LABELS.get(str(case.get("kind") or ""), str(case.get("kind") or ""))
+    status = _SUPPORT_STATUS_LABELS.get(
+        str(case.get("status") or ""), str(case.get("status") or "")
+    )
+    return (
+        f"- #{case.get('id')} **{case.get('subject', '')}** [{kind} / {status}]"
+        f"{_format_rating_suffix(case)}"
+    )
+
+
+def _format_support_detail(data: dict[str, Any]) -> str:
+    raw_case = data.get("case")
+    case = raw_case if isinstance(raw_case, dict) else {}
+    lines = [
+        f"### 工单 #{case.get('id')}：{case.get('subject', '')}",
+        _format_support_case_line(case),
+    ]
+    raw_events = data.get("events")
+    items = raw_events.get("items") if isinstance(raw_events, dict) else []
+    if isinstance(items, list) and items:
+        lines.append("#### 沟通记录")
+        sender_map = {"customer": "用户", "staff": "管理员", "assistant": "泠月喵"}
+        for ev in items[-12:]:
+            if not isinstance(ev, dict):
+                continue
+            who = sender_map.get(str(ev.get("sender") or ""), str(ev.get("sender") or ""))
+            body = str(ev.get("body") or "").strip()
+            action = str(ev.get("action") or "")
+            lines.append(f"- **{who}**（{action}）：{body or '（无正文）'}")
+    return "\n".join(lines)
+
+
 async def _run_my_activity(
     client: BlogV1Client,
     *,
-    kind: Literal["favorites", "guestbook", "all"] = "favorites",
+    kind: Literal["favorites", "guestbook", "quota", "all"] = "favorites",
     limit: int = 20,
     config: RunnableConfig | None = None,
 ) -> str:
-    res = await client.get(
-        "/api/v1/me/activity",
-        params={"kind": kind, "limit": limit},
-        config=config,
-    )
-    if not res.ok:
-        return f"读取个人记录失败：{res.error_message}"
-    return _format_activity(res.data if isinstance(res.data, dict) else {})
+    parts: list[str] = []
+    if kind in {"favorites", "guestbook", "all"}:
+        res = await client.get(
+            "/api/v1/me/activity",
+            params={"kind": kind, "limit": limit},
+            config=config,
+        )
+        if not res.ok:
+            return f"读取个人记录失败：{res.error_message}"
+        parts.append(_format_activity(res.data if isinstance(res.data, dict) else {}))
+    if kind in {"quota", "all"}:
+        qres = await client.get("/api/v1/me/quota", config=config)
+        if not qres.ok:
+            return f"读取对话额度失败：{qres.error_message}"
+        parts.append(_format_quota(qres.data if isinstance(qres.data, dict) else {}))
+    return "\n\n".join(parts) if parts else "暂无个人记录。"
 
 
 async def _run_my_action(
@@ -183,11 +310,24 @@ async def _run_my_action(
         "mark_notifications_read",
         "mark_messages_read",
         "delete_notification",
+        "apply_quota",
     ],
     ids: list[int],
+    reason: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
-    idem = make_idempotency_key(config, action, payload={"ids": ids})
+    idem = make_idempotency_key(config, action, payload={"ids": ids, "reason": reason})
+    if action == "apply_quota":
+        res = await client.post(
+            "/api/v1/me/quota/apply",
+            json_body={"reason": reason.strip() or None},
+            config=config,
+            idempotency_key=idem,
+        )
+        if not res.ok:
+            return f"提交额度重置申请失败：{res.error_message}"
+        rid = res.data.get("id") if isinstance(res.data, dict) else None
+        return f"已提交对话额度重置申请（编号 #{rid}），管理员处理后会通过站内通知提醒你。"
     if action in {"favorite", "unfavorite"}:
         if not ids:
             return "请提供要收藏或取消收藏的文章编号。"
@@ -241,8 +381,169 @@ async def _run_my_action(
     return f"已删除 {affected} 条本人通知副本。"
 
 
+async def _run_my_support_resolve(
+    client: BlogV1Client,
+    *,
+    case_id: int | None,
+    subject: str,
+    body: str,
+    rating: int | None,
+    rating_comment: str,
+    config: RunnableConfig | None,
+) -> tuple[str, dict[str, Any]]:
+    payload: dict[str, Any] = {
+        "case_id": case_id,
+        "subject": subject.strip(),
+        "rating": rating,
+        "rating_comment": rating_comment.strip(),
+    }
+    idem = make_idempotency_key(config, "support-resolve-rate", payload=payload)
+    if case_id is None:
+        res = await client.post(
+            "/api/v1/me/support/cases",
+            json_body={
+                "kind": "question",
+                "subject": subject.strip() or "在线答疑服务",
+                "body": body.strip() or subject.strip() or "已在对话中完成答疑",
+                "resolved": True,
+                "rating": rating,
+                "rating_comment": rating_comment.strip() or None,
+            },
+            config=config,
+            idempotency_key=idem,
+        )
+    else:
+        res = await client.post(
+            f"/api/v1/me/support/cases/{case_id}/action",
+            json_body={
+                "action": "resolve",
+                "rating": rating,
+                "rating_comment": rating_comment.strip() or None,
+            },
+            config=config,
+            idempotency_key=idem,
+        )
+        if not res.ok and res.status == 409 and rating is not None:
+            res = await client.post(
+                f"/api/v1/me/support/cases/{case_id}/action",
+                json_body={
+                    "action": "rate",
+                    "rating": rating,
+                    "rating_comment": rating_comment.strip() or None,
+                },
+                config=config,
+                idempotency_key=make_idempotency_key(config, "support-rate", payload=payload),
+            )
+    if not res.ok:
+        return f"确认解决或评分失败：{res.error_message}", {}
+    data = res.data if isinstance(res.data, dict) else {}
+    return f"已更新服务记录：{_format_support_case_line(data)}", {}
+
+
+async def _run_my_support(
+    client: BlogV1Client,
+    *,
+    action: Literal[
+        "list",
+        "detail",
+        "open",
+        "reply",
+        "escalate",
+        "resolve_and_rate",
+        "prompt_feedback",
+    ],
+    case_id: int | None = None,
+    kind: Literal["question", "ticket"] = "question",
+    subject: str = "",
+    body: str = "",
+    status: str = "",
+    rating: int | None = None,
+    rating_comment: str = "",
+    config: RunnableConfig | None = None,
+) -> tuple[str, dict[str, Any]]:
+    if action == "prompt_feedback":
+        clean_subject = subject.strip()[:120] or "本次在线服务"
+        return (
+            "已在对话框下方展示「确认已解决 + 五星评分」反馈卡片，请邀请用户确认并打分。",
+            {
+                "client_action": {
+                    "action": "support_feedback",
+                    "case_id": case_id,
+                    "subject": clean_subject,
+                    "summary": body.strip()[:300],
+                }
+            },
+        )
+    if action == "list":
+        res = await client.get(
+            "/api/v1/me/support/cases",
+            params={"status": status.strip() or None},
+            config=config,
+        )
+        if not res.ok:
+            return f"查询我的工单失败：{res.error_message}", {}
+        data = res.data if isinstance(res.data, dict) else {}
+        raw_items = data.get("items")
+        items = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
+        if not items:
+            return "当前没有客服咨询或工单记录，也可以查看 [常见问题页](/support)。", {}
+        return "### 我的咨询与工单\n" + "\n".join(_format_support_case_line(c) for c in items), {}
+    if action == "detail":
+        if not case_id:
+            return "查看工单详情必须提供 case_id。", {}
+        res = await client.get(f"/api/v1/me/support/cases/{case_id}", config=config)
+        if not res.ok:
+            return f"读取工单 #{case_id} 失败：{res.error_message}", {}
+        return _format_support_detail(res.data if isinstance(res.data, dict) else {}), {}
+    if action == "open":
+        clean_subject = subject.strip()
+        clean_body = body.strip()
+        if not clean_subject or not clean_body:
+            return "新建咨询或工单需要提供 subject 与 body。", {}
+        idem = make_idempotency_key(
+            config,
+            "support-open",
+            payload={"kind": kind, "subject": clean_subject, "body": clean_body},
+        )
+        res = await client.post(
+            "/api/v1/me/support/cases",
+            json_body={"kind": kind, "subject": clean_subject, "body": clean_body},
+            config=config,
+            idempotency_key=idem,
+        )
+        if not res.ok:
+            return f"提交工单失败：{res.error_message}", {}
+        data = res.data if isinstance(res.data, dict) else {}
+        return f"已创建记录：{_format_support_case_line(data)}", {}
+    if action == "resolve_and_rate":
+        return await _run_my_support_resolve(
+            client,
+            case_id=case_id,
+            subject=subject,
+            body=body,
+            rating=rating,
+            rating_comment=rating_comment,
+            config=config,
+        )
+    if not case_id:
+        return f"执行 `{action}` 必须提供 case_id。", {}
+    idem = make_idempotency_key(
+        config, f"support-{action}", payload={"case_id": case_id, "body": body.strip()}
+    )
+    res = await client.post(
+        f"/api/v1/me/support/cases/{case_id}/action",
+        json_body={"action": action, "body": body.strip() or None},
+        config=config,
+        idempotency_key=idem,
+    )
+    if not res.ok:
+        return f"工单操作失败：{res.error_message}", {}
+    data = res.data if isinstance(res.data, dict) else {}
+    return f"已更新工单：{_format_support_case_line(data)}", {}
+
+
 def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
-    """Build the 3 personal tools for authenticated users."""
+    """Build the 4 personal tools for authenticated users."""
 
     async def my_inbox(
         config: RunnableConfig,
@@ -256,7 +557,7 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def my_activity(
         config: RunnableConfig,
-        kind: Literal["favorites", "guestbook", "all"] = "favorites",
+        kind: Literal["favorites", "guestbook", "quota", "all"] = "favorites",
         limit: int = 20,
     ) -> str:
         return await _run_my_activity(client, kind=kind, limit=limit, config=config)
@@ -268,11 +569,47 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
             "mark_notifications_read",
             "mark_messages_read",
             "delete_notification",
+            "apply_quota",
         ],
         config: RunnableConfig,
         ids: list[int] | None = None,
+        reason: str = "",
     ) -> str:
-        return await _run_my_action(client, action=action, ids=ids or [], config=config)
+        return await _run_my_action(
+            client, action=action, ids=ids or [], reason=reason, config=config
+        )
+
+    async def my_support(
+        action: Literal[
+            "list",
+            "detail",
+            "open",
+            "reply",
+            "escalate",
+            "resolve_and_rate",
+            "prompt_feedback",
+        ],
+        config: RunnableConfig,
+        case_id: int | None = None,
+        kind: Literal["question", "ticket"] = "question",
+        subject: str = "",
+        body: str = "",
+        status: str = "",
+        rating: int | None = None,
+        rating_comment: str = "",
+    ) -> tuple[str, dict[str, Any]]:
+        return await _run_my_support(
+            client,
+            action=action,
+            case_id=case_id,
+            kind=kind,
+            subject=subject,
+            body=body,
+            status=status,
+            rating=rating,
+            rating_comment=rating_comment,
+            config=config,
+        )
 
     return [
         StructuredTool.from_function(
@@ -284,13 +621,23 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=my_activity,
             name="my_activity",
-            description="查看当前用户的文章收藏列表或自己发过的河灯留言及审核状态。",
+            description="查看当前用户的文章收藏、河灯留言记录或对话额度与重置申请状态。",
             args_schema=MyActivityArgs,
         ),
         StructuredTool.from_function(
             coroutine=my_action,
             name="my_action",
-            description="执行个人轻操作：收藏/取消收藏文章、标通知/私信已读，或删除本人通知。",
+            description="执行个人操作：收藏/取消收藏文章、标通知/私信已读、申请重置对话额度，或删除本人通知。",
             args_schema=MyActionArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine=my_support,
+            name="my_support",
+            description=(
+                "在对话框内直接处理客服工单与满意度评分：查询/提交/补充/转人工工单，"
+                "确认已解决并打 1-5 星评分，或在答疑完成后弹出「确认已解决 + 五星评分」卡片。"
+            ),
+            args_schema=MySupportArgs,
+            response_format="content_and_artifact",
         ),
     ]

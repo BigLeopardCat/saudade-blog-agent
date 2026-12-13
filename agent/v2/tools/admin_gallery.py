@@ -338,8 +338,8 @@ def build_admin_gallery_tools(client: BlogV1Client) -> list[BaseTool]:
             coroutine=admin_manage_gallery,
             name="admin_manage_gallery",
             description=(
-                "管理图床与相册：新建目录/单张图片移动、收藏、改名写简介、设为文章封面可直接执行；"
-                "删除图片（自动校验不被文章/评论/头像引用）、删除空目录及批量移动/收藏将弹出确认卡。"
+                "管理图床与相册：新建目录、移动图片、收藏、改名写简介、设为文章封面均直接执行；"
+                "删除图片（自动校验不被文章/评论/头像引用）与删除空目录将弹出确认卡。"
             ),
             args_schema=AdminManageGalleryArgs,
         ),

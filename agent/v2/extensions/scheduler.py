@@ -185,8 +185,8 @@ class SchedulerExtension:
                 coroutine=manage_schedule,
                 name="manage_schedule",
                 description=(
-                    "管理管理员的 DBOS 后台定时提醒与站点巡检简报（查看直接执行，"
-                    "新建/暂停/恢复/取消/立即试跑均会弹出确认卡；仅推送站内通知，不自动执行破坏性写操作）。"
+                    "管理管理员的 DBOS 后台定时提醒与巡检简报（查看/新建/暂停/恢复/试跑直接执行，"
+                    "取消删除将弹确认卡；仅推送站内通知，不自动执行破坏性写操作）。"
                 ),
                 args_schema=ManageScheduleArgs,
             )

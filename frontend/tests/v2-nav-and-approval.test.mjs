@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createCommandDispatcher } from '../src/chat/commands.js';
+import { readPageExcerpt } from '../src/chat/support-feedback.js';
 import '../public/live2d-widgets/chat-confirmation-content.js';
 import '../public/live2d-widgets/chat-approval.js';
 
@@ -357,5 +358,60 @@ test('v2 approval card renders clean Chinese fields and stays anchored before re
     globalThis.localStorage = prevLS;
     globalThis.atob = prevAtob;
     globalThis.addEventListener = prevAddEvt;
+  }
+});
+
+test('v2 commands: /support route allowed, support_feedback defers until bubble finalized, and page excerpt skips chat widget', () => {
+  const { doc, FakeNode } = createFakeDom();
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const navigated = [];
+  globalThis.window = {
+    location: { origin: 'https://saudade.site', host: 'saudade.site', href: 'https://saudade.site/' },
+    __spaNavigate: (url) => { navigated.push(url); return true; },
+  };
+  globalThis.document = doc;
+  try {
+    const dispatcher = createCommandDispatcher({
+      appearance: { markVisitorChoice() {}, applyDarkMode() {}, toggleEffect() {} },
+    });
+    const navCmd = { kind: 'navigate', url: '/support' };
+    assert.equal(dispatcher.applyCmd(navCmd, null, false), true);
+    assert.deepEqual(navigated, ['https://saudade.site/support']);
+
+    const bubble = new FakeNode('span');
+    // FakeNode needs classList.toggle for mountSupportFeedbackCard
+    const origCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      el.classList.toggle = (name, force) => {
+        if (force) el._classSet.add(name);
+        else el._classSet.delete(name);
+      };
+      return el;
+    };
+    const fbCmd = { kind: 'support_feedback', case_id: 9, subject: '额度答疑' };
+    assert.equal(dispatcher.applyCmd(fbCmd, bubble, false), false);
+    assert.equal(bubble.children.length, 0);
+    assert.equal(dispatcher.applyCmd(fbCmd, bubble, true), true);
+    assert.equal(bubble.children.length, 1);
+    assert.equal(bubble.children[0].className, 'chat-support-card');
+
+    // Verify readPageExcerpt skips #waifu-chat and compacts whitespace
+    const fakeDoc = {
+      body: {
+        cloneNode() {
+          return {
+            querySelectorAll() { return [{ remove() {} }]; },
+            textContent: '  常见问题  \n\n  额度用完怎么办  ',
+          };
+        },
+      },
+      querySelector() { return null; },
+    };
+    assert.equal(readPageExcerpt(fakeDoc), '常见问题\n额度用完怎么办');
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
   }
 });

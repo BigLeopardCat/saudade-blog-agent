@@ -288,9 +288,9 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
                 content="",
                 tool_calls=[
                     {
-                        "id": "call_pub_99",
+                        "id": "call_del_99",
                         "name": "admin_manage_article",
-                        "args": {"action": "publish", "article_ids": [99]},
+                        "args": {"action": "delete", "article_ids": [99]},
                     }
                 ],
             )
@@ -302,9 +302,9 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
         _stream_graph(
             runtime,
             caller,
-            {"messages": [HumanMessage(content="发布文章 99")]},
+            {"messages": [HumanMessage(content="删除文章 99")]},
             kind="stream",
-            message_preview="发布文章 99",
+            message_preview="删除文章 99",
         )
     )
 
@@ -347,8 +347,8 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
         )
         assert r_pending.status_code == 200
         body = r_pending.json()
-        assert body["task_id"] == "v2-call_pub_99"
-        assert body["confirmation"]["task_id"] == "v2-call_pub_99"
+        assert body["task_id"] == "v2-call_del_99"
+        assert body["confirmation"]["task_id"] == "v2-call_del_99"
         assert body["confirmation"]["v2"] is True
 
         # Wrong conversation_id on checkpoint delete must be rejected with 401.

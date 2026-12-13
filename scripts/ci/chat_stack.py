@@ -230,12 +230,16 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         if "V2_HITL_APPROVE" in last_user:
             with self.server.lock:
                 self.server.calls.append("V2_HITL_APPROVE")
-            if "call_pub_1" not in tool_ids:
+            if "call_ann_1" not in tool_ids:
                 self._send_stream_chunks(
                     self._tool_call_frames(
-                        "call_pub_1",
-                        "admin_manage_article",
-                        {"action": "publish", "article_ids": [self.server.draft_article_id]},
+                        "call_ann_1",
+                        "admin_manage_announcement",
+                        {
+                            "action": "create",
+                            "title": "CI HITL 公告",
+                            "content": "审批通过后写入全站公告。",
+                        },
                     )
                 )
             else:
@@ -476,7 +480,7 @@ def _verify_chat_and_hitl(
     assert [r[0] for r in rows] == ["user", "assistant"], rows
     assert "V2_READ_OK" in str(rows[1][1]), rows
 
-    # Contract 2a: HITL interrupt -> zero pre-approval write -> approve -> published in PG.
+    # Contract 2a: HITL interrupt -> zero pre-approval write -> approve -> announcement in PG.
     code, ev_int = _post_sse(
         client,
         f"{blog_base}/api/v1/chat/stream",
@@ -489,10 +493,10 @@ def _verify_chat_and_hitl(
     cid = int(str(accepted["thread_id"]).split(":c", 1)[1])
 
     with psycopg.connect(blog_dsn) as conn:
-        status_before = conn.execute(
-            "SELECT status FROM note WHERE id = %s", (draft_id,)
+        ann_before = conn.execute(
+            "SELECT id FROM announcement WHERE title = %s", ("CI HITL 公告",)
         ).fetchone()
-    assert status_before and status_before[0] == "draft", status_before
+    assert ann_before is None, ann_before
 
     code, ev_app = _post_sse(
         client,
@@ -503,10 +507,10 @@ def _verify_chat_and_hitl(
     assert code == 200
     assert any(e == "done" and "V2_PUBLISH_APPROVED" in str(d.get("reply")) for e, d in ev_app)
     with psycopg.connect(blog_dsn) as conn:
-        status_after = conn.execute(
-            "SELECT status, is_public FROM note WHERE id = %s", (draft_id,)
+        ann_after = conn.execute(
+            "SELECT title FROM announcement WHERE title = %s", ("CI HITL 公告",)
         ).fetchone()
-    assert status_after == ("public", True), status_after
+    assert ann_after == ("CI HITL 公告",), ann_after
 
     # Contract 2b: HITL reject -> article stays intact in PG.
     code, ev_del_int = _post_sse(

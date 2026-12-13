@@ -876,3 +876,35 @@
 
 /* The detached reader window must paint above the mascot's root stacking context. */
 #waifu-chat[data-reader-docked='true'] { z-index: calc(var(--z-agent, 1000) + 1); }
+
+/* Chat-native support resolution & 5-star service rating card. */
+#waifu-chat .chat-support-card {
+  margin-top: 10px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--chat-line); background: var(--chat-soft);
+  color: var(--chat-ink); font-size: 13px; display: grid; gap: 8px;
+}
+#waifu-chat .chat-support-title { font-weight: 600; }
+#waifu-chat .chat-support-sub { font-size: 12px; color: var(--chat-muted); }
+#waifu-chat .chat-support-stars { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+#waifu-chat .chat-support-star {
+  border: 0; background: transparent; padding: 2px 3px; cursor: pointer;
+  font-size: 20px; line-height: 1; color: var(--chat-line); transition: transform 0.12s ease, color 0.12s ease;
+}
+#waifu-chat .chat-support-star.active { color: #f5a623; }
+#waifu-chat .chat-support-star:hover:not(:disabled) { transform: scale(1.14); }
+#waifu-chat .chat-support-score-hint { margin-left: 6px; font-size: 12px; color: var(--chat-muted); }
+#waifu-chat .chat-support-input {
+  width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px;
+  border: 1px solid var(--chat-line); background: var(--chat-paper); color: var(--chat-ink); font-size: 12px;
+}
+#waifu-chat .chat-support-status { font-size: 12px; color: var(--chat-muted); min-height: 0; }
+#waifu-chat .chat-support-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#waifu-chat .chat-support-btn {
+  cursor: pointer; border: 1px solid var(--chat-line); border-radius: 8px;
+  padding: 6px 10px; font-size: 12px; background: var(--chat-paper); color: var(--chat-ink);
+}
+#waifu-chat .chat-support-btn.primary {
+  background: #e85275; border-color: #e85275; color: #fff; font-weight: 500;
+}
+#waifu-chat .chat-support-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+#waifu-chat .chat-support-done { font-size: 12.5px; font-weight: 500; color: var(--chat-ink); }

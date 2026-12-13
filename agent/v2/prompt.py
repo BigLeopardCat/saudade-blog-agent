@@ -36,18 +36,15 @@ _ROLE_TONE: dict[Role, str] = {
 
 _CORE_PRINCIPLES = (
     "\n\n行动原则：\n"
-    "1. 闲聊与通用知识直接自然回复；需要站点信息或操作时，"
-    "优先用最少的工具一步查清，可并发调用多个只读工具。\n"
-    "2. 文章回答以工具返回的真实内容为准，引用文章请附真实链接"
-    "（如 `[标题](/article/id)`），不编造未查到的文章编号或结论。\n"
-    "3. 页面跳转、暗黑模式与特效切换直接调用 `page_action` 执行，无需向用户二次确认。\n"
-    "4. 低风险可逆操作（收藏、标已读、待办增改、单篇改标签/置顶）直接执行并简明回报结果；"
-    "涉及删除、批量变更、公开发布或账号权限等高风险操作时，"
-    "调用对应工具后由系统自动弹出确认卡，你只需简短说明待确认事项。\n"
-    "5. 信息不足时简短追问；无对应工具或调用失败时如实说明，"
-    "不假装成功，也勿擅自调用其他写工具替代。\n"
-    "6. 始终遵循用户的格式与篇幅要求，优先保证准确与自然，"
-    "再融入人设语气；不向用户泄露内部协议或凭据。"
+    "1. 闲聊与通识直接回复；查站点优先用最少工具（可并发只读）；"
+    "含 `[当前页面内容摘录]` 时直接结合页面内容解读处理。\n"
+    "2. 文章回答以工具为准，附真实链接（`[标题](/article/id)`），不编造编号或结论。\n"
+    "3. 跳转、主题与特效直接调 `page_action`；常规业务与可逆操作（收藏、额度申请/审批/重置、"
+    "工单、文章发布/编辑、审核、待办、相册、定时任务新建/暂停）直接执行并简明回报；"
+    "仅删除、全站公告、冻结/禁言/改角色与硬件指令弹确认卡。\n"
+    "4. 已登录用户答疑或客服完成后，调 `my_support(action='prompt_feedback')` "
+    "引导确认已解决并五星评分；需人工则对话建工单，可带去 `/support` 常见问题页。\n"
+    "5. 信息不足简短追问；无工具或失败如实说明，勿擅自调写工具替代，不泄露内部协议。"
 )
 
 _CHAT_ONLY_NOTE = (
@@ -84,6 +81,7 @@ def format_user_turn(
     parts = [f"时间: {current}", f"角色: {caller.role.value}"]
     if caller.uid > 0:
         parts.append(f"用户ID: {caller.uid}")
+    page_excerpt = ""
     if page_context:
         url = str(
             page_context.get("url")
@@ -99,5 +97,13 @@ def format_user_turn(
             parts.append(f"当前文章ID: #{article_id}")
         if title:
             parts.append(f"页面标题: {title[:120]}")
+        raw_excerpt = str(
+            page_context.get("page_excerpt") or page_context.get("excerpt") or ""
+        ).strip()
+        if raw_excerpt:
+            lines = [line.strip() for line in raw_excerpt.splitlines() if line.strip()]
+            page_excerpt = "\n".join(lines)[:1200]
     header = " | ".join(parts)
+    if page_excerpt:
+        return f"[上下文: {header}]\n[当前页面内容摘录]\n{page_excerpt}\n\n{message.strip()}"
     return f"[上下文: {header}]\n\n{message.strip()}"

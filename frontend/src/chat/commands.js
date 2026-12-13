@@ -1,3 +1,5 @@
+import { mountSupportFeedbackCard } from './support-feedback.js';
+
 export function createCommandDispatcher({ browserActions, roundConvId, msg, processFrom, appearance, navConfirm }) {
     const { markVisitorChoice, applyDarkMode, toggleEffect } = appearance;
     let jumpedUrl = null;
@@ -22,7 +24,7 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
                 navUrl = window.location.origin + navUrl;
             const isDirect = c.mode !== 'confirm';
             const BLOG_ROUTES = [
-                /^\/$/, /^\/about\/?$/, /^\/guestbook\/?$/, /^\/talk\/?$/, /^\/times\/?$/, /^\/login\/?$/,
+                /^\/$/, /^\/about\/?$/, /^\/guestbook\/?$/, /^\/talk\/?$/, /^\/times\/?$/, /^\/support\/?$/, /^\/login\/?$/,
                 /^\/dashboard/, /^\/category\//, /^\/article\//, /^\/device-console\/?$/,
             ];
             const navPath = (() => {
@@ -94,6 +96,12 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
                 window.scrollTo({ top: targetTop, behavior: 'smooth' });
             c.__done = true;
             return true;
+        }
+        if (c.kind === 'support_feedback') {
+            if (!allowDeferred || !contentSpan)
+                return false;
+            c.__done = mountSupportFeedbackCard(contentSpan, c);
+            return c.__done;
         }
         c.__done = true;
         return true;

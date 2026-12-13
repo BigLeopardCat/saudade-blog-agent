@@ -21,14 +21,28 @@ class AdminOverviewArgs(BaseModel):
 
 class AdminListArgs(BaseModel):
     resource: Literal[
-        "articles", "comments", "guestbook", "accounts", "todos", "announcements", "gallery"
-    ] = Field(..., description="要查看的后台资源列表类型（含图库相册 gallery）。")
+        "articles",
+        "comments",
+        "guestbook",
+        "quota_requests",
+        "support_cases",
+        "accounts",
+        "todos",
+        "announcements",
+        "gallery",
+    ] = Field(
+        ...,
+        description=(
+            "要查看的后台资源列表类型（含额度申请 quota_requests、客服工单 support_cases、"
+            "图库 gallery）。"
+        ),
+    )
     query: str = Field(default="", description="可选关键词过滤（适用于文章、账号、图库）。")
     status: str = Field(
         default="",
         description=(
-            "可选过滤条件（文章：public/private/draft；审核：pending/approved/rejected；"
-            "图库：local/r2/favorite/uncategorized/folder:<目录ID>）。"
+            "可选过滤条件（文章：public/private/draft；评论/留言/额度申请：pending/approved/rejected/all；"
+            "客服工单：waiting_staff/waiting_user/resolved；图库：local/r2/favorite/uncategorized/folder:<目录ID>）。"
         ),
     )
     limit: int = Field(default=20, ge=1, le=50, description="返回条数。")
@@ -68,10 +82,20 @@ class AdminEditArticleArgs(BaseModel):
 
 
 class AdminModerateArgs(BaseModel):
-    resource: Literal["comment", "guestbook"] = Field(..., description="审核对象类型。")
-    action: Literal["approve", "reject", "delete"] = Field(..., description="审核动作。")
+    resource: Literal["comment", "guestbook", "quota_request", "support_case"] = Field(
+        ...,
+        description="处理对象类型：comment（评论）、guestbook（河灯留言）、quota_request（额度申请）、support_case（客服工单）。",
+    )
+    action: Literal["approve", "reject", "delete", "reply", "resolve", "reopen", "detail"] = Field(
+        ...,
+        description=(
+            "操作动作：评论/留言用 approve/reject/delete；额度申请用 approve/reject；"
+            "客服工单用 detail/reply/resolve/reopen。"
+        ),
+    )
     ids: list[int] = Field(..., min_length=1, description="记录编号列表。")
-    reason: str = Field(default="", description="reject 时可选驳回理由。")
+    reason: str = Field(default="", description="reject 时的驳回理由，或工单 reply 的回复内容。")
+    reply_text: str = Field(default="", description="support_case 执行 reply 时的回复正文。")
 
 
 class AdminManageTaxonomyArgs(BaseModel):
@@ -102,13 +126,48 @@ class AdminManageTodoArgs(BaseModel):
 
 class AdminManageAccountArgs(BaseModel):
     user_id: int = Field(..., gt=0, description="目标用户编号。")
-    action: Literal["freeze", "unfreeze", "mute", "unmute", "set_role", "notify"] = Field(
-        ..., description="账号管理动作。"
+    action: Literal[
+        "freeze", "unfreeze", "mute", "unmute", "set_role", "notify", "reset_quota"
+    ] = Field(
+        ...,
+        description="账号管理动作（reset_quota 直接重置该用户的对话额度为上限，无需审批卡）。",
     )
     role: str = Field(default="", description="set_role 时的目标角色（user/zako/admin）。")
     duration_hours: int | None = Field(default=None, ge=1, description="mute 时的禁言小时数。")
     title: str = Field(default="", description="notify 时的通知标题。")
     content: str = Field(default="", description="notify 时的通知正文。")
+
+
+def _format_quota_requests(rows: list[dict[str, Any]]) -> str:
+    status_map = {0: "待处理", 1: "已批准", 2: "已驳回"}
+    lines: list[str] = []
+    for r in rows:
+        limit = int(r.get("limit") or 0)
+        quota_text = "不限额" if limit == 0 else f"{r.get('used', 0)}/{limit}"
+        reason = str(r.get("reason") or "未填理由")[:120]
+        note = f" | 备注: {r['note']}" if r.get("note") else ""
+        lines.append(
+            f"- 申请 #{r.get('id')} [{status_map.get(r.get('status', 0), '?')}] "
+            f"用户 #{r.get('user_id')} {r.get('username', '')}（{r.get('nickname', '')}）"
+            f" | 当前额度: {quota_text} | 理由: {reason}{note}"
+        )
+    return "\n".join(lines)
+
+
+def _format_support_cases(rows: list[dict[str, Any]]) -> str:
+    status_map = {"waiting_staff": "待客服处理", "waiting_user": "待用户确认", "resolved": "已解决"}
+    kind_map = {"question": "咨询", "ticket": "工单"}
+    lines: list[str] = []
+    for r in rows:
+        rating = r.get("rating")
+        rate_str = f" | 评分: {rating}★" if isinstance(rating, int) and rating > 0 else ""
+        owner_id = r.get("ownerId", r.get("owner_id", "?"))
+        lines.append(
+            f"- 工单 #{r.get('id')} [{kind_map.get(str(r.get('kind') or ''), '?')} / "
+            f"{status_map.get(str(r.get('status') or ''), '?')}] "
+            f"用户 #{owner_id}：**{r.get('subject', '')}**{rate_str}"
+        )
+    return "\n".join(lines)
 
 
 def _format_admin_list(resource: str, rows: list[dict[str, Any]]) -> str:
@@ -125,13 +184,22 @@ def _format_admin_list(resource: str, rows: list[dict[str, Any]]) -> str:
             f"uid={r.get('user_id')}: {str(r.get('content') or '')[:140]}"
             for r in rows
         )
+    if resource == "quota_requests":
+        return _format_quota_requests(rows)
+    if resource == "support_cases":
+        return _format_support_cases(rows)
     if resource == "accounts":
-        return "\n".join(
-            f"- #{r.get('id')} {r.get('username')}（{r.get('nickname')}）"
-            f" | 角色: {r.get('role')} | 状态: {'正常' if r.get('status', 0) == 0 else '冻结'}"
-            + (f" | 禁言至: {r['muted_until']}" if r.get("muted_until") else "")
-            for r in rows
-        )
+        lines = []
+        for r in rows:
+            qlim = int(r.get("chat_quota_limit") or 0)
+            qstr = "不限额" if qlim == 0 else f"{r.get('chat_quota_used', 0)}/{qlim}"
+            lines.append(
+                f"- #{r.get('id')} {r.get('username')}（{r.get('nickname')}）"
+                f" | 角色: {r.get('role')} | 状态: {'正常' if r.get('status', 0) == 0 else '冻结'}"
+                f" | 额度: {qstr}"
+                + (f" | 禁言至: {r['muted_until']}" if r.get("muted_until") else "")
+            )
+        return "\n".join(lines)
     if resource == "todos":
         return "\n".join(
             f"- [{'x' if r.get('done') else ' '}] #{r.get('id')} {r.get('text')}"
@@ -151,13 +219,20 @@ async def _run_admin_overview(
     if not res.ok:
         return f"读取后台总览失败：{res.error_message}"
     d = res.data if isinstance(res.data, dict) else {}
+    avg_rating = d.get("avg_support_rating")
+    rated_cnt = d.get("rated_support_count", 0)
+    rating_text = (
+        f"{avg_rating}★（共 {rated_cnt} 条评价）" if avg_rating is not None else "暂无评分"
+    )
     return (
         f"### 站点运营总览（近 {d.get('days', days)} 天）\n"
         f"- 文章：共 {d.get('articles_total', 0)} 篇"
         f"（公开 {d.get('articles_public', 0)} / 私密或草稿 {d.get('articles_draft', 0)}）\n"
         f"- 近 {d.get('days', days)} 天阅读量：{d.get('recent_views', 0)}\n"
-        f"- 待审核：评论 {d.get('pending_comments', 0)} 条，"
-        f"河灯留言 {d.get('pending_guestbook', 0)} 条\n"
+        f"- 待处理审核：评论 {d.get('pending_comments', 0)} 条，"
+        f"河灯留言 {d.get('pending_guestbook', 0)} 条，"
+        f"额度申请 {d.get('pending_quota_requests', 0)} 条\n"
+        f"- 客服工单：待回复 {d.get('pending_support_cases', 0)} 条 | 服务评分：{rating_text}\n"
         f"- 注册账号：{d.get('accounts_total', 0)} 个\n"
         f"- 未完成待办：{d.get('open_todos', 0)} 项"
     )
@@ -167,7 +242,15 @@ async def _run_admin_list(
     client: BlogV1Client,
     *,
     resource: Literal[
-        "articles", "comments", "guestbook", "accounts", "todos", "announcements", "gallery"
+        "articles",
+        "comments",
+        "guestbook",
+        "quota_requests",
+        "support_cases",
+        "accounts",
+        "todos",
+        "announcements",
+        "gallery",
     ],
     query: str = "",
     status: str = "",
@@ -178,7 +261,25 @@ async def _run_admin_list(
         return await fetch_admin_gallery(
             client, query=query, status=status, limit=limit, config=config
         )
-    if resource in {"comments", "guestbook"}:
+    if resource == "quota_requests":
+        res = await client.get(
+            "/api/v1/admin/quota-requests",
+            params={"status": status or "pending", "limit": limit},
+            config=config,
+        )
+    elif resource == "support_cases":
+        res = await client.get(
+            "/api/v1/admin/support/cases",
+            params={"status": status or None},
+            config=config,
+        )
+        if not res.ok:
+            return f"读取后台客服工单失败：{res.error_message}"
+        page = res.data if isinstance(res.data, dict) else {}
+        raw_items = page.get("items")
+        rows = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
+        return _format_admin_list(resource, rows[:limit])
+    elif resource in {"comments", "guestbook"}:
         res = await client.get(
             "/api/v1/admin/moderation",
             params={
@@ -319,15 +420,89 @@ async def _run_admin_edit_article(
     )
 
 
+async def _run_admin_moderate_quota(
+    client: BlogV1Client,
+    *,
+    action: str,
+    ids: list[int],
+    reason: str,
+    config: RunnableConfig | None,
+) -> str:
+    if action not in {"approve", "reject"}:
+        return "额度申请仅支持 approve（批准并重置额度）或 reject（驳回）。"
+    approved = action == "approve"
+    results: list[str] = []
+    for rid in ids:
+        body = {"approved": approved, "reason": reason.strip() or None}
+        res = await client.post(
+            f"/api/v1/admin/quota-requests/{rid}/review",
+            json_body=body,
+            config=config,
+            idempotency_key=make_idempotency_key(config, f"quota-{action}-{rid}", payload=body),
+        )
+        if not res.ok:
+            results.append(f"- 申请 #{rid} 处理失败：{res.error_message}")
+            continue
+        data = res.data if isinstance(res.data, dict) else {}
+        verb = "已批准并重置额度" if approved else "已驳回"
+        who = data.get("name", data.get("user_id"))
+        results.append(f"- 申请 #{rid}（用户「{who}」）：{verb}。")
+    return "\n".join(results)
+
+
+async def _run_admin_moderate_support(
+    client: BlogV1Client,
+    *,
+    action: str,
+    ids: list[int],
+    reply_text: str,
+    config: RunnableConfig | None,
+) -> str:
+    if action == "detail":
+        res = await client.get(f"/api/v1/admin/support/cases/{ids[0]}", config=config)
+        if not res.ok:
+            return f"读取工单 #{ids[0]} 失败：{res.error_message}"
+        from agent.v2.tools.me import _format_support_detail
+
+        return _format_support_detail(res.data if isinstance(res.data, dict) else {})
+    if action not in {"reply", "resolve", "reopen"}:
+        return "客服工单仅支持 detail、reply、resolve 或 reopen。"
+    results: list[str] = []
+    for cid in ids:
+        body: dict[str, Any] = {"action": action, "body": reply_text.strip() or None}
+        res = await client.post(
+            f"/api/v1/admin/support/cases/{cid}/action",
+            json_body=body,
+            config=config,
+            idempotency_key=make_idempotency_key(config, f"sup-{action}-{cid}", payload=body),
+        )
+        if not res.ok:
+            results.append(f"- 工单 #{cid} 操作失败：{res.error_message}")
+        else:
+            results.append(f"- 工单 #{cid} 已完成 `{action}` 操作。")
+    return "\n".join(results)
+
+
 async def _run_admin_moderate(
     client: BlogV1Client,
     *,
-    resource: Literal["comment", "guestbook"],
-    action: Literal["approve", "reject", "delete"],
+    resource: Literal["comment", "guestbook", "quota_request", "support_case"],
+    action: Literal["approve", "reject", "delete", "reply", "resolve", "reopen", "detail"],
     ids: list[int],
     reason: str = "",
+    reply_text: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource == "quota_request":
+        return await _run_admin_moderate_quota(
+            client, action=action, ids=ids, reason=reason, config=config
+        )
+    if resource == "support_case":
+        return await _run_admin_moderate_support(
+            client, action=action, ids=ids, reply_text=reply_text or reason, config=config
+        )
+    if action not in {"approve", "reject", "delete"}:
+        return f"{resource} 仅支持 approve、reject 或 delete。"
     body = {"resource": resource, "action": action, "ids": ids, "reason": reason or None}
     res = await client.post(
         "/api/v1/admin/moderation/actions",
@@ -483,7 +658,7 @@ async def _run_admin_account(
     client: BlogV1Client,
     *,
     user_id: int,
-    action: Literal["freeze", "unfreeze", "mute", "unmute", "set_role", "notify"],
+    action: Literal["freeze", "unfreeze", "mute", "unmute", "set_role", "notify", "reset_quota"],
     role: str = "",
     duration_hours: int | None = None,
     title: str = "",
@@ -507,18 +682,28 @@ async def _run_admin_account(
     )
     if not res.ok:
         return f"账号操作失败：{res.error_message}"
+    if action == "reset_quota":
+        return f"已重置用户 #{user_id} 的对话额度，并发送站内通知提醒对方。"
     return f"已对用户 #{user_id} 完成 `{action}` 操作。"
 
 
 def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
-    """Build the 8 consolidated admin tools with flat schemas."""
+    """Build the 12 consolidated admin tools with flat schemas."""
 
     async def admin_overview(config: RunnableConfig, days: int = 7) -> str:
         return await _run_admin_overview(client, days=days, config=config)
 
     async def admin_list(
         resource: Literal[
-            "articles", "comments", "guestbook", "accounts", "todos", "announcements", "gallery"
+            "articles",
+            "comments",
+            "guestbook",
+            "quota_requests",
+            "support_cases",
+            "accounts",
+            "todos",
+            "announcements",
+            "gallery",
         ],
         config: RunnableConfig,
         query: str = "",
@@ -568,14 +753,21 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         )
 
     async def admin_moderate(
-        resource: Literal["comment", "guestbook"],
-        action: Literal["approve", "reject", "delete"],
+        resource: Literal["comment", "guestbook", "quota_request", "support_case"],
+        action: Literal["approve", "reject", "delete", "reply", "resolve", "reopen", "detail"],
         ids: list[int],
         config: RunnableConfig,
         reason: str = "",
+        reply_text: str = "",
     ) -> str:
         return await _run_admin_moderate(
-            client, resource=resource, action=action, ids=ids, reason=reason, config=config
+            client,
+            resource=resource,
+            action=action,
+            ids=ids,
+            reason=reason,
+            reply_text=reply_text,
+            config=config,
         )
 
     async def admin_manage_taxonomy(
@@ -629,7 +821,9 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_manage_account(
         user_id: int,
-        action: Literal["freeze", "unfreeze", "mute", "unmute", "set_role", "notify"],
+        action: Literal[
+            "freeze", "unfreeze", "mute", "unmute", "set_role", "notify", "reset_quota"
+        ],
         config: RunnableConfig,
         role: str = "",
         duration_hours: int | None = None,
@@ -651,34 +845,31 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_overview,
             name="admin_overview",
-            description="查看站点后台运营总览（文章统计、近期阅读量、待审核数、账号数、待办数）。",
+            description="查看站点后台运营总览（文章统计、近期阅读量、待审评论/留言/额度申请、待回复工单与评分、账号数、待办数）。",
             args_schema=AdminOverviewArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_list,
             name="admin_list",
-            description="查看后台文章、评论、留言、账号、待办、公告或图库相册列表。",
+            description="查看后台文章、评论、留言、额度申请、客服工单、账号、待办、公告或图库相册列表。",
             args_schema=AdminListArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_manage_article,
             name="admin_manage_article",
-            description="管理文章：置顶/取消置顶/改标签（单篇低风险直接执行），或发布/下架/删除/批量操作。",
+            description="管理文章：发布/下架/置顶/取消置顶/改标签直接执行，永久删除将弹出确认卡。",
             args_schema=AdminManageArticleArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_edit_article,
             name="admin_edit_article",
-            description=(
-                "文章创作与润色落盘：新建草稿（不自动发布）或更新已有文章的标题、摘要与正文"
-                "（高影响写操作，将弹出确认卡由管理员确认后写入）。"
-            ),
+            description="文章创作与润色落盘：新建草稿（不自动发布）或更新已有文章的标题、摘要与正文（直接执行）。",
             args_schema=AdminEditArticleArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_moderate,
             name="admin_moderate",
-            description="审核或删除文章评论与河灯留言（高影响操作，需人工确认）。",
+            description="处理评论/河灯审核、额度重置申请审批与客服工单查看/回复/解决（审批与工单回复直接执行，删除需确认）。",
             args_schema=AdminModerateArgs,
         ),
         StructuredTool.from_function(
@@ -702,7 +893,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_manage_account,
             name="admin_manage_account",
-            description="管理用户账号：冻结/解冻、禁言/解除、变更角色或发送站务通知（均需确认）。",
+            description="管理用户账号：重置额度、解冻、解除禁言、发送站内通知直接执行；冻结、禁言、变更角色需确认。",
             args_schema=AdminManageAccountArgs,
         ),
         *build_admin_gallery_tools(client),

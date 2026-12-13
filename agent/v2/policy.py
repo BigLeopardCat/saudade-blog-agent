@@ -1,10 +1,12 @@
 """Three-tier risk classification and HITL proposal formatting (ADR-0040).
 
 Routing inspects both static tool risk declarations and runtime arguments so that:
-- Tier 0 (read / transient UI) executes immediately and in parallel.
-- Tier 1 (low-risk reversible writes) executes immediately with clear receipt.
-- Tier 2 (destructive, batch > 1, public broadcast, account/role, quota/scheduled)
-  pauses via native LangGraph `interrupt()` for explicit user approval.
+- Tier 0 (read / transient UI / feedback card) executes immediately and in parallel.
+- Tier 1 (routine reversible writes & admin ops) executes immediately with `Idempotency-Key`
+  and a clear receipt.
+- Tier 2 (permanent deletions, site-wide public broadcasts, account sanctions/role changes,
+  quota-consuming image gen, hardware commands, and unknown external tools) pauses via native
+  LangGraph `interrupt()` for explicit user approval.
 """
 
 from __future__ import annotations
@@ -32,39 +34,42 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_list": RiskTier.TIER_0_READ,
     "iot_list_devices": RiskTier.TIER_0_READ,
     "iot_device_telemetry": RiskTier.TIER_0_READ,
-    # Tier 1 default (may dynamically escalate to Tier 2 based on args)
+    # Tier 1 default (direct execution with Idempotency-Key; only destructive/sanction actions
+    # dynamically escalate to Tier 2)
     "my_action": RiskTier.TIER_1_LOW_WRITE,
+    "my_support": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_article": RiskTier.TIER_1_LOW_WRITE,
+    "admin_edit_article": RiskTier.TIER_1_LOW_WRITE,
+    "admin_moderate": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_taxonomy": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_todo": RiskTier.TIER_1_LOW_WRITE,
+    "admin_manage_account": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_gallery": RiskTier.TIER_1_LOW_WRITE,
+    "manage_schedule": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
-    # Tier 2 always: article-edit/moderation/broadcast/account/scheduling/image-gen/hardware-cmd
-    "admin_edit_article": RiskTier.TIER_2_HIGH_WRITE,
-    "admin_moderate": RiskTier.TIER_2_HIGH_WRITE,
+    # Tier 2 always: site-wide public broadcast / image-gen / hardware-cmd
     "admin_manage_announcement": RiskTier.TIER_2_HIGH_WRITE,
-    "admin_manage_account": RiskTier.TIER_2_HIGH_WRITE,
-    "manage_schedule": RiskTier.TIER_2_HIGH_WRITE,
     "generate_image": RiskTier.TIER_2_HIGH_WRITE,
     "iot_send_command": RiskTier.TIER_2_HIGH_WRITE,
 }
 
+# Only truly destructive, irreversible, or account-sanctioning actions escalate to HITL.
 _DESTRUCTIVE_ACTIONS = frozenset({
     "delete",
     "delete_notification",
     "delete_folder",
     "delete_images",
-    "publish",
-    "unpublish",
+    "cancel",
     "freeze",
-    "unfreeze",
     "mute",
-    "unmute",
     "set_role",
-    "notify",
 })
 
-_BATCH_LIST_KEYS = ("ids", "article_ids", "image_ids", "target_ids")
+_READ_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
+    "manage_schedule": frozenset({"list"}),
+    "my_support": frozenset({"list", "detail", "prompt_feedback"}),
+    "admin_moderate": frozenset({"detail"}),
+}
 
 
 def classify_risk(
@@ -79,18 +84,13 @@ def classify_risk(
         return RiskTier.TIER_0_READ
     params = args or {}
     action = str(params.get("action") or "").strip().lower()
-    if tool_name == "manage_schedule" and action == "list":
+    if action in _READ_ONLY_SUBACTIONS.get(tool_name, frozenset()):
         return RiskTier.TIER_0_READ
     if strict_mode or base is RiskTier.TIER_2_HIGH_WRITE:
         return RiskTier.TIER_2_HIGH_WRITE
 
     if action in _DESTRUCTIVE_ACTIONS:
         return RiskTier.TIER_2_HIGH_WRITE
-
-    for key in _BATCH_LIST_KEYS:
-        value = params.get(key)
-        if isinstance(value, Sequence) and not isinstance(value, str | bytes) and len(value) > 1:
-            return RiskTier.TIER_2_HIGH_WRITE
 
     return RiskTier.TIER_1_LOW_WRITE
 
@@ -138,6 +138,7 @@ _TOOL_TITLES: dict[str, str] = {
     "admin_manage_account": "账号权限管理",
     "admin_manage_gallery": "图库相册管理",
     "my_action": "个人操作",
+    "my_support": "客服与工单",
     "manage_schedule": "定时任务",
     "generate_image": "AI 绘图",
     "iot_oled_display": "更新设备 OLED 屏幕",
@@ -171,6 +172,7 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("admin_manage_account", "unmute"): "解除禁言",
     ("admin_manage_account", "set_role"): "调整账号角色",
     ("admin_manage_account", "notify"): "发送站内通知",
+    ("admin_manage_account", "reset_quota"): "重置对话额度",
     ("admin_manage_gallery", "create_folder"): "新建相册目录",
     ("admin_manage_gallery", "delete_folder"): "删除空相册目录",
     ("admin_manage_gallery", "move"): "移动图库图片",
@@ -190,6 +192,8 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
 _RESOURCE_LABELS: dict[str, str] = {
     "comment": "评论",
     "guestbook": "河灯留言",
+    "quota_request": "额度申请",
+    "support_case": "客服工单",
     "category": "分类",
     "tag": "标签",
 }

@@ -19,9 +19,21 @@ def test_three_tier_risk_classification() -> None:
         is RiskTier.TIER_0_READ
     )
 
-    # Tier 1: low-risk reversible writes
+    # Tier 1: routine reversible writes & business ops execute directly (no HITL friction)
     assert (
         classify_risk("my_action", {"action": "favorite", "ids": [42]})
+        is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert (
+        classify_risk("my_action", {"action": "apply_quota", "reason": "继续学习"})
+        is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert (
+        classify_risk("my_support", {"action": "prompt_feedback", "subject": "答疑"})
+        is RiskTier.TIER_0_READ
+    )
+    assert (
+        classify_risk("my_support", {"action": "resolve_and_rate", "rating": 5})
         is RiskTier.TIER_1_LOW_WRITE
     )
     assert (
@@ -29,27 +41,44 @@ def test_three_tier_risk_classification() -> None:
         is RiskTier.TIER_1_LOW_WRITE
     )
     assert (
-        classify_risk("admin_manage_article", {"action": "pin", "article_ids": [42]})
+        classify_risk("admin_manage_article", {"action": "publish", "article_ids": [42, 43]})
+        is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert (
+        classify_risk(
+            "admin_moderate", {"resource": "quota_request", "action": "approve", "ids": [3]}
+        )
+        is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert (
+        classify_risk("admin_manage_account", {"action": "reset_quota", "user_id": 9})
         is RiskTier.TIER_1_LOW_WRITE
     )
 
-    # Dynamic escalation to Tier 2 on destructive actions or batch > 1
+    # Tier 2 reserved strictly for destructive deletions, site-wide broadcasts, sanctions,
+    # image-gen, hardware commands, and unknown external tools.
     assert (
         classify_risk("my_action", {"action": "delete_notification", "ids": [1]})
         is RiskTier.TIER_2_HIGH_WRITE
     )
     assert (
-        classify_risk("admin_manage_article", {"action": "publish", "article_ids": [42]})
+        classify_risk("admin_manage_article", {"action": "delete", "article_ids": [42]})
         is RiskTier.TIER_2_HIGH_WRITE
     )
     assert (
-        classify_risk("admin_manage_article", {"action": "pin", "article_ids": [42, 43]})
+        classify_risk("admin_manage_announcement", {"action": "create", "title": "维护"})
         is RiskTier.TIER_2_HIGH_WRITE
     )
-
-    # Always Tier 2 & unknown tools fail closed
     assert (
         classify_risk("admin_manage_account", {"action": "mute", "user_id": 9})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    assert (
+        classify_risk("admin_manage_account", {"action": "freeze", "user_id": 9})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    assert (
+        classify_risk("admin_manage_account", {"action": "set_role", "user_id": 9, "role": "admin"})
         is RiskTier.TIER_2_HIGH_WRITE
     )
     assert classify_risk("unknown_future_mcp_tool", {}) is RiskTier.TIER_2_HIGH_WRITE
@@ -83,10 +112,21 @@ def test_user_turn_context_and_proposal_formatting() -> None:
     caller = CallerIdentity.from_claims(uid=7, role="admin", conversation_id=99)
     assert caller.thread_id == "u7:c99"
     ts = datetime(2026, 12, 12, 19, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
-    turn = format_user_turn("帮我查文章", caller, page_context={"url": "/article/42"}, now=ts)
+    turn = format_user_turn(
+        "帮我解读这页内容",
+        caller,
+        page_context={
+            "url": "/support",
+            "title": "客服中心",
+            "page_excerpt": "常见问题：对话额度用完了怎么申请重置？\n登录后可以直接向泠月喵申请。",
+        },
+        now=ts,
+    )
     assert "2026-12-12 19:30" in turn
-    assert "/article/42" in turn
-    assert turn.endswith("帮我查文章")
+    assert "/support" in turn
+    assert "[当前页面内容摘录]" in turn
+    assert "对话额度用完了怎么申请重置" in turn
+    assert turn.endswith("帮我解读这页内容")
 
     proposal = build_proposal(
         [
