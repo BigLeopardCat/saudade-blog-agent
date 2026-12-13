@@ -23,8 +23,11 @@ from langgraph.types import Command, StreamMode
 from pydantic import BaseModel, Field
 
 from agent.api.authentication import verify_assertion_claims, verify_checkpoint_claims
+from agent.scheduling.delegation_store import save_background_delegation
+from agent.scheduling.service import DbosSchedulerService
 from agent.v2.client import BlogV1Client
 from agent.v2.extensions.registry import ExtensionRegistry
+from agent.v2.extensions.scheduler import extract_schedule_items
 from agent.v2.graph import (
     build_abandoned_tool_messages,
     build_graph,
@@ -66,6 +69,12 @@ class PendingConfirmationRequest(BaseModel):
 class DropTurnRequest(BaseModel):
     uid: int | None = None
     turn_id: str = ""
+
+
+class AutomationControlRequest(BaseModel):
+    schedule_id: str = Field(..., min_length=3, max_length=64)
+    action: Literal["cancel", "pause", "resume"] = "cancel"
+    version: str = ""
 
 
 class SlotLease:
@@ -121,11 +130,13 @@ class V2Runtime:
         client: BlogV1Client | None = None,
         extensions: ExtensionRegistry | None = None,
         semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
+        scheduler: DbosSchedulerService | None = None,
     ) -> None:
         self._model_factory = model_factory
         self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or MemorySaver()
         self.client = client or BlogV1Client()
         self.extensions = extensions or ExtensionRegistry([])
+        self.scheduler = scheduler
         self.semantic_search = (
             semantic_search if semantic_search is not None else default_semantic_search
         )
@@ -173,6 +184,8 @@ class V2Runtime:
             await self._llm_http_client.aclose()
         self._llm_http_client = None
         self._llm_http_loop = None
+        if self.scheduler is not None:
+            await self.scheduler.aclose()
         await self.client.aclose()
 
 
@@ -199,12 +212,16 @@ def _authenticate(request: Request, conversation_id: int) -> CallerIdentity:
     claims = verify_assertion_claims(token) if token else None
     if not claims:
         raise HTTPException(status_code=401, detail="缺少有效的服务间身份断言")
-    return CallerIdentity.from_claims(
+    caller = CallerIdentity.from_claims(
         uid=int(claims["uid"]),
         role=claims.get("role"),
         delegation_token=str(claims.get("delegation") or ""),
         conversation_id=conversation_id,
     )
+    bg_token = str(claims.get("background_delegation") or "").strip()
+    if caller.role.is_admin and bg_token:
+        save_background_delegation(caller.uid, bg_token)
+    return caller
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -693,3 +710,43 @@ async def v2_drop_checkpoint_turn(
     if not claims:
         raise HTTPException(status_code=401, detail="无效的 checkpoint 清理断言")
     return {"dropped": True}
+
+
+@router.get("/automations")
+async def v2_list_automations(request: Request) -> dict[str, Any]:
+    """List durable DBOS schedules owned by the authenticated administrator."""
+    caller = _authenticate(request, 0)
+    if not caller.role.is_admin:
+        raise HTTPException(status_code=403, detail="仅管理员可查看后台定时任务")
+    runtime = get_runtime(request)
+    if runtime.scheduler is None:
+        return {"items": []}
+    records = await runtime.scheduler.list_for_owner(caller.uid)
+    return {"items": extract_schedule_items(records)}
+
+
+@router.post("/automations/control")
+async def v2_control_automation(
+    body: AutomationControlRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Cancel, pause, or resume an administrator's DBOS schedule from the task panel."""
+    caller = _authenticate(request, 0)
+    if not caller.role.is_admin:
+        raise HTTPException(status_code=403, detail="仅管理员可操作后台定时任务")
+    runtime = get_runtime(request)
+    if runtime.scheduler is None:
+        raise HTTPException(status_code=503, detail="后台定时任务服务未启用")
+    if body.action == "pause":
+        ok, message = await runtime.scheduler.pause_for_owner(caller.uid, body.schedule_id)
+    elif body.action == "resume":
+        ok, message = await runtime.scheduler.resume_for_owner(caller.uid, body.schedule_id)
+    else:
+        ok, message = await runtime.scheduler.cancel_for_owner(
+            caller.uid,
+            body.schedule_id,
+            expected_version=body.version,
+        )
+    if not ok:
+        raise HTTPException(status_code=409, detail=message)
+    return {"ok": True, "schedule_id": body.schedule_id, "action": body.action, "message": message}

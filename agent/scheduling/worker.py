@@ -1,0 +1,327 @@
+"""DBOS background scheduler worker entry point (`python -m agent.scheduling.worker`).
+
+Runs as ``saudade-scheduler.service`` via ``scripts/serve_scheduler.sh``.
+Executes read-only site digests & administrator reminders and delivers results
+idempotently to ``POST /api/protected/automation-results``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import signal
+import threading
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+from dbos import DBOS, DBOSConfig
+
+from agent.scheduling.delegation_store import load_background_delegation
+from agent.scheduling.service import (
+    SCHEDULED_WORKFLOW_NAME,
+    SCHEDULER_APP_NAME,
+    SCHEDULER_SCHEMA,
+    SCHEDULER_TIMEZONE,
+    resolve_scheduling_dsn,
+)
+from config.settings import settings
+from utils.logging import setup_logging
+
+logger = logging.getLogger(__name__)
+_SHANGHAI = ZoneInfo(SCHEDULER_TIMEZONE)
+_MAX_TITLE_CHARS = 80
+_MAX_NOTICE_CHARS = 960
+
+
+def build_run_id(workflow_id: str) -> str:
+    """Derive an ASCII-safe `run_id` accepted by `/api/protected/automation-results`."""
+    digest = hashlib.sha256(workflow_id.encode("utf-8")).hexdigest()[:32]
+    return f"dbos_{digest}"
+
+
+def _truncate(text: str, limit: int) -> str:
+    cleaned = text.replace("\x00", "").strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 3)].rstrip() + "..."
+
+
+def _fetch_site_json(
+    client: httpx.Client,
+    path: str,
+    token: str,
+    *,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any] | list[Any] | None:
+    base = settings.agent_admin_base.rstrip("/")
+    try:
+        resp = client.get(
+            f"{base}{path}",
+            params=params,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=10.0,
+        )
+        if resp.status_code != 200:
+            logger.warning("[scheduler] GET %s returned HTTP %s", path, resp.status_code)
+            return None
+        payload = resp.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(data, dict | list):
+            return data
+    except (httpx.HTTPError, ValueError):
+        logger.warning("[scheduler] GET %s failed", path, exc_info=True)
+    return None
+
+
+def _render_digest_lines(
+    overview: Mapping[str, Any] | None,
+    diagnostics: Mapping[str, Any] | None,
+    todos: list[Any] | None,
+) -> list[str]:
+    lines: list[str] = []
+    if overview:
+        lines.append(
+            f"文章共 {overview.get('articles_total', 0)} 篇"
+            f"（公开 {overview.get('articles_public', 0)} / "
+            f"草稿私密 {overview.get('articles_draft', 0)}），"
+            f"近 {overview.get('days', 7)} 天阅读 {overview.get('recent_views', 0)} 次；"
+            f"待审评论 {overview.get('pending_comments', 0)} 条、"
+            f"河灯留言 {overview.get('pending_guestbook', 0)} 条，"
+            f"未完成待办 {overview.get('open_todos', 0)} 项。"
+        )
+    if diagnostics:
+        raw_host = diagnostics.get("host")
+        host: Mapping[str, Any] = raw_host if isinstance(raw_host, Mapping) else {}
+        raw_mem = host.get("memory")
+        mem: Mapping[str, Any] = raw_mem if isinstance(raw_mem, Mapping) else {}
+        total_b = float(mem.get("totalBytes") or 0)
+        avail_b = float(mem.get("availableBytes") or 0)
+        mem_pct = ((total_b - avail_b) / total_b * 100.0) if total_b > 0 else 0.0
+        cpu_pct = host.get("cpuPercent")
+        cpu_str = f"{float(cpu_pct):.1f}%" if cpu_pct is not None else "采样中"
+        services = diagnostics.get("services")
+        svc_str = (
+            " / ".join(
+                f"{s.get('name')}={s.get('state')}"
+                for s in services
+                if isinstance(s, Mapping)
+            )
+            if isinstance(services, list)
+            else ""
+        )
+        lines.append(
+            f"主机状态：CPU {cpu_str}，内存占用 {mem_pct:.1f}%；"
+            f"服务：{svc_str or '正常'}。"
+        )
+    if todos:
+        preview = "；".join(
+            f"#{t.get('id')} {t.get('text', '')}"
+            for t in todos[:5]
+            if isinstance(t, Mapping)
+        )
+        if preview:
+            lines.append(f"近期未完成待办：{preview}")
+    return lines
+
+
+def collect_scheduled_payload(
+    scheduled_time: datetime,
+    context: Mapping[str, Any],
+    *,
+    http_client: httpx.Client | None = None,
+    token_override: str | None = None,
+) -> dict[str, str]:
+    """Build title, summary notice content, and full result text for a scheduled run."""
+    owner_id = int(context.get("owner_id") or 0)
+    name = str(context.get("name") or "定时任务").strip() or "定时任务"
+    kind = str(context.get("kind") or "reminder").strip().lower()
+    task_prompt = str(context.get("task_prompt") or "").strip()
+    local_ts = scheduled_time.astimezone(_SHANGHAI).strftime("%Y-%m-%d %H:%M")
+
+    if kind == "reminder":
+        title = _truncate(f"定时提醒：{name}", _MAX_TITLE_CHARS)
+        body = task_prompt or name
+        full = f"触发时间：{local_ts}（Asia/Shanghai）\n提醒内容：{body}"
+        return {"title": title, "content": _truncate(full, _MAX_NOTICE_CHARS), "result_text": full}
+
+    token = token_override if token_override is not None else load_background_delegation(owner_id)
+    lines: list[str] = [f"触发时间：{local_ts}（Asia/Shanghai）"]
+    if task_prompt:
+        lines.append(f"巡检目标：{task_prompt}")
+
+    if not token:
+        lines.append("提示：后台只读委托凭据尚未就绪或已过期，请在站点与泠月喵对话一次自动续期。")
+    else:
+        own_client = http_client is None
+        client = http_client or httpx.Client(trust_env=False, timeout=10.0)
+        try:
+            ov = _fetch_site_json(client, "/api/v1/admin/overview", token, params={"days": 7})
+            dg = _fetch_site_json(client, "/api/v1/admin/diagnostics", token)
+            td = _fetch_site_json(client, "/api/v1/admin/todos", token, params={"limit": 5})
+            digest_lines = _render_digest_lines(
+                ov if isinstance(ov, Mapping) else None,
+                dg if isinstance(dg, Mapping) else None,
+                td if isinstance(td, list) else None,
+            )
+            if digest_lines:
+                lines.extend(digest_lines)
+            else:
+                lines.append("本次未能拉取到站点指标，请检查主站状态或重新登录后刷新凭据。")
+        finally:
+            if own_client:
+                client.close()
+
+    title = _truncate(f"定时简报：{name}", _MAX_TITLE_CHARS)
+    full_text = "\n".join(lines)
+    return {
+        "title": title,
+        "content": _truncate(full_text, _MAX_NOTICE_CHARS),
+        "result_text": full_text,
+    }
+
+
+def deliver_scheduled_result(
+    *,
+    owner_id: int,
+    schedule_id: str,
+    run_id: str,
+    title: str,
+    content: str,
+    result_text: str,
+    http_client: httpx.Client | None = None,
+    token_override: str | None = None,
+) -> dict[str, Any]:
+    """Idempotently deliver a scheduled task result via `/api/protected/automation-results`."""
+    token = token_override if token_override is not None else load_background_delegation(owner_id)
+    if not token:
+        raise RuntimeError(
+            f"Missing background delegation token for owner_id={owner_id}; cannot deliver {run_id}"
+        )
+    base = settings.agent_admin_base.rstrip("/")
+    payload: dict[str, Any] = {
+        "runId": run_id,
+        "title": _truncate(title, _MAX_TITLE_CHARS),
+        "content": _truncate(content, _MAX_NOTICE_CHARS),
+        "resultText": _truncate(result_text, 60000),
+        "status": "completed",
+    }
+    if schedule_id.startswith("sc_") and len(schedule_id) == 35:
+        payload["scheduleId"] = schedule_id
+
+    own_client = http_client is None
+    client = http_client or httpx.Client(trust_env=False, timeout=15.0)
+    try:
+        resp = client.post(
+            f"{base}/api/protected/automation-results",
+            headers={"Authorization": f"Bearer {token}"},
+            json=payload,
+            timeout=15.0,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"automation-results rejected HTTP {resp.status_code}: {resp.text[:240]}"
+            )
+        body = resp.json()
+        return body if isinstance(body, dict) else {"raw": body}
+    finally:
+        if own_client:
+            client.close()
+
+
+@DBOS.step()
+def _step_collect(scheduled_iso: str, context: dict[str, Any]) -> dict[str, str]:
+    ts = datetime.fromisoformat(scheduled_iso)
+    return collect_scheduled_payload(ts, context)
+
+
+@DBOS.step()
+def _step_deliver(
+    owner_id: int,
+    schedule_id: str,
+    run_id: str,
+    rendered: dict[str, str],
+) -> dict[str, Any]:
+    return deliver_scheduled_result(
+        owner_id=owner_id,
+        schedule_id=schedule_id,
+        run_id=run_id,
+        title=rendered["title"],
+        content=rendered["content"],
+        result_text=rendered["result_text"],
+    )
+
+
+@DBOS.workflow(name=SCHEDULED_WORKFLOW_NAME)
+def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
+    """Durable DBOS workflow executed on schedule or manual trigger."""
+    ctx = dict(context) if isinstance(context, Mapping) else {}
+    owner_id = int(ctx.get("owner_id") or 0)
+    schedule_id = str(ctx.get("schedule_id") or "")
+    wf_id = DBOS.workflow_id or f"{schedule_id}-{scheduled_time.isoformat()}"
+    run_id = build_run_id(wf_id)
+    logger.info(
+        "[scheduler.worker] Running schedule=%s owner=%s wf=%s run_id=%s",
+        schedule_id,
+        owner_id,
+        wf_id,
+        run_id,
+    )
+    rendered = _step_collect(scheduled_time.isoformat(), ctx)
+    receipt = _step_deliver(owner_id, schedule_id, run_id, rendered)
+    logger.info(
+        "[scheduler.worker] Delivered schedule=%s run_id=%s receipt=%s",
+        schedule_id,
+        run_id,
+        receipt.get("data", receipt),
+    )
+
+
+def main() -> None:
+    setup_logging()
+    if not settings.scheduling_enabled:
+        logger.warning("SCHEDULING_ENABLED is false; scheduler worker exiting cleanly.")
+        return
+    dsn = resolve_scheduling_dsn()
+    if not dsn:
+        raise RuntimeError("SCHEDULING_DSN or CHECKPOINT_DSN must be set to start scheduler worker")
+
+    config: DBOSConfig = {
+        "name": SCHEDULER_APP_NAME,
+        "system_database_url": dsn,
+        "dbos_system_schema": SCHEDULER_SCHEMA,
+        "sys_db_pool_size": 4,
+        "scheduler_polling_interval_sec": 10.0,
+        "application_version": "v2",
+        "auto_upgrade": True,
+        "run_migrations": True,
+        "log_level": settings.log_level,
+    }
+    DBOS(config=config)
+    DBOS.launch()
+    logger.info(
+        "Saudade DBOS scheduler worker started (app=%s, schema=%s, workflow=%s)",
+        SCHEDULER_APP_NAME,
+        SCHEDULER_SCHEMA,
+        SCHEDULED_WORKFLOW_NAME,
+    )
+
+    stop_event = threading.Event()
+
+    def _handle_stop(signum: int, _frame: Any) -> None:
+        logger.info("Received signal %s; shutting down DBOS scheduler worker...", signum)
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+    try:
+        stop_event.wait()
+    finally:
+        DBOS.destroy()
+        logger.info("Saudade DBOS scheduler worker stopped.")
+
+
+if __name__ == "__main__":
+    main()

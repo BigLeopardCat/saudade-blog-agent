@@ -10,7 +10,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from agent.v2.extensions import ExtensionRegistry, IotMcpExtension
+from agent.scheduling.service import DbosSchedulerService, resolve_scheduling_dsn
+from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
 from agent.v2.persistence import open_v2_checkpointer
 from agent.v2.router import ChatSlotPool, V2Runtime
 from config.settings import settings
@@ -57,10 +58,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with open_v2_checkpointer() as v2_checkpointer:
             iot_ext = IotMcpExtension()
             await iot_ext.discover()
-            extensions = ExtensionRegistry([iot_ext])
+            ext_list: list[IotMcpExtension | SchedulerExtension] = [iot_ext]
+            scheduler_service: DbosSchedulerService | None = None
+            if settings.scheduling_enabled and resolve_scheduling_dsn():
+                try:
+                    scheduler_service = DbosSchedulerService.from_dsn()
+                    if scheduler_service is not None:
+                        ext_list.append(SchedulerExtension(enabled=True, service=scheduler_service))
+                        logger.info("DBOS scheduler control-plane ready (manage_schedule enabled)")
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "[v2.lifecycle] DBOS scheduler unavailable; manage_schedule disabled",
+                        exc_info=True,
+                    )
+                    scheduler_service = None
+            extensions = ExtensionRegistry(list(ext_list))
             runtime = V2Runtime(
                 checkpointer=v2_checkpointer,
                 extensions=extensions,
+                scheduler=scheduler_service,
             )
             app.state.v2_runtime = runtime
             app.state.runtime = runtime

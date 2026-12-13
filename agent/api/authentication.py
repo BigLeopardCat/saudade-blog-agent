@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import jwt
 from jwt import InvalidTokenError
@@ -12,7 +13,7 @@ from config.settings import settings
 logger = logging.getLogger(__name__)
 
 
-def verify_assertion_claims(token: str, *, audience: str = "agent") -> dict | None:
+def verify_assertion_claims(token: str, *, audience: str = "agent") -> dict[str, Any] | None:
     """Accept signed, unexpired agent assertions, including Rust's numeric subject."""
     try:
         if not settings.agent_assertion_secret:
@@ -38,6 +39,7 @@ def verify_assertion_claims(token: str, *, audience: str = "agent") -> dict | No
             "uid": uid,
             "role": str(role) if role else None,
             "delegation": claims.get("delegation", ""),
+            "background_delegation": claims.get("background_delegation", ""),
         }
     except (InvalidTokenError, ValueError, TypeError):
         return None
@@ -49,7 +51,7 @@ def verify_checkpoint_claims(
     conversation_id: int,
     operation: str,
     audience: str = "agent",
-) -> dict | None:
+) -> dict[str, Any] | None:
     """Verify a host-signed checkpoint maintenance assertion scoped to `(cid, operation)`."""
     try:
         if not settings.agent_assertion_secret:

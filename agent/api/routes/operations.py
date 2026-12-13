@@ -89,6 +89,12 @@ async def health(request: Request) -> dict[str, object]:
             "chat_slots_max": (
                 slots_max if isinstance(slots_max, int) else settings.max_concurrent_streams
             ),
+            "scheduler_active": getattr(runtime, "scheduler", None) is not None,
+            "extensions": (
+                runtime.extensions.enabled_names()
+                if runtime is not None and getattr(runtime, "extensions", None) is not None
+                else []
+            ),
         },
     }
 

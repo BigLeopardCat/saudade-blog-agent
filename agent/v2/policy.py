@@ -182,7 +182,9 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("manage_schedule", "create"): "新建定时任务",
     ("manage_schedule", "pause"): "暂停定时任务",
     ("manage_schedule", "resume"): "恢复定时任务",
+    ("manage_schedule", "cancel"): "取消定时任务",
     ("manage_schedule", "delete"): "删除定时任务",
+    ("manage_schedule", "trigger"): "立即试跑定时任务",
 }
 
 _RESOURCE_LABELS: dict[str, str] = {
@@ -220,6 +222,9 @@ _RISK_HINTS: dict[tuple[str, str], str] = {
     ),
     ("admin_manage_gallery", "move"): "将批量调整所选图片所属相册目录，URL 与文章引用保持不变",
     ("generate_image", ""): "将消耗绘图配额生成图片",
+    ("manage_schedule", "create"): "将按 Cron 周期持久化执行，并通过站内通知推送提醒或只读简报",
+    ("manage_schedule", "cancel"): "取消后该定时任务将被永久移除，不再触发",
+    ("manage_schedule", "trigger"): "将立即在后台执行一次该任务并推送站内通知",
     ("iot_send_command", ""): "将向真实物联网设备下发硬件指令",
 }
 
@@ -249,6 +254,7 @@ _TARGET_ID_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("article_id", "文章编号", "文章 #", ""),
     ("image_id", "图片编号", "图片 #", ""),
     ("folder_id", "目录编号", "目录 #", ""),
+    ("schedule_id", "任务编号", "", ""),
     ("notification_id", "通知编号", "通知 #", ""),
     ("job_id", "任务编号", "任务 #", ""),
 )
@@ -269,6 +275,7 @@ _DETAIL_KEYS: tuple[tuple[str, str], ...] = (
     ("content", "内容"),
     ("text", "内容"),
     ("prompt", "画面描述"),
+    ("task_prompt", "执行内容"),
     ("cron", "执行周期"),
 )
 
