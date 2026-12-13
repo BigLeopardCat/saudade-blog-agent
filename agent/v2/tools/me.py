@@ -440,6 +440,65 @@ async def _run_my_support_resolve(
     return f"已更新服务记录：{_format_support_case_line(data)}", {}
 
 
+async def _run_my_support_read(
+    client: BlogV1Client,
+    *,
+    action: Literal["list", "detail"],
+    case_id: int | None,
+    status: str,
+    config: RunnableConfig | None,
+) -> str:
+    if action == "list":
+        res = await client.get(
+            "/api/v1/me/support/cases",
+            params={"status": status.strip() or None},
+            config=config,
+        )
+        if not res.ok:
+            return f"查询我的工单失败：{res.error_message}"
+        data = res.data if isinstance(res.data, dict) else {}
+        raw_items = data.get("items")
+        items = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
+        if not items:
+            return "当前没有客服咨询或工单记录，也可以查看 [常见问题页](/support)。"
+        return "### 我的咨询与工单\n" + "\n".join(_format_support_case_line(c) for c in items)
+    if not case_id:
+        return "查看工单详情必须提供 case_id。"
+    res = await client.get(f"/api/v1/me/support/cases/{case_id}", config=config)
+    if not res.ok:
+        return f"读取工单 #{case_id} 失败：{res.error_message}"
+    return _format_support_detail(res.data if isinstance(res.data, dict) else {})
+
+
+async def _run_my_support_open(
+    client: BlogV1Client,
+    *,
+    kind: Literal["question", "ticket"],
+    subject: str,
+    body: str,
+    config: RunnableConfig | None,
+) -> str:
+    clean_subject = subject.strip()
+    clean_body = body.strip()
+    if not clean_subject or not clean_body:
+        return "新建咨询或工单需要提供 subject 与 body。"
+    idem = make_idempotency_key(
+        config,
+        "support-open",
+        payload={"kind": kind, "subject": clean_subject, "body": clean_body},
+    )
+    res = await client.post(
+        "/api/v1/me/support/cases",
+        json_body={"kind": kind, "subject": clean_subject, "body": clean_body},
+        config=config,
+        idempotency_key=idem,
+    )
+    if not res.ok:
+        return f"提交工单失败：{res.error_message}"
+    data = res.data if isinstance(res.data, dict) else {}
+    return f"已创建记录：{_format_support_case_line(data)}"
+
+
 async def _run_my_support(
     client: BlogV1Client,
     *,
@@ -474,47 +533,16 @@ async def _run_my_support(
                 }
             },
         )
-    if action == "list":
-        res = await client.get(
-            "/api/v1/me/support/cases",
-            params={"status": status.strip() or None},
-            config=config,
+    if action in {"list", "detail"}:
+        read_text = await _run_my_support_read(
+            client, action=action, case_id=case_id, status=status, config=config
         )
-        if not res.ok:
-            return f"查询我的工单失败：{res.error_message}", {}
-        data = res.data if isinstance(res.data, dict) else {}
-        raw_items = data.get("items")
-        items = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
-        if not items:
-            return "当前没有客服咨询或工单记录，也可以查看 [常见问题页](/support)。", {}
-        return "### 我的咨询与工单\n" + "\n".join(_format_support_case_line(c) for c in items), {}
-    if action == "detail":
-        if not case_id:
-            return "查看工单详情必须提供 case_id。", {}
-        res = await client.get(f"/api/v1/me/support/cases/{case_id}", config=config)
-        if not res.ok:
-            return f"读取工单 #{case_id} 失败：{res.error_message}", {}
-        return _format_support_detail(res.data if isinstance(res.data, dict) else {}), {}
+        return read_text, {}
     if action == "open":
-        clean_subject = subject.strip()
-        clean_body = body.strip()
-        if not clean_subject or not clean_body:
-            return "新建咨询或工单需要提供 subject 与 body。", {}
-        idem = make_idempotency_key(
-            config,
-            "support-open",
-            payload={"kind": kind, "subject": clean_subject, "body": clean_body},
+        open_text = await _run_my_support_open(
+            client, kind=kind, subject=subject, body=body, config=config
         )
-        res = await client.post(
-            "/api/v1/me/support/cases",
-            json_body={"kind": kind, "subject": clean_subject, "body": clean_body},
-            config=config,
-            idempotency_key=idem,
-        )
-        if not res.ok:
-            return f"提交工单失败：{res.error_message}", {}
-        data = res.data if isinstance(res.data, dict) else {}
-        return f"已创建记录：{_format_support_case_line(data)}", {}
+        return open_text, {}
     if action == "resolve_and_rate":
         return await _run_my_support_resolve(
             client,
