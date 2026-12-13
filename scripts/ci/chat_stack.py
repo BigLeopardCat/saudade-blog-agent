@@ -808,7 +808,7 @@ def _verify_backpressure_and_traces(
         r["kind"] == "approval"
         and r["hitl_decision"] == "approve"
         and any(
-            tc["name"] == "admin_manage_article" and tc["status"] == "success"
+            tc["name"] == "admin_manage_announcement" and tc["status"] == "success"
             for tc in r["tool_calls"]
         )
         for r in rows
