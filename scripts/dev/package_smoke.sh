@@ -42,6 +42,6 @@ log_config = Path(installed.locate_file("config/logging.json"))
 assert log_config.is_file()
 logging.config.dictConfig(json.loads(log_config.read_text()))
 admin_tools = tools_for_role(Role.ADMIN, client=BlogV1Client(base_url="http://127.0.0.1:3000"))
-assert len(admin_tools) == 18
+assert len(admin_tools) == 19
 print("Production-only v2 wheel installation and ASGI import passed")
 PY

@@ -17,8 +17,8 @@ def test_static_tool_counts_per_role() -> None:
     assert len(tools_for_role(Role.ZAKO)) == 0
     assert len(tools_for_role(Role.VISITOR)) == 4
     assert len(tools_for_role(Role.USER)) == 7
-    assert len(tools_for_role(Role.ADMIN)) == 18
-    assert len(tools_for_role(Role.SUPERADMIN)) == 18
+    assert len(tools_for_role(Role.ADMIN)) == 19
+    assert len(tools_for_role(Role.SUPERADMIN)) == 19
     # Verify zero dynamic `load_*` fake tools exist in any role.
     for role in (Role.VISITOR, Role.USER, Role.ADMIN):
         names = [t.name for t in tools_for_role(role)]
@@ -339,3 +339,165 @@ async def test_admin_edit_article_and_draft_read_and_hitl_policy() -> None:
     ).to_dict()
     assert proposal["title"] == "请确认：新建文章草稿"
     assert "非公开草稿" in str(proposal["items"][0]["fields"])
+
+
+@pytest.mark.anyio
+async def test_admin_gallery_tools_and_hitl_policy() -> None:
+    seen: list[tuple[str, str, str | None]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path, req.headers.get("Idempotency-Key")))
+        if req.method == "GET" and req.url.path == "/api/v1/admin/gallery":
+            assert req.url.params.get("folder_id") == "2"
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "summary": {
+                            "total_images": 12,
+                            "local_images": 4,
+                            "r2_images": 8,
+                            "favorite_images": 2,
+                            "uncategorized_images": 3,
+                            "folder_count": 2,
+                        },
+                        "folders": [
+                            {"id": 1, "parent_id": 0, "name": "文章封面", "image_count": 5},
+                            {"id": 2, "parent_id": 0, "name": "摄影记录", "image_count": 4},
+                        ],
+                        "images": [
+                            {
+                                "id": 15,
+                                "url": "https://img.example/sunset.webp",
+                                "storage": "r2",
+                                "display_name": "海边日落",
+                                "description": "胶片风格",
+                                "folder_id": 2,
+                                "folder_name": "摄影记录",
+                                "is_favorite": True,
+                            }
+                        ],
+                        "next_cursor": None,
+                    }
+                },
+            )
+        if req.method == "POST" and req.url.path == "/api/v1/admin/gallery/actions":
+            body = req.read().decode("utf-8")
+            if '"create_folder"' in body:
+                return httpx.Response(
+                    201,
+                    json={
+                        "data": {
+                            "action": "create_folder",
+                            "changed": True,
+                            "affected": 1,
+                            "folder": {
+                                "id": 7,
+                                "parent_id": 0,
+                                "name": "旅行相册",
+                                "image_count": 0,
+                            },
+                        }
+                    },
+                )
+            if '"set_article_cover"' in body:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "action": "set_article_cover",
+                            "changed": True,
+                            "affected": 1,
+                            "article_id": 42,
+                            "cover_url": "https://img.example/sunset.webp",
+                        }
+                    },
+                )
+            if '"delete_images"' in body:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "action": "delete_images",
+                            "changed": True,
+                            "affected": 1,
+                            "changed_ids": [15],
+                            "cleanup_pending_ids": [15],
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "action": "move",
+                        "changed": True,
+                        "affected": 1,
+                        "changed_ids": [15],
+                    }
+                },
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "not found"}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(handler))
+    admin_tools = {t.name: t for t in tools_for_role(Role.ADMIN, client=client)}
+    cfg = {"configurable": {"thread_id": "u1:c11", "delegation_token": "admin-tok"}}
+
+    listed = await admin_tools["admin_list"].ainvoke(
+        {"resource": "gallery", "status": "folder:2", "limit": 10}, config=cfg
+    )
+    assert "共 **12** 张图片" in listed and "摄影记录" in listed and "海边日落 ⭐" in listed
+
+    created = await admin_tools["admin_manage_gallery"].ainvoke(
+        {"action": "create_folder", "name": "旅行相册"}, config=cfg
+    )
+    assert "#7「旅行相册」" in created
+
+    cover = await admin_tools["admin_manage_gallery"].ainvoke(
+        {"action": "set_article_cover", "article_id": 42, "image_id": 15, "fit": "cover"},
+        config=cfg,
+    )
+    assert "文章 #42" in cover and "图片 #15" in cover
+
+    deleted = await admin_tools["admin_manage_gallery"].ainvoke(
+        {"action": "delete_images", "image_ids": [15]}, config=cfg
+    )
+    assert "清理队列" in deleted
+    assert all(idem is not None for m, _, idem in seen if m == "POST")
+    await client.aclose()
+
+    # Policy: low-risk single-item writes stay Tier 1; batch & destructive ops escalate to Tier 2.
+    assert (
+        classify_risk("admin_manage_gallery", {"action": "create_folder", "name": "旅行"})
+        is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert (
+        classify_risk("admin_manage_gallery", {"action": "move", "image_ids": [15], "folder_id": 2})
+        is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert (
+        classify_risk(
+            "admin_manage_gallery", {"action": "move", "image_ids": [15, 16], "folder_id": 2}
+        )
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    assert (
+        classify_risk("admin_manage_gallery", {"action": "delete_images", "image_ids": [15]})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    assert (
+        classify_risk("admin_manage_gallery", {"action": "delete_folder", "folder_id": 7})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    proposal = build_proposal(
+        [
+            {
+                "id": "call_gal_del",
+                "name": "admin_manage_gallery",
+                "args": {"action": "delete_images", "image_ids": [15, 16]},
+            }
+        ]
+    ).to_dict()
+    assert proposal["title"] == "请确认：删除图库图片"
+    assert "#15、#16（共 2 张）" in str(proposal["items"][0]["fields"])
+    assert "自动拦截" in str(proposal["items"][0]["fields"])

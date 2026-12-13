@@ -9,6 +9,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
+from agent.v2.tools.admin_gallery import build_admin_gallery_tools, fetch_admin_gallery
 from agent.v2.tools.admin_reports import build_admin_report_tools
 from agent.v2.tools.me import make_idempotency_key
 from agent.v2.tools.public import format_article_card
@@ -20,12 +21,15 @@ class AdminOverviewArgs(BaseModel):
 
 class AdminListArgs(BaseModel):
     resource: Literal[
-        "articles", "comments", "guestbook", "accounts", "todos", "announcements"
-    ] = Field(..., description="要查看的后台资源列表类型。")
-    query: str = Field(default="", description="可选关键词过滤（适用于文章、账号）。")
+        "articles", "comments", "guestbook", "accounts", "todos", "announcements", "gallery"
+    ] = Field(..., description="要查看的后台资源列表类型（含图库相册 gallery）。")
+    query: str = Field(default="", description="可选关键词过滤（适用于文章、账号、图库）。")
     status: str = Field(
         default="",
-        description="可选状态过滤（文章：public/private/draft；审核：pending/approved/rejected）。",
+        description=(
+            "可选过滤条件（文章：public/private/draft；审核：pending/approved/rejected；"
+            "图库：local/r2/favorite/uncategorized/folder:<目录ID>）。"
+        ),
     )
     limit: int = Field(default=20, ge=1, le=50, description="返回条数。")
 
@@ -162,12 +166,18 @@ async def _run_admin_overview(
 async def _run_admin_list(
     client: BlogV1Client,
     *,
-    resource: Literal["articles", "comments", "guestbook", "accounts", "todos", "announcements"],
+    resource: Literal[
+        "articles", "comments", "guestbook", "accounts", "todos", "announcements", "gallery"
+    ],
     query: str = "",
     status: str = "",
     limit: int = 20,
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource == "gallery":
+        return await fetch_admin_gallery(
+            client, query=query, status=status, limit=limit, config=config
+        )
     if resource in {"comments", "guestbook"}:
         res = await client.get(
             "/api/v1/admin/moderation",
@@ -508,7 +518,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_list(
         resource: Literal[
-            "articles", "comments", "guestbook", "accounts", "todos", "announcements"
+            "articles", "comments", "guestbook", "accounts", "todos", "announcements", "gallery"
         ],
         config: RunnableConfig,
         query: str = "",
@@ -647,7 +657,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_list,
             name="admin_list",
-            description="查看后台文章、评论、留言、账号、待办或公告列表。",
+            description="查看后台文章、评论、留言、账号、待办、公告或图库相册列表。",
             args_schema=AdminListArgs,
         ),
         StructuredTool.from_function(
@@ -695,5 +705,6 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             description="管理用户账号：冻结/解冻、禁言/解除、变更角色或发送站务通知（均需确认）。",
             args_schema=AdminManageAccountArgs,
         ),
+        *build_admin_gallery_tools(client),
         *build_admin_report_tools(client),
     ]

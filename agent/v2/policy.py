@@ -37,6 +37,7 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_manage_article": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_taxonomy": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_todo": RiskTier.TIER_1_LOW_WRITE,
+    "admin_manage_gallery": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
     # Tier 2 always: article-edit/moderation/broadcast/account/scheduling/image-gen/hardware-cmd
     "admin_edit_article": RiskTier.TIER_2_HIGH_WRITE,
@@ -51,6 +52,8 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
 _DESTRUCTIVE_ACTIONS = frozenset({
     "delete",
     "delete_notification",
+    "delete_folder",
+    "delete_images",
     "publish",
     "unpublish",
     "freeze",
@@ -61,7 +64,7 @@ _DESTRUCTIVE_ACTIONS = frozenset({
     "notify",
 })
 
-_BATCH_LIST_KEYS = ("ids", "article_ids", "target_ids")
+_BATCH_LIST_KEYS = ("ids", "article_ids", "image_ids", "target_ids")
 
 
 def classify_risk(
@@ -133,6 +136,7 @@ _TOOL_TITLES: dict[str, str] = {
     "admin_manage_announcement": "公告管理",
     "admin_manage_todo": "待办事项管理",
     "admin_manage_account": "账号权限管理",
+    "admin_manage_gallery": "图库相册管理",
     "my_action": "个人操作",
     "manage_schedule": "定时任务",
     "generate_image": "AI 绘图",
@@ -167,6 +171,13 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("admin_manage_account", "unmute"): "解除禁言",
     ("admin_manage_account", "set_role"): "调整账号角色",
     ("admin_manage_account", "notify"): "发送站内通知",
+    ("admin_manage_gallery", "create_folder"): "新建相册目录",
+    ("admin_manage_gallery", "delete_folder"): "删除空相册目录",
+    ("admin_manage_gallery", "move"): "移动图库图片",
+    ("admin_manage_gallery", "favorite"): "更新图库收藏",
+    ("admin_manage_gallery", "update_metadata"): "更新图片信息",
+    ("admin_manage_gallery", "set_article_cover"): "设置文章封面",
+    ("admin_manage_gallery", "delete_images"): "删除图库图片",
     ("my_action", "delete_notification"): "删除通知",
     ("manage_schedule", "create"): "新建定时任务",
     ("manage_schedule", "pause"): "暂停定时任务",
@@ -203,6 +214,11 @@ _RISK_HINTS: dict[tuple[str, str], str] = {
     ("admin_manage_account", "freeze"): "冻结后该账号无法登录与交互",
     ("admin_manage_account", "mute"): "禁言期间无法发表评论或留言",
     ("admin_manage_account", "set_role"): "将即时变更该账号的后台访问权限",
+    ("admin_manage_gallery", "delete_folder"): "仅允许删除空目录；含图片或子目录时会自动拒绝",
+    ("admin_manage_gallery", "delete_images"): (
+        "若图片正被文章、评论或头像引用将自动拦截；未引用图片将从图库与存储中永久移除"
+    ),
+    ("admin_manage_gallery", "move"): "将批量调整所选图片所属相册目录，URL 与文章引用保持不变",
     ("generate_image", ""): "将消耗绘图配额生成图片",
     ("iot_send_command", ""): "将向真实物联网设备下发硬件指令",
 }
@@ -231,6 +247,8 @@ _TARGET_ID_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("target_id", "对象编号", "#", ""),
     ("todo_id", "对象编号", "待办 #", ""),
     ("article_id", "文章编号", "文章 #", ""),
+    ("image_id", "图片编号", "图片 #", ""),
+    ("folder_id", "目录编号", "目录 #", ""),
     ("notification_id", "通知编号", "通知 #", ""),
     ("job_id", "任务编号", "任务 #", ""),
 )
@@ -241,6 +259,7 @@ _DETAIL_KEYS: tuple[tuple[str, str], ...] = (
     ("state", "电平状态"),
     ("duration", "持续时间"),
     ("title", "标题"),
+    ("display_name", "图片名称"),
     ("description", "摘要"),
     ("name", "名称"),
     ("tags", "标签"),
@@ -266,6 +285,10 @@ def _extract_target_field(
     ):
         desc = _format_id_list(article_ids, "篇")
         return desc, {"label": "文章编号", "value": desc}
+    image_ids = args.get("image_ids")
+    if isinstance(image_ids, Sequence) and not isinstance(image_ids, str | bytes) and image_ids:
+        desc = _format_id_list(image_ids, "张")
+        return desc, {"label": "图片编号", "value": desc}
     ids = args.get("ids")
     if isinstance(ids, Sequence) and not isinstance(ids, str | bytes) and ids:
         desc = _format_id_list(ids, "条" if resource else "项")

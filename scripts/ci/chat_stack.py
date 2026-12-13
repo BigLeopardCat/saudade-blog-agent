@@ -630,6 +630,117 @@ def _verify_admin_idempotency_and_webhook(
     assert patched.json()["data"]["is_public"] is False
 
 
+def _verify_gallery_management(
+    client: httpx.Client,
+    blog_base: str,
+    blog_dsn: str,
+    user_tok: str,
+    admin_tok: str,
+    draft_id: int,
+) -> None:
+    # Contract 8: /api/v1/admin/gallery read + folder/metadata/cover/reference-protected delete.
+    assert (
+        client.get(
+            f"{blog_base}/api/v1/admin/gallery",
+            headers={"Authorization": f"Bearer {user_tok}"},
+        ).status_code
+        == 403
+    )
+    img_url = f"/api/protect/download/ci-stack-{secrets.token_hex(4)}.png"
+    with psycopg.connect(blog_dsn, autocommit=True) as conn:
+        row = conn.execute(
+            "INSERT INTO images (image_url) VALUES (%s) RETURNING image_key",
+            (img_url,),
+        ).fetchone()
+        assert row is not None
+        img_id = int(row[0])
+
+    admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+    folder_hdr = {**admin_hdr, "Idempotency-Key": f"v2-folder-{secrets.token_hex(6)}"}
+    f1 = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=folder_hdr,
+        json={"action": "create_folder", "name": "CI Album"},
+    )
+    assert f1.status_code == 201, f1.text
+    folder_id = int(f1.json()["data"]["folder"]["id"])
+    f2 = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=folder_hdr,
+        json={"action": "create_folder", "name": "CI Album"},
+    )
+    assert f2.status_code == 201 and f2.json().get("meta", {}).get("idempotent_replay") is True
+
+    mv = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=admin_hdr,
+        json={"action": "move", "image_ids": [img_id], "folder_id": folder_id},
+    )
+    assert mv.status_code == 200 and mv.json()["data"]["changed"] is True, mv.text
+
+    meta = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=admin_hdr,
+        json={
+            "action": "update_metadata",
+            "image_id": img_id,
+            "display_name": "CI Cover",
+            "description": "E2E test image",
+            "is_favorite": True,
+        },
+    )
+    assert meta.status_code == 200, meta.text
+
+    snap = client.get(
+        f"{blog_base}/api/v1/admin/gallery",
+        headers=admin_hdr,
+        params={"folder_id": folder_id, "favorite": "true", "q": "CI Cover"},
+    )
+    assert snap.status_code == 200, snap.text
+    assert snap.json()["data"]["images"][0]["id"] == img_id
+
+    cov = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=admin_hdr,
+        json={"action": "set_article_cover", "article_id": draft_id, "image_id": img_id},
+    )
+    assert cov.status_code == 200 and cov.json()["data"]["cover_url"] == img_url, cov.text
+
+    ref_del = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=admin_hdr,
+        json={"action": "delete_images", "image_ids": [img_id]},
+    )
+    assert ref_del.status_code == 409, ref_del.text
+    assert ref_del.json()["error"]["code"] == "image_referenced"
+
+    nonempty = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=admin_hdr,
+        json={"action": "delete_folder", "folder_id": folder_id},
+    )
+    assert nonempty.status_code == 409, nonempty.text
+    assert nonempty.json()["error"]["code"] == "folder_not_empty"
+
+    with psycopg.connect(blog_dsn, autocommit=True) as conn:
+        conn.execute("UPDATE note SET cover = NULL WHERE id = %s", (draft_id,))
+
+    del_img = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=admin_hdr,
+        json={"action": "delete_images", "image_ids": [img_id]},
+    )
+    assert del_img.status_code == 200, del_img.text
+    assert del_img.json()["data"]["cleanup_pending_ids"] == [img_id]
+
+    del_folder = client.post(
+        f"{blog_base}/api/v1/admin/gallery/actions",
+        headers=admin_hdr,
+        json={"action": "delete_folder", "folder_id": folder_id},
+    )
+    assert del_folder.status_code == 200, del_folder.text
+
+
 def _verify_backpressure_and_traces(
     client: httpx.Client,
     blog_base: str,
@@ -813,6 +924,7 @@ def run(args: argparse.Namespace) -> None:
             _verify_admin_idempotency_and_webhook(
                 client, blog_base, agent_base, user_tok, admin_tok, assertion_secret
             )
+            _verify_gallery_management(client, blog_base, blog_dsn, user_tok, admin_tok, draft_id)
             _verify_backpressure_and_traces(
                 client, blog_base, agent_base, user_tok, provider, trace_dir
             )
@@ -827,6 +939,7 @@ def run(args: argparse.Namespace) -> None:
                 "v2_chat_slots_429_zero_leak",
                 "v1_rag_hmac_webhook",
                 "v1_admin_article_draft_edit",
+                "v1_admin_gallery_management",
             ],
             "provider_calls": provider.snapshot()["calls"],
         }
