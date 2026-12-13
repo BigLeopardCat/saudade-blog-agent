@@ -82,6 +82,27 @@ rollback() {
   fi
   echo "Deployment failed; previous release restored when available" >&2
 }
+prune_old_releases() {
+  local keep="${DEPLOY_KEEP_RELEASES:-3}"
+  [[ "$keep" =~ ^[1-9][0-9]*$ ]] || keep=3
+  local active_path
+  active_path="$(readlink -e -- "$release_root/current" 2>/dev/null || true)"
+  local -a ordered=()
+  mapfile -t ordered < <(ls -1dt -- "$release_root/releases"/*/ 2>/dev/null || true)
+  local kept=0
+  for dir in "${ordered[@]}"; do
+    dir="${dir%/}"
+    if [[ -n "$active_path" && "$dir" == "$active_path" ]]; then
+      kept=$((kept + 1))
+      continue
+    fi
+    if (( kept < keep )); then
+      kept=$((kept + 1))
+      continue
+    fi
+    rm -rf -- "$dir" || true
+  done
+}
 activate "$release"
 if ! restart_services; then
   rollback
@@ -99,6 +120,7 @@ for attempt in {1..45}; do
       rollback
       exit 1
     fi
+    prune_old_releases
     echo "Published $revision"
     exit 0
   fi
