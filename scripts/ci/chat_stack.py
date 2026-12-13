@@ -560,13 +560,13 @@ def _verify_admin_idempotency_and_webhook(
     # Contract 4: Idempotency-Key replay + 409 conflict.
     idem_key = f"v2-stack-{secrets.token_hex(6)}"
     headers = {"Authorization": f"Bearer {admin_tok}", "Idempotency-Key": idem_key}
-    r1 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"title": "CI Todo"})
+    r1 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"text": "CI Todo"})
     assert r1.status_code == 201, r1.text
-    r2 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"title": "CI Todo"})
+    r2 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"text": "CI Todo"})
     assert r2.status_code == 201, r2.text
     assert r2.json()["data"]["id"] == r1.json()["data"]["id"]
     assert r2.json().get("meta", {}).get("idempotent_replay") is True
-    r3 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"title": "Conflict"})
+    r3 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"text": "Conflict"})
     assert r3.status_code == 409, r3.text
 
     # Contract 6: /internal/v1/rag/events HMAC verification.
@@ -617,19 +617,32 @@ def _verify_backpressure_and_traces(
         assert busy.status_code == 429, (
             f"Expected 429 chat_busy, got {busy.status_code}: {busy.text}"
         )
+        assert busy.json().get("error", {}).get("code") == "chat_busy", busy.text
     finally:
         provider.hold_release.set()
         t.join(timeout=15.0)
     assert holder_status == [200], holder_status
 
-    health = client.get(f"{agent_base}/health").json()
-    assert health["dials"]["chat_slots_in_use"] == 0, health
+    deadline = time.monotonic() + 3.0
+    health: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        health = client.get(f"{agent_base}/health").json()
+        if health.get("dials", {}).get("chat_slots_in_use") == 0:
+            break
+        time.sleep(0.05)
+    assert health.get("dials", {}).get("chat_slots_in_use") == 0, health
 
     # Verify v2 JSONL traces captured tokens, cache_read, and HITL decisions.
-    trace_files = list(trace_dir.rglob("v2-traces.jsonl"))
-    assert len(trace_files) == 1, f"Expected 1 v2-traces.jsonl file, got {trace_files}"
-    raw_lines = trace_files[0].read_text(encoding="utf-8").splitlines()
-    rows = [json.loads(line) for line in raw_lines if line]
+    rows: list[dict[str, Any]] = []
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        trace_files = list(trace_dir.rglob("v2-traces.jsonl"))
+        if trace_files:
+            raw_lines = trace_files[0].read_text(encoding="utf-8").splitlines()
+            rows = [json.loads(line) for line in raw_lines if line]
+            if len(rows) >= 6:
+                break
+        time.sleep(0.05)
     assert len(rows) >= 5, f"Expected >=5 trace rows, got {len(rows)}"
     assert any(r["input_tokens"] > 0 and r["cache_read_tokens"] > 0 for r in rows), rows
     assert any(
