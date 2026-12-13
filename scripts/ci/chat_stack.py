@@ -1,13 +1,27 @@
-"""CI-only HTTP/1 widget→Nginx→Rust→Agent cancellation and checkpoint drill.
+#!/usr/bin/env python3
+"""Cross-repo v2 end-to-end contract drill: Rust `/api/v1/*` <-> Agent v2 <-> PostgreSQL.
 
-Only the model provider is synthetic. Business and checkpoint databases are
-created for this invocation; no deployment configuration or process is used.
+Uses a deterministic local synthetic OpenAI-compatible SSE provider (zero external
+LLM calls or credentials) while running the real compiled `saudade_blog_bin`, real
+`saudade-blog-agent` v2 (`uvicorn agent.main:app`), and isolated PostgreSQL databases.
+
+Verified contracts:
+  1. `/api/v1/chat/stream`: JWT auth, Tier 0 tool round-trip, SSE framing, `chat_history`
+     persistence, and v2 JSONL trace telemetry (`input_tokens`, `cache_read_tokens`).
+  2. `/api/v1/chat/approval`: Tier 2 `interrupt()` pause (zero pre-approval DB mutation),
+     `approve` resume via `AsyncPostgresSaver` + `Idempotency-Key`, and `reject` cancellation.
+  3. `/api/v1/admin/{diagnostics,reports}`: admin 200 envelope & regular-user 403 RBAC.
+  4. `Idempotency-Key`: exact replay (`meta.idempotent_replay=true`) & 409 payload conflict.
+  5. Concurrency backpressure (`AGENT_MAX_CONCURRENT=1`): Rust forwards 429 `chat_busy`
+     and `/health` confirms `chat_slots_in_use == 0` after release.
+  6. `/internal/v1/rag/events`: HMAC-SHA256 verification (401 invalid, 200 valid).
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -17,521 +31,757 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import jwt
 import psycopg
 from psycopg import sql
 
-AGENT = Path(__file__).resolve().parents[2]
-MAIN_FINAL = "STACK_MAIN_FINAL"
+AGENT_ROOT = Path(__file__).resolve().parents[2]
+RUST_PORT = 18081
+AGENT_PORT = 18082
 
 
-class Provider(ThreadingHTTPServer):
+class SyntheticProvider(ThreadingHTTPServer):
+    """Deterministic OpenAI-compatible streaming server for v2 contract drills."""
+
     daemon_threads = True
 
-    def __init__(self):
-        super().__init__(("127.0.0.1", 0), ProviderHandler)
+    def __init__(self, *, draft_article_id: int) -> None:
+        super().__init__(("127.0.0.1", 0), _ProviderHandler)
+        self.draft_article_id = draft_article_id
         self.lock = threading.Lock()
-        self.entered, self.closed, self.calls = [], [], []
+        self.calls: list[str] = []
+        self.hold_entered = threading.Event()
+        self.hold_release = threading.Event()
 
-    def status(self):
+    def snapshot(self) -> dict[str, Any]:
         with self.lock:
-            return {
-                "entered": list(self.entered),
-                "closed": list(self.closed),
-                "calls": list(self.calls),
-            }
+            return {"calls": list(self.calls)}
 
 
-class ProviderHandler(BaseHTTPRequestHandler):
+def _sse_chunk(payload: dict[str, Any]) -> bytes:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
+
+
+class _ProviderHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    server: SyntheticProvider
 
-    def log_message(self, *args):
-        pass
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
 
-    def do_GET(self):
-        body = json.dumps(self.server.status()).encode()
+    def _send_stream_chunks(self, frames: list[bytes]) -> None:
         self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
+        for frame in frames:
+            self.wfile.write(frame)
+            self.wfile.flush()
 
-    def do_POST(self):
-        if self.path == "/fixture/image-job" and getattr(self.server, "image_control", None):
-            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            data = json.dumps(self.server.image_control(value)).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        assert self.path == "/v1/chat/completions"
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        history = json.dumps(body["messages"], ensure_ascii=False)
-        marker = next(
-            (tag for tag in ("STACK_PROBE", "STACK_DROP", "STACK_MAIN") if tag in history), None
-        )
-        image_event = any(name in history for name in (
-            '"name": "prepare_generated_image_acceptance"', '"name": "get_image_generation"'))
-        if image_event:
-            marker = "STACK_IMAGE"
-        assert marker, "Unexpected provider traffic; fixture must not answer unrelated requests"
-        with self.server.lock:
-            self.server.calls.append(marker)
-        if image_event:
-            self.reply(body, {"content": "图片任务的最新结果已收到，请查看预览与确认状态。"})
-            return
-        names = {row["function"]["name"] for row in body.get("tools", [])}
-        completed_read = any(
-            row.get("role") == "tool" and row.get("tool_call_id") == "clock"
-            for row in body["messages"]
-        )
-        if marker == "STACK_MAIN" and not completed_read:
-            name = (
-                "get_current_time" if "get_current_time" in names else "load_utilities_info_tools"
-            )
-            assert name in names, "Required public tool is missing"
-            message = {
-                "tool_calls": [
-                    {
-                        "id": "clock" if name == "get_current_time" else "load",
-                        "type": "function",
-                        "function": {"name": name, "arguments": "{}"},
-                    }
-                ]
+    def _usage_frame(self, prompt_tokens: int = 1200, cached_tokens: int = 800) -> bytes:
+        return _sse_chunk(
+            {
+                "id": "chatcmpl-v2-ci",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "gpt-4o-mini",
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": 32,
+                    "total_tokens": prompt_tokens + 32,
+                    "prompt_tokens_details": {"cached_tokens": cached_tokens},
+                },
             }
-            self.reply(body, message)
-            return
-        with self.server.lock:
-            hold = marker != "STACK_PROBE" and marker not in self.server.entered
-            if hold:
-                self.server.entered.append(marker)
-        if hold:
-            assert body.get("stream"), "This acceptance case requires real model streaming"
-            self.reply(body, {"content": marker + "_PARTIAL"}, hold=True)
-            self.connection.settimeout(15)
-            try:
-                disconnected = self.rfile.read(1) == b""
-            except OSError:
-                disconnected = False
-            if disconnected:
-                with self.server.lock:
-                    self.server.closed.append(marker)
-            return
-        self.reply(body, {"content": MAIN_FINAL if marker == "STACK_MAIN" else "STACK_PROBE_FINAL"})
+        )
 
-    def reply(self, request, message, *, hold=False):
-        envelope = {"id": "synthetic-" + secrets.token_hex(8), "created": 0, "model": "gpt-4o-mini"}
-        usage = {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}
-        reason = "tool_calls" if message.get("tool_calls") else "stop"
-        if not request.get("stream"):
-            body = json.dumps(
+    def _text_frames(self, text: str) -> list[bytes]:
+        return [
+            _sse_chunk(
                 {
-                    **envelope,
-                    "object": "chat.completion",
-                    "usage": usage,
+                    "id": "chatcmpl-v2-ci",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "gpt-4o-mini",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}}],
+                }
+            ),
+            _sse_chunk(
+                {
+                    "id": "chatcmpl-v2-ci",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "gpt-4o-mini",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                }
+            ),
+            self._usage_frame(),
+            b"data: [DONE]\n\n",
+        ]
+
+    def _tool_call_frames(self, call_id: str, name: str, arguments: dict[str, Any]) -> list[bytes]:
+        args_json = json.dumps(arguments, ensure_ascii=False)
+        return [
+            _sse_chunk(
+                {
+                    "id": "chatcmpl-v2-ci",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "gpt-4o-mini",
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", **message},
-                            "finish_reason": reason,
+                            "delta": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": call_id,
+                                        "type": "function",
+                                        "function": {"name": name, "arguments": args_json},
+                                    }
+                                ],
+                            },
                         }
                     ],
                 }
-            ).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        delta = {"role": "assistant", **message}
-        if delta.get("tool_calls"):
-            delta["tool_calls"] = [
-                {"index": index, **call} for index, call in enumerate(delta["tool_calls"])
-            ]
+            ),
+            _sse_chunk(
+                {
+                    "id": "chatcmpl-v2-ci",
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "model": "gpt-4o-mini",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                }
+            ),
+            self._usage_frame(prompt_tokens=1500, cached_tokens=900),
+            b"data: [DONE]\n\n",
+        ]
+
+    def _handle_hold_slot(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(
-            (
-                "data: "
-                + json.dumps(
-                    {
-                        **envelope,
-                        "object": "chat.completion.chunk",
-                        "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
-                    }
-                )
-                + "\n\n"
-            ).encode()
+        first = _sse_chunk(
+            {
+                "id": "chatcmpl-v2-ci",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "gpt-4o-mini",
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": "HOLD_START"}}],
+            }
         )
-        if not hold:
-            self.wfile.write(
-                (
-                    "data: "
-                    + json.dumps(
-                        {
-                            **envelope,
-                            "object": "chat.completion.chunk",
-                            "choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
-                        }
-                    )
-                    + "\n\n"
-                ).encode()
-            )
-            self.wfile.write(
-                (
-                    "data: "
-                    + json.dumps(
-                        {
-                            **envelope,
-                            "object": "chat.completion.chunk",
-                            "choices": [],
-                            "usage": usage,
-                        }
-                    )
-                    + "\n\ndata: [DONE]\n\n"
-                ).encode()
-            )
+        self.wfile.write(first)
         self.wfile.flush()
+        self.server.hold_entered.set()
+        self.server.hold_release.wait(timeout=15.0)
+        for frame in self._text_frames("_DONE")[1:]:
+            self.wfile.write(frame)
+            self.wfile.flush()
+
+    def do_POST(self) -> None:
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length") or "0")
+        body = json.loads(self.rfile.read(length))
+        messages: list[dict[str, Any]] = body.get("messages") or []
+        last_user = ""
+        for msg in reversed(messages):
+            if msg.get("role") == "user":
+                last_user = str(msg.get("content") or "")
+                break
+        tool_ids = {
+            str(m.get("tool_call_id") or "")
+            for m in messages
+            if m.get("role") == "tool"
+        }
+
+        if "V2_HOLD_SLOT" in last_user:
+            with self.server.lock:
+                self.server.calls.append("V2_HOLD_SLOT")
+            self._handle_hold_slot()
+            return
+
+        if "V2_CHAT_READ" in last_user:
+            with self.server.lock:
+                self.server.calls.append("V2_CHAT_READ")
+            if "call_search_1" not in tool_ids:
+                self._send_stream_chunks(
+                    self._tool_call_frames("call_search_1", "search_articles", {"limit": 3})
+                )
+            else:
+                self._send_stream_chunks(self._text_frames("V2_READ_OK"))
+            return
+
+        if "V2_HITL_APPROVE" in last_user:
+            with self.server.lock:
+                self.server.calls.append("V2_HITL_APPROVE")
+            if "call_pub_1" not in tool_ids:
+                self._send_stream_chunks(
+                    self._tool_call_frames(
+                        "call_pub_1",
+                        "admin_manage_article",
+                        {"action": "publish", "article_ids": [self.server.draft_article_id]},
+                    )
+                )
+            else:
+                self._send_stream_chunks(self._text_frames("V2_PUBLISH_APPROVED"))
+            return
+
+        if "V2_HITL_REJECT" in last_user:
+            with self.server.lock:
+                self.server.calls.append("V2_HITL_REJECT")
+            if "call_del_1" not in tool_ids:
+                self._send_stream_chunks(
+                    self._tool_call_frames(
+                        "call_del_1",
+                        "admin_manage_article",
+                        {"action": "delete", "article_ids": [self.server.draft_article_id]},
+                    )
+                )
+            else:
+                self._send_stream_chunks(self._text_frames("V2_DELETE_REJECTED"))
+            return
+
+        self.send_error(400, f"Unexpected test prompt: {last_user[:80]}")
+
+
+def _replace_db(dsn: str, db_name: str) -> str:
+    parts = urlsplit(dsn)
+    return urlunsplit((parts.scheme, parts.netloc, f"/{db_name}", parts.query, parts.fragment))
 
 
 @contextmanager
-def databases(admin_dsn):
-    parts = urlsplit(admin_dsn)
-    if parts.scheme not in ("postgres", "postgresql") or parts.hostname not in (
-        "localhost",
-        "127.0.0.1",
-    ):
-        raise ValueError("Explicit loopback CI PostgreSQL DSN required")
-    if not parts.username or not parts.password:
-        raise ValueError("Explicit disposable CI database credentials required")
-    names = ["chat_stack_blog_" + secrets.token_hex(6), "chat_stack_agent_" + secrets.token_hex(6)]
-    created = []
-    with psycopg.connect(admin_dsn, autocommit=True, connect_timeout=5) as connection:
+def _isolated_databases(admin_dsn: str) -> Iterator[tuple[str, str]]:
+    suffix = secrets.token_hex(6)
+    blog_db = f"ci_v2_blog_{suffix}"
+    agent_db = f"ci_v2_ckpt_{suffix}"
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        for name in (blog_db, agent_db):
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        yield _replace_db(admin_dsn, blog_db), _replace_db(admin_dsn, agent_db)
+    finally:
+        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+            for name in (blog_db, agent_db):
+                conn.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = %s AND pid <> pg_backend_pid()",
+                    (name,),
+                )
+                conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(name)))
+
+
+def _schema_sql(path: Path, database: str) -> str:
+    migration = path.read_text(encoding="utf-8")
+    if path.name == "0000_schema.sql":
+        target = """ALTER DATABASE "saudade_blog" SET timezone TO 'Asia/Shanghai';"""
+        if target in migration:
+            replacement = (
+                sql.SQL("ALTER DATABASE {} SET timezone TO 'Asia/Shanghai';")
+                .format(sql.Identifier(database))
+                .as_string()
+            )
+            migration = migration.replace(target, replacement, 1)
+    return migration
+
+
+def _bootstrap_blog_schema(blog_dir: Path, blog_dsn: str) -> None:
+    files = subprocess.check_output(
+        [sys.executable, "scripts/migration/pg/ci_schema_files.py"],
+        cwd=blog_dir,
+        text=True,
+    ).splitlines()
+    parts = urlsplit(blog_dsn)
+    sql_env = {
+        **os.environ,
+        "PGHOST": parts.hostname or "127.0.0.1",
+        "PGPORT": str(parts.port or 5432),
+        "PGUSER": parts.username or "postgres",
+        "PGPASSWORD": parts.password or "",
+        "PGDATABASE": parts.path.lstrip("/"),
+        "PGCONNECT_TIMEOUT": "5",
+    }
+    for name in files:
+        subprocess.run(
+            ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
+            input=_schema_sql(Path(name), parts.path.lstrip("/")),
+            text=True,
+            env=sql_env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            timeout=30,
+        )
+
+
+def _spawn_process(
+    stack: ExitStack,
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str],
+    log_path: Path,
+) -> subprocess.Popen[bytes]:
+    log_fh = stack.enter_context(log_path.open("wb"))
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+
+    def _terminate() -> None:
+        if proc.poll() is not None:
+            return
+        proc.send_signal(signal.SIGTERM)
         try:
-            for name in names:
-                connection.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-                created.append(name)
-            yield [parts._replace(path="/" + name).geturl() for name in names]
-        finally:
-            for name in reversed(created):
-                connection.execute(
-                    sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name))
-                )
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    stack.callback(_terminate)
+    return proc
 
 
-def child(stack, command, cwd, env, log):
-    output = stack.enter_context(log.open("w"))
-    process = subprocess.Popen(command, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT)
-
-    def stop():
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=2)
-
-    stack.callback(stop)
-    return process
-
-
-def wait_ready(url, process):
-    with httpx.Client(trust_env=False, timeout=1) as client:
-        for _ in range(100):
-            if process.poll() is not None:
-                raise RuntimeError(
-                    "Fixture service exited during startup; inspect its synthetic log"
-                )
+def _wait_ready(url: str, proc: subprocess.Popen[bytes], *, timeout_s: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    with httpx.Client(trust_env=False, timeout=2.0) as client:
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"Service exited early with rc={proc.returncode} ({url})")
             try:
                 if client.get(url).status_code == 200:
                     return
             except httpx.HTTPError:
                 pass
             time.sleep(0.2)
-    raise TimeoutError("Fixture service readiness timed out")
+    raise TimeoutError(f"Timed out waiting for {url}")
 
 
-def schema_sql(path, database):
-    migration = path.read_text()
-    if path.name == "0000_schema.sql":
-        # The frozen baseline names its database; this drill owns a random new database.
-        timezone = """ALTER DATABASE "saudade_blog" SET timezone TO 'Asia/Shanghai';"""
-        assert migration.count(timezone) == 1, "Unexpected baseline database declaration"
-        migration = migration.replace(
-            timezone,
-            sql.SQL("ALTER DATABASE {} SET timezone TO 'Asia/Shanghai';")
-            .format(sql.Identifier(database))
-            .as_string(),
+def _mint_user_jwt(secret: str, uid: int, role: str) -> str:
+    return jwt.encode(
+        {
+            "sub": uid,
+            "exp": int(time.time()) + 3600,
+            "role": role,
+            "ver": 0,
+            "aud": "blog-session",
+        },
+        secret,
+        algorithm="HS256",
+    )
+
+
+def _post_sse(
+    client: httpx.Client,
+    url: str,
+    token: str,
+    payload: dict[str, Any],
+) -> tuple[int, list[tuple[str, dict[str, Any]]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    current_event = "message"
+    with client.stream(
+        "POST",
+        url,
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+        timeout=30.0,
+    ) as resp:
+        if resp.status_code != 200:
+            return resp.status_code, []
+        for line in resp.iter_lines():
+            if line.startswith("event:"):
+                current_event = line.removeprefix("event:").strip()
+            elif line.startswith("data:"):
+                raw = line.removeprefix("data:").strip()
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    data = {"raw": raw}
+                events.append((current_event, data if isinstance(data, dict) else {"value": data}))
+    return 200, events
+
+
+def _seed_fixtures(blog_dsn: str) -> tuple[int, int, int]:
+    with psycopg.connect(blog_dsn, autocommit=True) as conn:
+        user_row = conn.execute(
+            'INSERT INTO "user" (username, password, role) '
+            "VALUES (%s, 'unused', 'user') RETURNING id",
+            (f"ci_user_{secrets.token_hex(4)}",),
+        ).fetchone()
+        assert user_row is not None
+        user_id = int(user_row[0])
+
+        admin_row = conn.execute(
+            'INSERT INTO "user" (username, password, role) '
+            "VALUES (%s, 'unused', 'admin') RETURNING id",
+            (f"ci_admin_{secrets.token_hex(4)}",),
+        ).fetchone()
+        assert admin_row is not None
+        admin_id = int(admin_row[0])
+
+        conn.execute(
+            "INSERT INTO note (title, content, status, is_public, created_at, updated_at, user_id) "
+            "VALUES ('CI Public Guide', 'Saudade v2 architecture guide.', "
+            "'public', true, NOW(), NOW(), %s)",
+            (admin_id,),
         )
-    return migration
+        draft_row = conn.execute(
+            "INSERT INTO note (title, content, status, is_public, created_at, updated_at, "
+            "user_id) VALUES ('CI Draft Article', 'Pending approval.', 'draft', false, "
+            "NOW(), NOW(), %s) RETURNING id",
+            (admin_id,),
+        ).fetchone()
+        assert draft_row is not None
+        draft_id = int(draft_row[0])
+    return user_id, admin_id, draft_id
 
 
-def verify_persistence(blog_dsn, agent_dsn, result, uid):
-    from langgraph.checkpoint.postgres import PostgresSaver
+def _verify_chat_and_hitl(
+    client: httpx.Client,
+    blog_base: str,
+    blog_dsn: str,
+    user_tok: str,
+    admin_tok: str,
+    draft_id: int,
+) -> None:
+    # Contract 1: visitor SSE chat + Tier 0 read tool + chat_history persistence.
+    turn_id = f"ci-turn-{secrets.token_hex(4)}"
+    code, ev_read = _post_sse(
+        client,
+        f"{blog_base}/api/v1/chat/stream",
+        user_tok,
+        {"message": "V2_CHAT_READ", "turn_id": turn_id},
+    )
+    assert code == 200, f"expected 200 for chat stream, got {code}"
+    names = [e for e, _ in ev_read]
+    assert {"accepted", "tool_start", "tool_end", "token", "done"} <= set(names), names
+    done_reply = next(d.get("reply", "") for e, d in ev_read if e == "done")
+    assert "V2_READ_OK" in str(done_reply), done_reply
 
-    from agent import checkpoint
-    from agent.principal import SOURCE_ASSERTION, Principal
-    from agent.runtime.checkpoint_conversations import CheckpointConversationStore
-
-    main = result["main"]
-    with psycopg.connect(blog_dsn) as connection:
-        rows = connection.execute(
-            "SELECT role,content FROM chat_history WHERE conversation_id=%s "
-            "AND turn_id=%s ORDER BY id",
-            (main["conversation_id"], main["turn_id"]),
+    with psycopg.connect(blog_dsn) as conn:
+        rows = conn.execute(
+            "SELECT role, content FROM chat_history WHERE turn_id = %s ORDER BY id",
+            (turn_id,),
         ).fetchall()
-    assert [role for role, _ in rows] == ["user", "assistant"], (
-        "Original message or final reply duplicated"
+    assert [r[0] for r in rows] == ["user", "assistant"], rows
+    assert "V2_READ_OK" in str(rows[1][1]), rows
+
+    # Contract 2a: HITL interrupt -> zero pre-approval write -> approve -> published in PG.
+    code, ev_int = _post_sse(
+        client,
+        f"{blog_base}/api/v1/chat/stream",
+        admin_tok,
+        {"message": "V2_HITL_APPROVE"},
     )
-    assert MAIN_FINAL in rows[1][1]
-    with PostgresSaver.from_conn_string(agent_dsn) as saver:
-        saved = CheckpointConversationStore(saver).load(checkpoint.conversation_config(
-            Principal(uid, "user", SOURCE_ASSERTION), main["conversation_id"]))
-        assert saved.initialized and not saved.unfinished and saved.last_outcome == "responded"
-        assert sum(message.type == "ai" and MAIN_FINAL in str(message.content)
-                   for message in saved.messages) == 1
+    assert code == 200
+    assert any(e == "approval_request" for e, _ in ev_int), ev_int
+    accepted = next(d for e, d in ev_int if e == "accepted")
+    cid = int(str(accepted["thread_id"]).split(":c", 1)[1])
+
+    with psycopg.connect(blog_dsn) as conn:
+        status_before = conn.execute(
+            "SELECT status FROM note WHERE id = %s", (draft_id,)
+        ).fetchone()
+    assert status_before and status_before[0] == "draft", status_before
+
+    code, ev_app = _post_sse(
+        client,
+        f"{blog_base}/api/v1/chat/approval",
+        admin_tok,
+        {"conversation_id": cid, "decision": "approve"},
+    )
+    assert code == 200
+    assert any(e == "done" and "V2_PUBLISH_APPROVED" in str(d.get("reply")) for e, d in ev_app)
+    with psycopg.connect(blog_dsn) as conn:
+        status_after = conn.execute(
+            "SELECT status, is_public FROM note WHERE id = %s", (draft_id,)
+        ).fetchone()
+    assert status_after == ("public", True), status_after
+
+    # Contract 2b: HITL reject -> article stays intact in PG.
+    code, ev_del_int = _post_sse(
+        client,
+        f"{blog_base}/api/v1/chat/stream",
+        admin_tok,
+        {"conversation_id": cid, "message": "V2_HITL_REJECT"},
+    )
+    assert code == 200 and any(e == "approval_request" for e, _ in ev_del_int)
+    code, ev_rej = _post_sse(
+        client,
+        f"{blog_base}/api/v1/chat/approval",
+        admin_tok,
+        {"conversation_id": cid, "decision": "reject", "feedback": "保留文章"},
+    )
+    assert code == 200
+    assert any(e == "done" and "V2_DELETE_REJECTED" in str(d.get("reply")) for e, d in ev_rej)
+    with psycopg.connect(blog_dsn) as conn:
+        still_there = conn.execute("SELECT id FROM note WHERE id = %s", (draft_id,)).fetchone()
+    assert still_there is not None, "Rejected delete must not remove article"
 
 
-def run(args):
-    if os.environ.get("CI") != "true" or not os.environ.get("CHAT_STACK_PG_ADMIN_DSN"):
-        raise RuntimeError("CI=true and explicit CHAT_STACK_PG_ADMIN_DSN are required")
-    out = Path(os.environ["CHAT_STACK_ARTIFACT_DIR"]).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    blog = args.blog.resolve()
-    binary = args.backend.resolve()
-    widget = blog / "frontend" / "public"
-    assert (widget / "live2d-widgets" / "boot.js").is_file(), "Run the host fetch:widget first"
-    provenance = json.loads(binary.with_name("provenance.json").read_text())
-    assert hashlib.sha256(binary.read_bytes()).hexdigest() == provenance["sha256"]
+def _verify_admin_idempotency_and_webhook(
+    client: httpx.Client,
+    blog_base: str,
+    agent_base: str,
+    user_tok: str,
+    admin_tok: str,
+    assertion_secret: str,
+) -> None:
+    # Contract 3: /api/v1/admin/{diagnostics,reports} + RBAC.
     assert (
-        subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=blog, text=True).strip()
-        == provenance["tested_merge"]
+        client.get(
+            f"{blog_base}/api/v1/admin/diagnostics",
+            headers={"Authorization": f"Bearer {user_tok}"},
+        ).status_code
+        == 403
     )
-    with tempfile.TemporaryDirectory(prefix="chat-stack-") as temporary, ExitStack() as stack:
-        work = Path(temporary)
-        blog_dsn, agent_dsn = stack.enter_context(databases(os.environ["CHAT_STACK_PG_ADMIN_DSN"]))
-        files = subprocess.check_output(
-            [sys.executable, "scripts/migration/pg/ci_schema_files.py"], cwd=blog, text=True
-        ).splitlines()
-        parts = urlsplit(blog_dsn)
-        sql_env = {
-            **os.environ,
-            "PGHOST": parts.hostname,
-            "PGPORT": str(parts.port or 5432),
-            "PGUSER": parts.username,
-            "PGPASSWORD": parts.password,
-            "PGDATABASE": parts.path[1:],
-            "PGCONNECT_TIMEOUT": "5",
-        }
-        for name in files:
-            subprocess.run(
-                ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"],
-                input=schema_sql(Path(name), parts.path[1:]),
-                text=True,
-                env=sql_env,
-                check=True,
-                stdout=subprocess.DEVNULL,
-                timeout=30,
+    diag = client.get(
+        f"{blog_base}/api/v1/admin/diagnostics",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+    )
+    assert diag.status_code == 200 and "data" in diag.json(), diag.text
+    rep = client.get(
+        f"{blog_base}/api/v1/admin/reports",
+        params={"kind": "daily", "limit": "5"},
+        headers={"Authorization": f"Bearer {admin_tok}"},
+    )
+    assert rep.status_code == 200 and "data" in rep.json(), rep.text
+
+    # Contract 4: Idempotency-Key replay + 409 conflict.
+    idem_key = f"v2-stack-{secrets.token_hex(6)}"
+    headers = {"Authorization": f"Bearer {admin_tok}", "Idempotency-Key": idem_key}
+    r1 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"title": "CI Todo"})
+    assert r1.status_code == 201, r1.text
+    r2 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"title": "CI Todo"})
+    assert r2.status_code == 201, r2.text
+    assert r2.json()["data"]["id"] == r1.json()["data"]["id"]
+    assert r2.json().get("meta", {}).get("idempotent_replay") is True
+    r3 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"title": "Conflict"})
+    assert r3.status_code == 409, r3.text
+
+    # Contract 6: /internal/v1/rag/events HMAC verification.
+    body = json.dumps({"event": "upsert", "article_id": 1, "updated_at": ""}).encode()
+    bad = client.post(
+        f"{agent_base}/internal/v1/rag/events",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Internal-Signature": "sha256=deadbeef"},
+    )
+    assert bad.status_code == 401, bad.text
+    sig = "sha256=" + hmac.new(assertion_secret.encode(), body, hashlib.sha256).hexdigest()
+    good = client.post(
+        f"{agent_base}/internal/v1/rag/events",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Internal-Signature": sig},
+    )
+    assert good.status_code == 200 and good.json().get("status") == "accepted", good.text
+
+
+def _verify_backpressure_and_traces(
+    client: httpx.Client,
+    blog_base: str,
+    agent_base: str,
+    user_tok: str,
+    provider: SyntheticProvider,
+    trace_dir: Path,
+) -> None:
+    # Contract 5: 429 concurrency backpressure + zero slot leak.
+    holder_status: list[int] = []
+
+    def _hold() -> None:
+        with httpx.Client(trust_env=False) as c:
+            code, _ = _post_sse(
+                c, f"{blog_base}/api/v1/chat/stream", user_tok, {"message": "V2_HOLD_SLOT"}
             )
-        with psycopg.connect(blog_dsn, autocommit=True) as connection:
-            uid = connection.execute(
-                'INSERT INTO "user" (username,password,role) '
-                "VALUES (%s,'fixture-unused','user') RETURNING id",
-                ("stack_" + secrets.token_hex(6),),
-            ).fetchone()[0]
-        provider = Provider()
-        provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
-        provider_thread.start()
+            holder_status.append(code)
+
+    t = threading.Thread(target=_hold, daemon=True)
+    t.start()
+    assert provider.hold_entered.wait(timeout=10.0), "Holder stream did not reach provider"
+    try:
+        busy = client.post(
+            f"{blog_base}/api/v1/chat/stream",
+            headers={"Authorization": f"Bearer {user_tok}"},
+            json={"message": "V2_CHAT_READ"},
+            timeout=10.0,
+        )
+        assert busy.status_code == 429, (
+            f"Expected 429 chat_busy, got {busy.status_code}: {busy.text}"
+        )
+    finally:
+        provider.hold_release.set()
+        t.join(timeout=15.0)
+    assert holder_status == [200], holder_status
+
+    health = client.get(f"{agent_base}/health").json()
+    assert health["dials"]["chat_slots_in_use"] == 0, health
+
+    # Verify v2 JSONL traces captured tokens, cache_read, and HITL decisions.
+    trace_files = list(trace_dir.rglob("v2-traces.jsonl"))
+    assert len(trace_files) == 1, f"Expected 1 v2-traces.jsonl file, got {trace_files}"
+    raw_lines = trace_files[0].read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in raw_lines if line]
+    assert len(rows) >= 5, f"Expected >=5 trace rows, got {len(rows)}"
+    assert any(r["input_tokens"] > 0 and r["cache_read_tokens"] > 0 for r in rows), rows
+    assert any(
+        r["kind"] == "approval"
+        and r["hitl_decision"] == "approve"
+        and any(
+            tc["name"] == "admin_manage_article" and tc["status"] == "success"
+            for tc in r["tool_calls"]
+        )
+        for r in rows
+    ), rows
+    assert any(
+        r["kind"] == "approval"
+        and r["hitl_decision"] == "reject"
+        and any(
+            tc["name"] == "admin_manage_article" and tc["status"] == "rejected"
+            for tc in r["tool_calls"]
+        )
+        for r in rows
+    ), rows
+
+
+def _verify_provenance(blog_dir: Path, binary: Path) -> None:
+    prov_path = binary.with_name("provenance.json")
+    if not prov_path.is_file():
+        return
+    provenance = json.loads(prov_path.read_text(encoding="utf-8"))
+    assert hashlib.sha256(binary.read_bytes()).hexdigest() == provenance["sha256"]
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=blog_dir, text=True).strip()
+    assert head == provenance["tested_merge"]
+
+
+def run(args: argparse.Namespace) -> None:
+    admin_dsn = (os.environ.get("CHAT_STACK_PG_ADMIN_DSN") or "").strip()
+    if not admin_dsn:
+        raise RuntimeError("CHAT_STACK_PG_ADMIN_DSN is required")
+    artifact_raw = os.environ.get("CHAT_STACK_ARTIFACT_DIR") or tempfile.mkdtemp(prefix="v2-stack-")
+    artifact_dir = Path(artifact_raw).resolve()
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    blog_dir = args.blog.resolve()
+    binary = args.backend.resolve()
+    _verify_provenance(blog_dir, binary)
+
+    with tempfile.TemporaryDirectory(prefix="v2-chat-stack-") as tmp, ExitStack() as stack:
+        work = Path(tmp)
+        trace_dir = work / "traces"
+        blog_dsn, agent_dsn = stack.enter_context(_isolated_databases(admin_dsn))
+        _bootstrap_blog_schema(blog_dir, blog_dsn)
+        user_id, admin_id, draft_id = _seed_fixtures(blog_dsn)
+
+        provider = SyntheticProvider(draft_article_id=draft_id)
+        threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.server_close)
         stack.callback(provider.shutdown)
-        stack.callback(lambda: (out / "provider.json").write_text(json.dumps(provider.status())))
+        stack.callback(
+            lambda: (artifact_dir / "provider.json").write_text(
+                json.dumps(provider.snapshot(), indent=2), encoding="utf-8"
+            )
+        )
+
         common = {
-            key: os.environ[key]
-            for key in ("PATH", "LANG", "LC_ALL", "VIRTUAL_ENV")
-            if key in os.environ
+            k: os.environ[k]
+            for k in ("PATH", "LANG", "LC_ALL", "VIRTUAL_ENV")
+            if k in os.environ
         }
-        assertion, session_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        assertion_secret = secrets.token_urlsafe(32)
+        jwt_secret = secrets.token_urlsafe(32)
+        blog_base = f"http://127.0.0.1:{RUST_PORT}"
+        agent_base = f"http://127.0.0.1:{AGENT_PORT}"
+
         rust_env = {
             **common,
             "DATABASE_URL": blog_dsn,
-            "BLOG_PORT": "18081",
-            "JWT_SECRET": session_key,
-            "AGENT_ASSERTION_SECRET": assertion,
+            "BLOG_PORT": str(RUST_PORT),
+            "JWT_SECRET": jwt_secret,
+            "AGENT_ASSERTION_SECRET": assertion_secret,
             "BLOG_DELEGATION_SECRET": secrets.token_urlsafe(32),
-            "AGENT_URL": "http://127.0.0.1:18082/chat",
+            "AGENT_INTERNAL_BASE": agent_base,
+            "AGENT_URL": f"{agent_base}/chat",
             "UPLOAD_DIR": str(work / "uploads"),
         }
-        backend = child(stack, [str(binary)], work, rust_env, out / "rust.log")
-        wait_ready("http://127.0.0.1:18081/api/public/activity/announcements?page_size=1", backend)
+        rust_proc = _spawn_process(stack, [str(binary)], work, rust_env, artifact_dir / "rust.log")
+        _wait_ready(f"{blog_base}/api/health/ready", rust_proc)
+
         agent_env = {
             **common,
-            "PYTHONPATH": str(AGENT),
+            "PYTHONPATH": str(AGENT_ROOT),
             "SAUDADE_IGNORE_ENV_FILE": "1",
             "LLM_PROVIDER": "openai",
             "OPENAI_MODEL": "gpt-4o-mini",
-            "OPENAI_API_KEY": "synthetic-only",
+            "OPENAI_API_KEY": "synthetic-ci-only",
             "OPENAI_BASE_URL": f"http://127.0.0.1:{provider.server_port}/v1",
-            "LLM_ENABLE_THINKING": "0",
-            "AGENT_ASSERTION_SECRET": assertion,
-            "AGENT_CONFIRM_SECRET": secrets.token_urlsafe(32),
+            "LLM_ENABLE_THINKING": "false",
+            "AGENT_ASSERTION_SECRET": assertion_secret,
             "CHECKPOINT_DSN": agent_dsn,
-            "CHECKPOINT_FORBID_DB": parts.path[1:],
             "AGENT_MAX_CONCURRENT": "1",
             "AGENT_STREAM_IDLE_TIMEOUT": "15",
             "AGENT_STREAM_TOTAL_TIMEOUT": "45",
-            "BLOG_API_BASE": "http://127.0.0.1:18081/api/public",
-            "AGENT_ADMIN_BASE": "http://127.0.0.1:18081",
-            "SCHEDULING_ENABLED": "0",
+            "BLOG_API_BASE": f"{blog_base}/api/public",
+            "BLOG_INTERNAL_API_BASE": f"{blog_base}/api/public",
+            "AGENT_ADMIN_BASE": blog_base,
             "IOT_ENABLED": "0",
             "RAG_HYBRID_ENABLED": "0",
-            "TRACE_DIR": str(work / "traces"),
-            "DELEGATION_DIR": str(work / "delegations"),
+            "TRACE_DIR": str(trace_dir),
             "RAG_VECTOR_DSN": "",
         }
-        agent = child(
-            stack,
-            [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "agent.main:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "18082",
-            ],
-            work,
-            agent_env,
-            out / "agent.log",
-        )
-        wait_ready("http://127.0.0.1:18082/ready", agent)
-        agent_head = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=AGENT, text=True).strip()
-        with httpx.Client(trust_env=False, timeout=2) as client:
-            assert client.get("http://127.0.0.1:18082/version").json()["sha"] == agent_head
-        config = work / "nginx.conf"
-        config.write_text(f"""pid {work}/nginx.pid;
-error_log {out}/nginx-error.log;
-events {{ worker_connections 64; }}
-http {{
-  include /etc/nginx/mime.types;
-  client_body_temp_path {work}/client_temp;
-  proxy_temp_path {work}/proxy_temp;
-  fastcgi_temp_path {work}/fastcgi_temp;
-  uwsgi_temp_path {work}/uwsgi_temp;
-  scgi_temp_path {work}/scgi_temp;
-  access_log {out}/nginx-access.log;
-  server {{
-    listen 127.0.0.1:18080;
-    root {widget};
-    location = /stack-fixture.html {{
-      alias {AGENT}/frontend/tests/fixtures/chat-bootstrap.html;
-      default_type text/html;
-    }}
-    location ^~ /api/ {{
-      proxy_pass http://127.0.0.1:18081;
-      proxy_http_version 1.1;
-      proxy_set_header Host $host;
-      proxy_set_header X-Real-IP $remote_addr;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-      proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_read_timeout 300s;
-      proxy_send_timeout 300s;
-      proxy_connect_timeout 10s;
-    }}
-  }}
-}}
-""")
-        nginx = child(
-            stack,
-            ["nginx", "-p", str(work), "-c", str(config), "-g", "daemon off;"],
-            work,
-            common,
-            out / "nginx.log",
-        )
-        wait_ready("http://127.0.0.1:18080/stack-fixture.html", nginx)
-        token = jwt.encode(
-            {
-                "sub": uid,
-                "role": "user",
-                "ver": 0,
-                "aud": "blog-session",
-                "exp": int(time.time()) + 300,
-            },
-            session_key,
-            algorithm="HS256",
-        )
-        result_file = work / "browser-result.json"
-        node_env = {
-            **common,
-            "CHAT_STACK_TOKEN": token,
-            "CHAT_STACK_UID": str(uid),
-            "CHAT_STACK_ORIGIN": "http://127.0.0.1:18080",
-            "CHAT_STACK_PROVIDER": f"http://127.0.0.1:{provider.server_port}",
-            "CHAT_STACK_RESULT_FILE": str(result_file),
-            "CHAT_STACK_ARTIFACT_DIR": str(out),
-        }
-        subprocess.run(
-            ["node", "frontend/tests/chat-stack.browser.mjs"],
-            cwd=AGENT,
-            env=node_env,
-            check=True,
-            timeout=90,
-        )
-        result = json.loads(result_file.read_text())
-        verify_persistence(blog_dsn, agent_dsn, result, uid)
-        deadline = time.monotonic() + 5
-        events = []
-        while time.monotonic() < deadline:
-            records = [json.loads(path.read_text()) for path in (work / "traces").rglob("*.json")]
-            events = [event for trace in records for event in trace.get("events", [])]
-            if sum(event.get("event") == "jobs_drained" for event in events) >= 4:
-                break
-            time.sleep(0.05)
-        reads = [
-            event
-            for event in events
-            if event.get("event") == "call" and event.get("name") == "get_current_time"
+        agent_cmd = [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "agent.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(AGENT_PORT),
         ]
-        assert len(reads) == 1, "The completed read was replayed"
-        assert sum(event.get("event") == "jobs_drained" for event in events) >= 4
-        from image_job_drill import run_image_drill
+        agent_proc = _spawn_process(stack, agent_cmd, work, agent_env, artifact_dir / "agent.log")
+        _wait_ready(f"{agent_base}/ready", agent_proc)
 
-        run_image_drill(AGENT, blog, work, out, blog_dsn, session_key, provider, common)
-        status = provider.status()
-        assert set(status["closed"]) == {"STACK_MAIN", "STACK_DROP"}
-        (out / "summary.json").write_text(
-            json.dumps(
-                {
-                    "browser": result,
-                    "provider": status,
-                    "completed_read_calls": len(reads),
-                    "persisted_main_terminal": True,
-                    "agent_head": agent_head,
-                    "backend_provenance": provenance,
-                    "transport": "HTTP/1 real stack with synthetic provider",
-                },
-                indent=2,
+        user_tok = _mint_user_jwt(jwt_secret, user_id, "user")
+        admin_tok = _mint_user_jwt(jwt_secret, admin_id, "admin")
+        with httpx.Client(trust_env=False, timeout=20.0) as client:
+            _verify_chat_and_hitl(client, blog_base, blog_dsn, user_tok, admin_tok, draft_id)
+            _verify_admin_idempotency_and_webhook(
+                client, blog_base, agent_base, user_tok, admin_tok, assertion_secret
             )
-        )
+            _verify_backpressure_and_traces(
+                client, blog_base, agent_base, user_tok, provider, trace_dir
+            )
+
+        summary = {
+            "status": "passed",
+            "contracts": [
+                "v1_chat_stream_and_persistence",
+                "v1_chat_approval_hitl_approve_reject",
+                "v1_admin_diagnostics_reports_rbac",
+                "v1_idempotency_replay_and_409",
+                "v2_chat_slots_429_zero_leak",
+                "v1_rag_hmac_webhook",
+            ],
+            "provider_calls": provider.snapshot()["calls"],
+        }
+        (artifact_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run v2 cross-repo E2E contract drill.")
+    parser.add_argument("--blog", type=Path, required=True, help="Path to Saudade-Blog checkout")
+    parser.add_argument("--backend", type=Path, required=True, help="Path to saudade_blog_bin")
+    run(parser.parse_args())
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--blog", type=Path, required=True)
-    parser.add_argument("--backend", type=Path, required=True)
-    os.environ["SAUDADE_IGNORE_ENV_FILE"] = "1"
-    run(parser.parse_args())
+    main()

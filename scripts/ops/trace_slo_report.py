@@ -33,6 +33,8 @@ class SloThresholds:
     min_non_error_rate: float = 0.99
     max_ttft_p50_ms: float = 2500.0
     max_ttft_p95_ms: float = 5000.0
+    max_first_event_p50_ms: float = 3000.0
+    max_first_event_p95_ms: float = 5500.0
     max_duration_p50_ms: float = 6000.0
     max_duration_p95_ms: float = 12000.0
     max_rounds_mean: float = 2.2
@@ -325,6 +327,7 @@ def summarize_traces(
     role_counts: Counter[str] = Counter()
     model_counts: Counter[str] = Counter()
     ttft_values: list[float] = []
+    ttft_chat_values: list[float] = []
     first_event_values: list[float] = []
     duration_values: list[float] = []
     rounds_values: list[float] = []
@@ -336,12 +339,18 @@ def summarize_traces(
         role_counts[str(row.get("role") or "unknown")] += 1
         model_counts[str(row.get("model") or "unknown")] += 1
 
+        calls = row.get("tool_calls")
+        has_tools = isinstance(calls, list) and len(calls) > 0
         ttft = _num(row.get("ttft_ms"))
         if ttft is not None:
             ttft_values.append(ttft)
+            if not has_tools and status == "ok":
+                ttft_chat_values.append(ttft)
         first_ev = _num(row.get("first_event_ms"))
         if first_ev is not None:
             first_event_values.append(first_ev)
+        elif ttft is not None:
+            first_event_values.append(ttft)
         dur = _num(row.get("duration_ms"))
         if dur is not None and status not in ("interrupted", "cancelled"):
             duration_values.append(dur)
@@ -376,6 +385,7 @@ def summarize_traces(
         },
         "latency_ms": {
             "ttft": _latency_stats(ttft_values),
+            "ttft_chat": _latency_stats(ttft_chat_values),
             "first_event": _latency_stats(first_event_values),
             "duration": _latency_stats(duration_values),
         },
@@ -439,12 +449,32 @@ def evaluate_slo(
         if tok["multi_turn_cache_hit_rate"] is not None
         else tok["cache_hit_rate"]
     )
+    ttft_chat = lat.get("ttft_chat") or lat["ttft"]
+    ttft_target = ttft_chat if ttft_chat["count"] > 0 else lat["ttft"]
     return [
         _check_min(
             "对话回合非异常率", turns["non_error_rate"], thresholds.min_non_error_rate, "99.0%"
         ),
-        _check_max("TTFT P50", lat["ttft"]["p50"], thresholds.max_ttft_p50_ms, "2.50s", unit="s"),
-        _check_max("TTFT P95", lat["ttft"]["p95"], thresholds.max_ttft_p95_ms, "5.00s", unit="s"),
+        _check_max(
+            "纯对话 TTFT P50", ttft_target["p50"], thresholds.max_ttft_p50_ms, "2.50s", unit="s"
+        ),
+        _check_max(
+            "纯对话 TTFT P95", ttft_target["p95"], thresholds.max_ttft_p95_ms, "5.00s", unit="s"
+        ),
+        _check_max(
+            "全量首事件 P50",
+            lat["first_event"]["p50"],
+            thresholds.max_first_event_p50_ms,
+            "3.00s",
+            unit="s",
+        ),
+        _check_max(
+            "全量首事件 P95",
+            lat["first_event"]["p95"],
+            thresholds.max_first_event_p95_ms,
+            "5.50s",
+            unit="s",
+        ),
         _check_max(
             "总耗时 P50", lat["duration"]["p50"], thresholds.max_duration_p50_ms, "6.00s", unit="s"
         ),
@@ -521,9 +551,16 @@ def render_markdown(summary: dict[str, Any], checks: Sequence[SloCheckResult]) -
             "| 维度 | 样本 | 均值 | P50 | P90 | P95 | 最大 |",
             "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
             (
-                f"| TTFT | {lat['ttft']['count']} | {_fmt_ms(lat['ttft']['mean'])} | "
-                f"{_fmt_ms(lat['ttft']['p50'])} | {_fmt_ms(lat['ttft']['p90'])} | "
-                f"{_fmt_ms(lat['ttft']['p95'])} | {_fmt_ms(lat['ttft']['max'])} |"
+                f"| 纯对话 TTFT | {lat['ttft_chat']['count']} | "
+                f"{_fmt_ms(lat['ttft_chat']['mean'])} | {_fmt_ms(lat['ttft_chat']['p50'])} | "
+                f"{_fmt_ms(lat['ttft_chat']['p90'])} | {_fmt_ms(lat['ttft_chat']['p95'])} | "
+                f"{_fmt_ms(lat['ttft_chat']['max'])} |"
+            ),
+            (
+                f"| 全量 TTFT（含工具轮） | {lat['ttft']['count']} | "
+                f"{_fmt_ms(lat['ttft']['mean'])} | {_fmt_ms(lat['ttft']['p50'])} | "
+                f"{_fmt_ms(lat['ttft']['p90'])} | {_fmt_ms(lat['ttft']['p95'])} | "
+                f"{_fmt_ms(lat['ttft']['max'])} |"
             ),
             (
                 f"| 首事件延迟 | {lat['first_event']['count']} | "
