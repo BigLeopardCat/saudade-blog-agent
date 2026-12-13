@@ -258,4 +258,19 @@ async def test_search_articles_prioritizes_hybrid_rag_with_section_path() -> Non
     assert passes_relevance_gate({"bm25": 0.9}) is False
     assert passes_relevance_gate({"bm25": 2.1}) is True
     assert passes_relevance_gate({"bm25": 3.0, "vector": 0.31}) is False
+    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.51}) is False
     assert passes_relevance_gate({"bm25": 4.5, "vector": 0.42}) is True
+
+
+def test_host_base_url_strips_public_suffix_for_internal_loopback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agent.v2.client import _host_base_url
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "agent_admin_base", "http://127.0.0.1:3000")
+    monkeypatch.setattr(settings, "blog_internal_api_base", "http://127.0.0.1:3000/api/public")
+    assert _host_base_url() == "http://127.0.0.1:3000"
+
+    monkeypatch.setattr(settings, "agent_admin_base", "")
+    assert _host_base_url() == "http://127.0.0.1:3000"

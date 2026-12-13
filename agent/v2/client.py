@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from langchain_core.runnables import RunnableConfig
@@ -27,8 +28,16 @@ class ApiResult:
 
 
 def _host_base_url() -> str:
-    raw = settings.blog_internal_api_base or settings.agent_admin_base or "http://127.0.0.1:3000"
-    return raw.strip().rstrip("/")
+    admin_base = (settings.agent_admin_base or "").strip().rstrip("/")
+    if admin_base:
+        return admin_base
+    internal = (settings.blog_internal_api_base or "").strip().rstrip("/")
+    if internal:
+        parts = urlsplit(internal)
+        if parts.scheme and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}"
+        return internal
+    return "http://127.0.0.1:3000"
 
 
 def _auth_headers(

@@ -16,3 +16,21 @@
 {"id":"rag16","type":"negative","query":"法式焦糖布丁烤箱水浴烘焙温度与时间","expected_ids":[]}
 {"id":"rag17","type":"negative","query":"2026 年世界杯决赛点球大战比分统计","expected_ids":[]}
 {"id":"rag18","type":"negative","query":"股骨头坏死微创手术术后康复训练计划","expected_ids":[]}
+{"id":"rag19","type":"section_detail","query":"MemorySaver 为什么不承担记忆以及对话摘要压缩机制","expected_ids":[19]}
+{"id":"rag20","type":"section_detail","query":"IoT 设备 OLED 屏幕显示工具 device_oled_display 细节","expected_ids":[19]}
+{"id":"rag21","type":"section_detail","query":"前端看板娘 Live2D 和 autoload.js 命令执行器怎么配合","expected_ids":[19]}
+{"id":"rag22","type":"section_detail","query":"公开语料如何更新以及检索候选如何回到原文证据","expected_ids":[129]}
+{"id":"rag23","type":"section_detail","query":"创建周期提醒和定时公告时怎么核验管理员权限与时区","expected_ids":[132]}
+{"id":"rag24","type":"section_detail","query":"写入操作从准备到提交以及如何理解未知执行结果","expected_ids":[130]}
+{"id":"rag25","type":"paraphrase","query":"一次对话请求在后端怎么流式输出以及中途暂停如何恢复","expected_ids":[128]}
+{"id":"rag26","type":"paraphrase","query":"怎么选择安装方式并下载校验博客助手的预构建发布包","expected_ids":[131]}
+{"id":"rag27","type":"paraphrase","query":"我管理员这篇站长自我介绍在哪里","expected_ids":[54]}
+{"id":"rag28","type":"paraphrase","query":"常驻博客 AI 助手泠月喵能帮访客和管理员做哪些事","expected_ids":[62,127]}
+{"id":"rag29","type":"multi","query":"写入安全的人工确认和后台定时公告是怎么结合权限校验的","expected_ids":[130,132]}
+{"id":"rag30","type":"multi","query":"从零部署博客助手并理解一次 SSE 对话请求的完整执行链","expected_ids":[131,128]}
+{"id":"rag31","type":"hard_negative","query":"Redis Cluster 集群槽位迁移和哨兵故障转移怎么配置","expected_ids":[]}
+{"id":"rag32","type":"hard_negative","query":"Kafka 消费者组重平衡 Rebalance 与 ISR 副本同步机制","expected_ids":[]}
+{"id":"rag33","type":"hard_negative","query":"Kubernetes Pod 水平自动扩缩容 HPA 与 Ingress 路由规则","expected_ids":[]}
+{"id":"rag34","type":"hard_negative","query":"MySQL InnoDB 间隙锁 Next-Key Lock 死锁排查方法","expected_ids":[]}
+{"id":"rag35","type":"hard_negative","query":"GraphQL Federation 联邦网关和 DataLoader N+1 优化","expected_ids":[]}
+{"id":"rag36","type":"hard_negative","query":"ClickHouse MergeTree 分区裁剪与物化视图聚合调优","expected_ids":[]}

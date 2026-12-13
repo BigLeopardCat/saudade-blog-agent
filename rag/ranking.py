@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 from rag.sections import PARSER_VERSION
 from rag.tokenization import analyzed, tokenize
@@ -28,6 +29,22 @@ def source_excerpt(match: dict) -> dict | None:
     return excerpt
 
 
+@lru_cache(maxsize=2048)
+def _chunk_term_index(
+    title: str,
+    heading: str,
+    body: str,
+) -> tuple[frozenset[str], frozenset[str], dict[str, int]]:
+    title_terms = frozenset(tokenize(title))
+    heading_terms = frozenset(tokenize(heading))
+    body_first_pos: dict[str, int] = {}
+    for term, start, _ in analyzed(body):
+        prev = body_first_pos.get(term)
+        if prev is None or start < prev:
+            body_first_pos[term] = start
+    return title_terms, heading_terms, body_first_pos
+
+
 def _annotate(chunk: dict, match: dict, score: float, retriever: str, query_terms) -> None:
     text, prefix = chunk.get("text"), chunk.get("prefix_chars", 0)
     if (not isinstance(text, str) or type(prefix) is not int or not 0 <= prefix <= len(text)
@@ -36,17 +53,20 @@ def _annotate(chunk: dict, match: dict, score: float, retriever: str, query_term
         return
     body = text[prefix:]
     terms = set(query_terms)
-    fields = {"title": str(chunk.get("title", ""))[:400], "heading": text[:prefix], "body": body}
-    body_features = list(analyzed(body))
-    matched = {field: terms.intersection(
-        (term for term, _, _ in body_features) if field == "body" else tokenize(value))
-        for field, value in fields.items()}
+    title_terms, heading_terms, body_first_pos = _chunk_term_index(
+        str(chunk.get("title", ""))[:400], text[:prefix], body
+    )
+    matched = {
+        "title": terms.intersection(title_terms),
+        "heading": terms.intersection(heading_terms),
+        "body": terms.intersection(body_first_pos),
+    }
     match["matched_fields"] = [field for field in MATCH_FIELDS if matched[field]]
     match["retrieval_scores"] = {retriever: float(score)}
     path = chunk.get("section_path")
     if isinstance(path, list) and path and all(isinstance(item, str) for item in path):
         match["section_path"] = list(path)
-    positions = [start for term, start, _ in body_features if term in matched["body"]]
+    positions = [body_first_pos[term] for term in matched["body"]]
     start = max(0, min(positions, default=0) - EXCERPT_CHARS // 3)
     snippet = body[start:start + EXCERPT_CHARS]
     if snippet:
