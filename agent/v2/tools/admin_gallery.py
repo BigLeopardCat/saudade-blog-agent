@@ -165,6 +165,71 @@ async def fetch_admin_gallery(
     return _format_gallery_snapshot(res.data if isinstance(res.data, dict) else {})
 
 
+def _build_gallery_action_body(
+    *,
+    action: str,
+    image_ids: list[int] | None,
+    image_id: int | None,
+    folder_id: int | None,
+    parent_id: int,
+    name: str,
+    display_name: str,
+    description: str | None,
+    is_favorite: bool | None,
+    article_id: int | None,
+    fit: Literal["cover", "contain"],
+) -> tuple[dict[str, Any] | None, str | None]:
+    body: dict[str, Any] = {"action": action}
+    optional_pairs: tuple[tuple[str, Any], ...] = (
+        ("image_ids", image_ids or None),
+        ("image_id", image_id),
+        ("folder_id", folder_id),
+        ("display_name", display_name.strip() or None),
+        ("description", description),
+        ("is_favorite", is_favorite),
+        ("article_id", article_id),
+    )
+    for key, value in optional_pairs:
+        if value is not None:
+            body[key] = value
+    if action == "create_folder":
+        if not name.strip():
+            return None, "新建相册目录必须提供非空的 name。"
+        body["name"] = name.strip()
+        body["parent_id"] = parent_id
+    elif action == "set_article_cover":
+        body["fit"] = fit
+    return body, None
+
+
+def _format_gallery_action_result(
+    action: str,
+    data: dict[str, Any],
+    *,
+    name: str,
+    folder_id: int | None,
+    image_id: int | None,
+    image_ids: list[int] | None,
+    article_id: int | None,
+    fit: str,
+) -> str:
+    if action == "create_folder":
+        raw_folder = data.get("folder")
+        folder: dict[str, Any] = raw_folder if isinstance(raw_folder, dict) else {}
+        return f"已创建相册目录 #{folder.get('id')}「{folder.get('name', name.strip())}」。"
+    if action == "delete_folder":
+        return f"已删除空相册目录 #{folder_id}。"
+    if action == "set_article_cover":
+        target_img = image_id or (image_ids[0] if image_ids else "?")
+        return f"已将图片 #{target_img} 设为文章 #{article_id} 的封面（裁切模式：{fit}）。"
+    if action == "delete_images":
+        pending = data.get("cleanup_pending_ids") or data.get("changed_ids") or []
+        return f"已将 {len(pending)} 张未引用图片移出图库并加入存储清理队列（{pending}）。"
+    changed_ids = data.get("changed_ids") or []
+    affected = data.get("affected", len(changed_ids))
+    return f"已完成图库 `{action}` 操作，更新 {affected} 张图片（目标：{changed_ids}）。"
+
+
 async def _run_admin_manage_gallery(
     client: BlogV1Client,
     *,
@@ -189,28 +254,21 @@ async def _run_admin_manage_gallery(
     fit: Literal["cover", "contain"] = "cover",
     config: RunnableConfig | None = None,
 ) -> str:
-    body: dict[str, Any] = {"action": action}
-    if image_ids:
-        body["image_ids"] = image_ids
-    if image_id is not None:
-        body["image_id"] = image_id
-    if folder_id is not None:
-        body["folder_id"] = folder_id
-    if action == "create_folder":
-        if not name.strip():
-            return "新建相册目录必须提供非空的 name。"
-        body["name"] = name.strip()
-        body["parent_id"] = parent_id
-    if display_name.strip():
-        body["display_name"] = display_name.strip()
-    if description is not None:
-        body["description"] = description
-    if is_favorite is not None:
-        body["is_favorite"] = is_favorite
-    if article_id is not None:
-        body["article_id"] = article_id
-    if action == "set_article_cover":
-        body["fit"] = fit
+    body, err = _build_gallery_action_body(
+        action=action,
+        image_ids=image_ids,
+        image_id=image_id,
+        folder_id=folder_id,
+        parent_id=parent_id,
+        name=name,
+        display_name=display_name,
+        description=description,
+        is_favorite=is_favorite,
+        article_id=article_id,
+        fit=fit,
+    )
+    if err is not None or body is None:
+        return err or "图库操作参数无效。"
 
     res = await client.post(
         "/api/v1/admin/gallery/actions",
@@ -222,23 +280,16 @@ async def _run_admin_manage_gallery(
         return f"图库操作失败：{res.error_message}"
 
     data = res.data if isinstance(res.data, dict) else {}
-    if action == "create_folder":
-        raw_folder = data.get("folder")
-        folder: dict[str, Any] = raw_folder if isinstance(raw_folder, dict) else {}
-        return f"已创建相册目录 #{folder.get('id')}「{folder.get('name', name.strip())}」。"
-    if action == "delete_folder":
-        return f"已删除空相册目录 #{folder_id}。"
-    if action == "set_article_cover":
-        return (
-            f"已将图片 #{image_id or (image_ids[0] if image_ids else '?')} "
-            f"设为文章 #{article_id} 的封面（裁切模式：{fit}）。"
-        )
-    if action == "delete_images":
-        pending = data.get("cleanup_pending_ids") or data.get("changed_ids") or []
-        return f"已将 {len(pending)} 张未引用图片移出图库并加入存储清理队列（{pending}）。"
-    changed_ids = data.get("changed_ids") or []
-    affected = data.get("affected", len(changed_ids))
-    return f"已完成图库 `{action}` 操作，更新 {affected} 张图片（目标：{changed_ids}）。"
+    return _format_gallery_action_result(
+        action,
+        data,
+        name=name,
+        folder_id=folder_id,
+        image_id=image_id,
+        image_ids=image_ids,
+        article_id=article_id,
+        fit=fit,
+    )
 
 
 def build_admin_gallery_tools(client: BlogV1Client) -> list[BaseTool]:
