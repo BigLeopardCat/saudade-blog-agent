@@ -100,6 +100,7 @@ prune_old_releases() {
       kept=$((kept + 1))
       continue
     fi
+    chmod -R u+w -- "$dir" 2>/dev/null || true
     rm -rf -- "$dir" || true
   done
 }
