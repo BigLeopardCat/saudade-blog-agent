@@ -12,7 +12,7 @@ from fastapi import FastAPI
 
 from agent.v2.extensions import ExtensionRegistry, IotMcpExtension
 from agent.v2.persistence import open_v2_checkpointer
-from agent.v2.router import V2Runtime
+from agent.v2.router import ChatSlotPool, V2Runtime
 from config.settings import settings
 from rag import search as rag_search
 from rag import vector_index
@@ -33,7 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize v2 LangGraph runtime, PostgreSQL checkpointer, and optional RAG warmup."""
     setup_logging()
     logger.info("Initialising Saudade Agent v2 (native LangGraph) ...")
-    app.state.chat_slots = asyncio.BoundedSemaphore(settings.max_concurrent_streams)
+    app.state.chat_slots = ChatSlotPool(settings.max_concurrent_streams)
 
     try:
         provider = settings.check_provider()
@@ -43,7 +43,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings.active_llm_model,
         )
         if not settings.is_api_key_configured:
-            logger.warning("LLM 凭据缺失（provider=%s），/ready 将返回 missing_credentials。", provider)
+            logger.warning(
+                "LLM 凭据缺失（provider=%s），/ready 将返回 missing_credentials。",
+                provider,
+            )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Provider check skipped at startup: %s", exc)
 
@@ -55,14 +58,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             iot_ext = IotMcpExtension()
             await iot_ext.discover()
             extensions = ExtensionRegistry([iot_ext])
-            app.state.v2_runtime = V2Runtime(
+            runtime = V2Runtime(
                 checkpointer=v2_checkpointer,
                 extensions=extensions,
             )
-            app.state.runtime = app.state.v2_runtime
+            app.state.v2_runtime = runtime
+            app.state.runtime = runtime
             warm_task = asyncio.create_task(_warm_rag_background())
             logger.info("Agent v2 ready")
-            yield
+            try:
+                yield
+            finally:
+                await runtime.aclose()
     finally:
         if warm_task is not None and not warm_task.done():
             warm_task.cancel()

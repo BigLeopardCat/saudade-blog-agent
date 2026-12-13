@@ -7,6 +7,7 @@ Reads the active provider's config from ``settings.active_llm_*``.
 import logging
 import uuid
 
+import httpx
 from langchain_openai.chat_models.base import BaseChatOpenAI
 
 from config import settings
@@ -86,6 +87,12 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
     # Control thinking and seeds per call; zero means no seed parameter.
     thinking = kwargs.pop("enable_thinking", settings.llm_enable_thinking)
     seed = kwargs.pop("seed", settings.llm_seed)
+    raw_timeout = kwargs.pop("timeout", settings.llm_timeout)
+    graded_timeout = (
+        raw_timeout
+        if isinstance(raw_timeout, httpx.Timeout)
+        else httpx.Timeout(float(raw_timeout), connect=min(10.0, float(raw_timeout)))
+    )
     params = {
         "model": kwargs.pop("model", settings.active_llm_model),
         "api_key": kwargs.pop("api_key", settings.active_llm_api_key),
@@ -95,8 +102,9 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
         "streaming": kwargs.pop("streaming", settings.llm_streaming),
         "stream_usage": kwargs.pop("stream_usage", True),
         "verbose": kwargs.pop("verbose", settings.agent_verbose),
-        # Bound stalled upstream requests even outside the application deadline.
-        "timeout": kwargs.pop("timeout", settings.llm_timeout),
+        # Graded timeout (fast connect fail + bounded read stall) and bounded transient retries.
+        "timeout": graded_timeout,
+        "max_retries": kwargs.pop("max_retries", 2),
         **kwargs,
     }
     try:

@@ -1,7 +1,8 @@
-"""Async HTTP client for Rust `/api/v1/*` unified APIs."""
+"""Async HTTP client for Rust `/api/v1/*` unified APIs with keep-alive pooling."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -10,6 +11,9 @@ import httpx
 from langchain_core.runnables import RunnableConfig
 
 from config.settings import settings
+
+_TRANSIENT_GET_ERRORS = (httpx.ConnectError, httpx.RemoteProtocolError)
+_GET_RETRY_DELAY_S = 0.15
 
 
 @dataclass(frozen=True)
@@ -43,7 +47,7 @@ def _auth_headers(
 
 
 class BlogV1Client:
-    """Thin, stateless-friendly async wrapper over Rust `/api/v1/*`."""
+    """Pooled async HTTP client over Rust `/api/v1/*` with explicit timeouts and safe GET retry."""
 
     def __init__(
         self,
@@ -53,8 +57,69 @@ class BlogV1Client:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = (base_url or _host_base_url()).rstrip("/")
-        self._timeout = timeout
+        self._timeout = float(timeout)
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if (
+            self._client is None
+            or self._client.is_closed
+            or self._client_loop is not loop
+        ):
+            timeout_cfg = httpx.Timeout(
+                connect=min(3.0, self._timeout),
+                read=self._timeout,
+                write=min(5.0, self._timeout),
+                pool=min(5.0, self._timeout),
+            )
+            limits = httpx.Limits(
+                max_connections=32,
+                max_keepalive_connections=16,
+                keepalive_expiry=30.0,
+            )
+            self._client = httpx.AsyncClient(
+                timeout=timeout_cfg,
+                limits=limits,
+                transport=self._transport,
+                trust_env=False,
+            )
+            self._client_loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
+        self._client_loop = None
+
+    async def _send_with_safe_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, Any] | None,
+        json_body: dict[str, Any] | None,
+        headers: dict[str, str],
+    ) -> httpx.Response:
+        client = self._get_client()
+        attempts = 2 if method.upper() == "GET" else 1
+        for attempt in range(attempts):
+            try:
+                return await client.request(
+                    method,
+                    url,
+                    params=params,
+                    json=json_body,
+                    headers=headers,
+                )
+            except _TRANSIENT_GET_ERRORS:
+                if attempt + 1 >= attempts:
+                    raise
+                await asyncio.sleep(_GET_RETRY_DELAY_S)
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def request(
         self,
@@ -73,18 +138,15 @@ class BlogV1Client:
             if params
             else None
         )
+        body = dict(json_body) if json_body is not None else None
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout,
-                transport=self._transport,
-            ) as client:
-                resp = await client.request(
-                    method,
-                    url,
-                    params=clean_params,
-                    json=dict(json_body) if json_body is not None else None,
-                    headers=headers,
-                )
+            resp = await self._send_with_safe_retry(
+                method,
+                url,
+                params=clean_params,
+                json_body=body,
+                headers=headers,
+            )
         except httpx.TimeoutException:
             return ApiResult(
                 ok=False,

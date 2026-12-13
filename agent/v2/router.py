@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 
@@ -50,6 +52,48 @@ class ApprovalResumeRequest(BaseModel):
     feedback: str | None = Field(default=None, max_length=2000)
 
 
+class SlotLease:
+    """Idempotent single-use concurrency lease that guards against slot leaks."""
+
+    def __init__(self, pool: ChatSlotPool) -> None:
+        self._pool = pool
+        self._released = False
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            self._pool._release_one()
+
+    def __del__(self) -> None:
+        self.release()
+
+
+class ChatSlotPool:
+    """Non-blocking concurrency gate for SSE turns with public utilization metrics."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = max(1, int(limit))
+        self._in_use = 0
+
+    @property
+    def in_use(self) -> int:
+        return self._in_use
+
+    @property
+    def available(self) -> int:
+        return max(0, self.limit - self._in_use)
+
+    def try_acquire(self) -> SlotLease | None:
+        if self._in_use >= self.limit:
+            return None
+        self._in_use += 1
+        return SlotLease(self)
+
+    def _release_one(self) -> None:
+        if self._in_use > 0:
+            self._in_use -= 1
+
+
 class V2Runtime:
     """Thin container holding the v2 model factory, checkpointer, and HTTP client."""
 
@@ -77,6 +121,9 @@ class V2Runtime:
 
         return get_llm()
 
+    async def aclose(self) -> None:
+        await self.client.aclose()
+
 
 _DEFAULT_RUNTIME = V2Runtime()
 
@@ -84,6 +131,16 @@ _DEFAULT_RUNTIME = V2Runtime()
 def get_runtime(request: Request) -> V2Runtime:
     rt = getattr(request.app.state, "v2_runtime", None)
     return rt if isinstance(rt, V2Runtime) else _DEFAULT_RUNTIME
+
+
+def _acquire_chat_slot(request: Request) -> SlotLease | None:
+    pool = getattr(request.app.state, "chat_slots", None)
+    if not isinstance(pool, ChatSlotPool):
+        return None
+    lease = pool.try_acquire()
+    if lease is None:
+        raise HTTPException(status_code=429, detail="当前并发对话已满，请稍后再试。")
+    return lease
 
 
 def _authenticate(request: Request, conversation_id: int) -> CallerIdentity:
@@ -167,6 +224,69 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
     )
 
 
+def _translate_stream_item(
+    item: Any,
+    trace: TurnTrace,
+    reply_chunks: list[str],
+) -> tuple[list[str], bool]:
+    if not isinstance(item, tuple) or len(item) != 2:
+        return [], False
+    mode, data = item
+    if mode == "messages" and isinstance(data, tuple) and len(data) == 2:
+        chunk, metadata = data
+        if (
+            isinstance(chunk, AIMessage)
+            and isinstance(metadata, dict)
+            and metadata.get("langgraph_node") == "agent"
+            and isinstance(chunk.content, str)
+            and chunk.content
+        ):
+            reply_chunks.append(chunk.content)
+            trace.mark_token(chunk.content)
+            return [_sse("token", {"text": chunk.content})], False
+        return [], False
+    if mode == "updates" and isinstance(data, dict):
+        trace.record_update(data)
+        return _sse_events_from_update(data)
+    return [], False
+
+
+async def _close_stream_iterator(aiter: Any) -> None:
+    aclose = getattr(aiter, "aclose", None)
+    if callable(aclose):
+        try:
+            await aclose()
+        except BaseException:  # noqa: BLE001
+            logger.debug("[v2.stream] suppressed iterator aclose error", exc_info=True)
+
+
+def _schedule_close_iterator(aiter: Any) -> None:
+    if aiter is None:
+        return
+    with contextlib.suppress(RuntimeError):
+        asyncio.get_running_loop().create_task(_close_stream_iterator(aiter))
+
+
+async def _next_item_bounded(
+    aiter: Any,
+    *,
+    idle_timeout: float,
+    total_deadline: float,
+) -> tuple[bool, Any]:
+    remaining = total_deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("stream_total_timeout")
+    step_timeout = min(idle_timeout, remaining)
+    reason = "stream_idle_timeout" if idle_timeout <= remaining else "stream_total_timeout"
+    try:
+        async with asyncio.timeout(step_timeout):
+            return True, await aiter.__anext__()
+    except StopAsyncIteration:
+        return False, None
+    except TimeoutError:
+        raise TimeoutError(reason) from None
+
+
 async def _stream_graph(
     runtime: V2Runtime,
     caller: CallerIdentity,
@@ -175,6 +295,7 @@ async def _stream_graph(
     kind: str = "stream",
     message_preview: str = "",
     hitl_decision: str | None = None,
+    slot_lease: SlotLease | None = None,
 ) -> AsyncIterator[str]:
     graph = _build_turn_graph(runtime, caller)
     config: RunnableConfig = {
@@ -200,40 +321,40 @@ async def _stream_graph(
     reply_chunks: list[str] = []
     interrupted = False
     cancelled = False
-
+    aiter: Any = None
     stream_modes: list[StreamMode] = ["messages", "updates"]
+    idle_timeout = float(settings.stream_idle_timeout)
+    total_deadline = time.monotonic() + float(settings.stream_total_timeout)
+
     try:
         yield _sse("accepted", {"thread_id": caller.thread_id})
-        async for item in graph.astream(
+        aiter = graph.astream(
             graph_input,
             config=config,
             stream_mode=stream_modes,
-        ):
-            if not isinstance(item, tuple) or len(item) != 2:
-                continue
-            mode, data = item
-            if mode == "messages" and isinstance(data, tuple) and len(data) == 2:
-                chunk, metadata = data
-                if (
-                    isinstance(chunk, AIMessage)
-                    and isinstance(metadata, dict)
-                    and metadata.get("langgraph_node") == "agent"
-                    and isinstance(chunk.content, str)
-                    and chunk.content
-                ):
-                    reply_chunks.append(chunk.content)
-                    trace.mark_token(chunk.content)
-                    yield _sse("token", {"text": chunk.content})
-            elif mode == "updates" and isinstance(data, dict):
-                trace.record_update(data)
-                frames, did_interrupt = _sse_events_from_update(data)
-                interrupted = interrupted or did_interrupt
-                for frame in frames:
-                    yield frame
+        ).__aiter__()
+        while True:
+            has_item, item = await _next_item_bounded(
+                aiter,
+                idle_timeout=idle_timeout,
+                total_deadline=total_deadline,
+            )
+            if not has_item:
+                break
+            frames, did_interrupt = _translate_stream_item(item, trace, reply_chunks)
+            interrupted = interrupted or did_interrupt
+            for frame in frames:
+                yield frame
     except (asyncio.CancelledError, GeneratorExit):
         cancelled = True
         trace.status = "cancelled"
         raise
+    except TimeoutError as exc:
+        trace.status = "error"
+        trace.error = f"TimeoutError: {exc}"[:300]
+        logger.warning("[v2.stream] timed out (%s) for thread=%s", exc, caller.thread_id)
+        yield _sse("error", {"code": "TimeoutError", "message": "响应超时，请稍后重试。"})
+        return
     except Exception as exc:
         trace.status = "error"
         trace.error = f"{type(exc).__name__}: {exc}"[:300]
@@ -242,13 +363,61 @@ async def _stream_graph(
         yield _sse("error", err_payload)
         return
     finally:
+        if slot_lease is not None:
+            slot_lease.release()
         if cancelled:
+            _schedule_close_iterator(aiter)
             write_trace_sync(trace.to_record())
         else:
+            if aiter is not None:
+                await _close_stream_iterator(aiter)
             await record_v2_trace(trace)
 
     if not interrupted:
         yield _sse("done", {"reply": "".join(reply_chunks)})
+
+
+async def _prepend_frame(first: str, rest: AsyncIterator[str]) -> AsyncIterator[str]:
+    try:
+        yield first
+        async for frame in rest:
+            yield frame
+    finally:
+        await _close_stream_iterator(rest)
+
+
+async def _start_sse_response(
+    request: Request,
+    runtime: V2Runtime,
+    caller: CallerIdentity,
+    graph_input: Any,
+    *,
+    kind: str,
+    message_preview: str,
+    hitl_decision: str | None = None,
+) -> StreamingResponse:
+    lease = _acquire_chat_slot(request)
+    gen = _stream_graph(
+        runtime,
+        caller,
+        graph_input,
+        kind=kind,
+        message_preview=message_preview,
+        hitl_decision=hitl_decision,
+        slot_lease=lease,
+    )
+    try:
+        first_frame = await anext(gen)
+    except BaseException:
+        if lease is not None:
+            lease.release()
+        await _close_stream_iterator(gen)
+        raise
+    return StreamingResponse(
+        _prepend_frame(first_frame, gen),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/v2/chat/stream")
@@ -256,16 +425,13 @@ async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> Streaming
     caller = _authenticate(request, body.conversation_id)
     runtime = get_runtime(request)
     user_text = format_user_turn(body.message, caller, page_context=body.page_context)
-    return StreamingResponse(
-        _stream_graph(
-            runtime,
-            caller,
-            {"messages": [HumanMessage(content=user_text)]},
-            kind="stream",
-            message_preview=body.message,
-        ),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return await _start_sse_response(
+        request,
+        runtime,
+        caller,
+        {"messages": [HumanMessage(content=user_text)]},
+        kind="stream",
+        message_preview=body.message,
     )
 
 
@@ -276,17 +442,14 @@ async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> Str
     resume_cmd: Command[Any] = Command(
         resume={"decision": body.decision, "feedback": body.feedback or ""}
     )
-    return StreamingResponse(
-        _stream_graph(
-            runtime,
-            caller,
-            resume_cmd,
-            kind="approval",
-            message_preview=f"decision={body.decision}",
-            hitl_decision=body.decision,
-        ),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return await _start_sse_response(
+        request,
+        runtime,
+        caller,
+        resume_cmd,
+        kind="approval",
+        message_preview=f"decision={body.decision}",
+        hitl_decision=body.decision,
     )
 
 

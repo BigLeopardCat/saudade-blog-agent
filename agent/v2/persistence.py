@@ -35,10 +35,27 @@ async def open_v2_checkpointer(
         return
 
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg import AsyncConnection
+    from psycopg.rows import DictRow, dict_row
+    from psycopg_pool import AsyncConnectionPool
 
-    async with AsyncPostgresSaver.from_conn_string(conn_str) as saver:
+    max_size = max(4, settings.max_concurrent_streams)
+    pool: AsyncConnectionPool[AsyncConnection[DictRow]] = AsyncConnectionPool(
+        conninfo=conn_str,
+        connection_class=AsyncConnection[DictRow],
+        min_size=1,
+        max_size=max_size,
+        timeout=10.0,
+        max_idle=300.0,
+        check=AsyncConnectionPool.check_connection,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        open=False,
+    )
+    async with pool:
+        await pool.open(wait=True, timeout=10.0)
+        saver = AsyncPostgresSaver(pool)
         await saver.setup()
-        logger.info("[v2.persistence] AsyncPostgresSaver ready")
+        logger.info("[v2.persistence] AsyncPostgresSaver ready (pool max_size=%d)", max_size)
         yield saver
 
 

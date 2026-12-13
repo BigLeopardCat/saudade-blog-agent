@@ -70,6 +70,9 @@ async def health(request: Request) -> dict[str, object]:
 
     saver = getattr(runtime, "checkpointer", None)
     saver_name = type(saver).__name__ if saver is not None else "none"
+    chat_slots = getattr(request.app.state, "chat_slots", None)
+    slots_in_use = getattr(chat_slots, "in_use", None)
+    slots_max = getattr(chat_slots, "limit", None)
     return {
         "status": "ok",
         "agent_ready": runtime is not None,
@@ -82,6 +85,10 @@ async def health(request: Request) -> dict[str, object]:
             "rag_hybrid_enabled": bool(rag_status.get("enabled")),
             "rag_hybrid_active": bool(rag_status.get("active")),
             "rag_state": str(rag_status.get("state") or "unknown"),
+            "chat_slots_in_use": slots_in_use if isinstance(slots_in_use, int) else 0,
+            "chat_slots_max": (
+                slots_max if isinstance(slots_max, int) else settings.max_concurrent_streams
+            ),
         },
     }
 
