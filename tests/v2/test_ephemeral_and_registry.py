@@ -312,3 +312,65 @@ async def test_tool_call_id_idempotency_and_hitl_edit_decision(
     assert path == "/api/v1/admin/announcements"
     assert idem_key is not None and "call_ann_edit_1" in idem_key
     assert "修正后的正式标题".encode() in body
+
+
+@pytest.mark.anyio
+async def test_domain_event_client_polls_and_advances_cursor_monotonically() -> None:
+    from agent.v2.events import DomainEventClient, InMemoryCursorStore
+
+    seen_queries: list[dict[str, str]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Authorization") == "Bearer test-internal-secret"
+        params = dict(request.url.params)
+        seen_queries.append(params)
+        after = int(params.get("after_seq", "0"))
+        if after == 0:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "items": [
+                            {
+                                "seq": 10,
+                                "event_type": "article.upserted",
+                                "entity_type": "article",
+                                "entity_id": 42,
+                                "version": 1001,
+                                "payload": {"updated_at": "2026-12-19T17:00:00+08:00"},
+                            }
+                        ],
+                        "next_after_seq": 10,
+                        "has_more": False,
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"data": {"items": [], "next_after_seq": after, "has_more": False}},
+        )
+
+    store = InMemoryCursorStore()
+    client = DomainEventClient(
+        consumer_name="rag",
+        cursor_store=store,
+        base_url="http://mock-rust.local",
+        token="test-internal-secret",
+        transport=httpx.MockTransport(_handler),
+    )
+
+    events, next_seq, has_more = await client.fetch_batch(prefix="article.")
+    assert len(events) == 1
+    assert events[0].entity_id == 42 and next_seq == 10 and has_more is False
+    # Cursor has not advanced until explicitly acknowledged.
+    assert await store.get_cursor("rag") == 0
+
+    await client.acknowledge(next_seq)
+    assert await store.get_cursor("rag") == 10
+    # Monotonic guard: older seq cannot regress cursor.
+    await client.acknowledge(3)
+    assert await store.get_cursor("rag") == 10
+
+    events2, next_seq2, _ = await client.fetch_batch(prefix="article.")
+    assert events2 == [] and next_seq2 == 10
+    assert seen_queries[1]["after_seq"] == "10"
