@@ -19,12 +19,14 @@ from agent.v2.runs.models import (
     ThreadMessagesResponse,
 )
 from agent.v2.runs.routes import runs_router
+from agent.v2.runs.settler import HttpRunSettler, sign_internal_body
 from agent.v2.runs.store import InMemoryRunStore, PostgresRunStore, RunStore
 
 __all__ = [
     "ActiveRunConflictError",
     "ActorKind",
     "CreateRunRequest",
+    "HttpRunSettler",
     "InMemoryRunStore",
     "MessagePart",
     "MultitaskStrategy",
@@ -43,4 +45,5 @@ __all__ = [
     "ThreadMessage",
     "ThreadMessagesResponse",
     "runs_router",
+    "sign_internal_body",
 ]

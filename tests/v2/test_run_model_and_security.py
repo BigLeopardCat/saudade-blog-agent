@@ -20,6 +20,7 @@ from agent.main import create_app
 from agent.v2.client import BlogV1Client
 from agent.v2.router import ChatSlotPool, V2Runtime
 from agent.v2.runs.models import RunRecord, RunStatus
+from agent.v2.runs.settler import HttpRunSettler, sign_internal_body
 from agent.v2.runs.store import InMemoryRunStore
 from config.settings import settings
 
@@ -586,3 +587,31 @@ async def test_s1_cross_user_thread_and_run_isolation(
         ).status_code == 403
 
     await runtime.aclose()
+
+
+@pytest.mark.anyio
+async def test_s1_http_settler_signs_hmac_and_retries_5xx() -> None:
+    attempts: list[tuple[str, str, bytes]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        sig = request.headers.get("X-Internal-Signature", "")
+        attempts.append((request.url.path, sig, request.content))
+        if len(attempts) == 1:
+            return httpx.Response(503, json={"ok": False})
+        return httpx.Response(200, json={"data": {"status": "refunded", "refunded": True}})
+
+    settler = HttpRunSettler(
+        base_url="http://mock-rust.local",
+        secret=_TEST_SECRET,
+        transport=httpx.MockTransport(_handler),
+        retry_delays=(0.01,),
+    )
+    run = RunRecord(run_id="run_test123456", thread_id="u5:c42", owner_uid=5)
+    await settler.settle(run, outcome="refund", preview="failed")
+
+    assert len(attempts) == 2
+    path, sig, raw_body = attempts[1]
+    assert path == "/api/v1/internal/runs/run_test123456/settle"
+    assert sig == sign_internal_body(raw_body, secret=_TEST_SECRET)
+    assert b'"outcome":"refund"' in raw_body
+    assert b'"conversation_id":42' in raw_body

@@ -14,6 +14,7 @@ from agent.scheduling.service import DbosSchedulerService, resolve_scheduling_ds
 from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
 from agent.v2.persistence import open_v2_persistence
 from agent.v2.router import ChatSlotPool, V2Runtime
+from agent.v2.runs.settler import HttpRunSettler
 from config.settings import settings
 from rag import search as rag_search
 from rag import vector_index
@@ -79,6 +80,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 scheduler=scheduler_service,
                 run_store=run_store,
                 slot_pool=app.state.chat_slots,
+                settler=HttpRunSettler(),
             )
             app.state.v2_runtime = runtime
             app.state.runtime = runtime
