@@ -320,8 +320,10 @@ class PostgresRunStore:
         self._pool = pool
 
     async def setup(self) -> None:
+        statements = [stmt.strip() for stmt in _PG_SCHEMA_SQL.split(";") if stmt.strip()]
         async with self._pool.connection() as conn:
-            await conn.execute(_PG_SCHEMA_SQL)
+            for stmt in statements:
+                await conn.execute(stmt)
 
     async def _find_by_turn(self, thread_id: str, client_turn_id: str) -> RunRecord | None:
         sql = "SELECT * FROM agent_run WHERE thread_id = %s AND client_turn_id = %s"

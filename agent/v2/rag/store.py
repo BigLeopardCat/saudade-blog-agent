@@ -211,8 +211,10 @@ class PostgresChunkStore:
         self._pool = pool
 
     async def setup(self) -> None:
+        statements = [stmt.strip() for stmt in _PG_CHUNK_SCHEMA.split(";") if stmt.strip()]
         async with self._pool.connection() as conn:
-            await conn.execute(_PG_CHUNK_SCHEMA)
+            for stmt in statements:
+                await conn.execute(stmt)
 
     async def upsert_article(
         self,
