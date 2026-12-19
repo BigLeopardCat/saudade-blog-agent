@@ -17,15 +17,14 @@ from langchain_core.tools import BaseTool
 
 from agent.v2.client import BlogV1Client
 from agent.v2.extensions.mcp_client import load_mcp_tools
-from agent.v2.state import Role
+from agent.v2.state import Role, resolve_delegation_token
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
 def _per_call_env(config: RunnableConfig) -> Mapping[str, str]:
-    configurable = config.get("configurable") or {}
-    token = str(configurable.get("delegation_token") or "").strip()
+    token = resolve_delegation_token(config)
     env = dict(os.environ)
     env["DEVICE_SERVICE_URL"] = settings.device_service_url
     if token:

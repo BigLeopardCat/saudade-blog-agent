@@ -1,0 +1,711 @@
+"""Decoupled background RunManager with resumable event streaming and rewind (ADR-0041)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command, StreamMode
+
+from agent.v2.graph import build_abandoned_tool_messages, find_dangling_tool_calls
+from agent.v2.prompt import format_user_turn
+from agent.v2.runs.models import (
+    ActiveRunConflictError,
+    ActorKind,
+    CreateRunRequest,
+    MessagePart,
+    MultitaskStrategy,
+    ResumeRunRequest,
+    RunEventRecord,
+    RunNotFoundError,
+    RunRecord,
+    RunStatus,
+    RunTrigger,
+    StaleProposalError,
+    ThreadMessage,
+    utc_now_iso,
+)
+from agent.v2.runs.store import RunStore
+from agent.v2.state import CallerIdentity, RunContext
+from agent.v2.trace import TurnTrace, record_v2_trace
+from config.settings import settings
+
+logger = logging.getLogger(__name__)
+
+_TOKEN_FLUSH_CHARS = 24
+_TOKEN_FLUSH_INTERVAL_S = 0.08
+_SUBSCRIBER_QUEUE_MAX = 2048
+
+
+class RunSettler(Protocol):
+    """Idempotent settlement callback invoked once a run reaches a terminal state."""
+
+    async def settle(
+        self,
+        run: RunRecord,
+        *,
+        outcome: Literal["commit", "refund"],
+        preview: str = "",
+    ) -> None: ...
+
+
+class SlotAcquirer(Protocol):
+    """Minimal slot pool interface for global concurrency protection."""
+
+    def try_acquire(self) -> Any: ...
+
+
+GraphBuilder = Callable[[CallerIdentity], Any]
+
+
+@dataclass
+class _RunExecutionState:
+    reply_chunks: list[str] = field(default_factory=list)
+    client_actions: list[dict[str, Any]] = field(default_factory=list)
+    proposal: dict[str, Any] | None = None
+    interrupted: bool = False
+    token_buf: list[str] = field(default_factory=list)
+    last_token_flush: float = field(default_factory=time.monotonic)
+
+
+def _new_run_id() -> str:
+    return f"run_{uuid.uuid4().hex[:20]}"
+
+
+def _new_message_id() -> str:
+    return f"msg_{uuid.uuid4().hex[:16]}"
+
+
+def _build_run_config(thread_id: str) -> RunnableConfig:
+    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 20}
+
+
+async def _close_iterator(aiter: Any) -> None:
+    aclose = getattr(aiter, "aclose", None)
+    if callable(aclose):
+        with contextlib.suppress(BaseException):
+            await aclose()
+
+
+async def _next_bounded(
+    aiter: Any,
+    *,
+    idle_timeout: float,
+    total_deadline: float,
+) -> tuple[bool, Any]:
+    remaining = total_deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("stream_total_timeout")
+    step_timeout = min(idle_timeout, remaining)
+    reason = "stream_idle_timeout" if idle_timeout <= remaining else "stream_total_timeout"
+    try:
+        async with asyncio.timeout(step_timeout):
+            return True, await aiter.__anext__()
+    except StopAsyncIteration:
+        return False, None
+    except TimeoutError:
+        raise TimeoutError(reason) from None
+
+
+async def _heal_dangling_if_needed(
+    graph: Any,
+    config: RunnableConfig,
+    graph_input: Any,
+) -> Any:
+    if not isinstance(graph_input, dict) or not isinstance(graph_input.get("messages"), list):
+        return graph_input
+    aget_state = getattr(graph, "aget_state", None)
+    if not callable(aget_state):
+        return graph_input
+    try:
+        snapshot = await aget_state(config)
+    except Exception:  # noqa: BLE001
+        return graph_input
+    values = getattr(snapshot, "values", None)
+    existing = values.get("messages", []) if isinstance(values, dict) else []
+    dangling = find_dangling_tool_calls(existing)
+    if not dangling:
+        return graph_input
+    repair = build_abandoned_tool_messages(dangling)
+    return {**graph_input, "messages": [*repair, *graph_input["messages"]]}
+
+
+def _extract_update_events(
+    data: dict[str, Any],
+    exec_state: _RunExecutionState,
+) -> list[tuple[str, dict[str, Any]]]:
+    if "__interrupt__" in data:
+        interrupts = data["__interrupt__"]
+        raw = interrupts[0].value if interrupts else {}
+        proposal = dict(raw) if isinstance(raw, dict) else {}
+        if not proposal.get("proposal_id"):
+            proposal["proposal_id"] = f"prop_{uuid.uuid4().hex[:16]}"
+        exec_state.proposal = proposal
+        exec_state.interrupted = True
+        return [("approval_request", proposal)]
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    agent_update = data.get("agent")
+    if isinstance(agent_update, dict):
+        for msg in agent_update.get("messages", []):
+            for call in getattr(msg, "tool_calls", []) or []:
+                events.append(
+                    ("tool_start", {"call_id": call.get("id"), "tool": call.get("name")})
+                )
+    for node_name in ("tools", "approval"):
+        node_update = data.get(node_name)
+        if not isinstance(node_update, dict):
+            continue
+        for msg in node_update.get("messages", []):
+            if isinstance(msg, ToolMessage):
+                events.append(
+                    (
+                        "tool_end",
+                        {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status},
+                    )
+                )
+        for action in node_update.get("client_actions", []):
+            if isinstance(action, dict):
+                exec_state.client_actions.append(action)
+                events.append(("client_action", action))
+    return events
+
+
+def _build_assistant_parts(exec_state: _RunExecutionState) -> list[MessagePart]:
+    parts: list[MessagePart] = []
+    reply = "".join(exec_state.reply_chunks).strip()
+    if reply:
+        parts.append(MessagePart(type="text", text=reply))
+    for action in exec_state.client_actions:
+        parts.append(MessagePart(type="client_action", data=action))
+    if exec_state.proposal is not None:
+        parts.append(MessagePart(type="approval_card", data=exec_state.proposal))
+    return parts
+
+
+def _collect_checkpoint_ids_from(
+    messages: list[AnyMessage],
+    target_id: str,
+) -> list[str]:
+    start_idx = -1
+    for idx, msg in enumerate(messages):
+        if getattr(msg, "id", None) == target_id:
+            start_idx = idx
+            break
+    if start_idx < 0:
+        return []
+    return [
+        str(msg_id)
+        for msg in messages[start_idx:]
+        if (msg_id := getattr(msg, "id", None))
+    ]
+
+
+class RunManager:
+    """Owns decoupled background execution, event fan-out, cancellation, and rewind."""
+
+    def __init__(
+        self,
+        *,
+        store: RunStore,
+        graph_builder: GraphBuilder,
+        checkpointer: Any = None,
+        slot_pool: SlotAcquirer | None = None,
+        settler: RunSettler | None = None,
+    ) -> None:
+        self.store = store
+        self._graph_builder = graph_builder
+        self._checkpointer = checkpointer
+        self._slot_pool = slot_pool
+        self._settler = settler
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._cancel_flags: dict[str, asyncio.Event] = {}
+        self._subscribers: dict[str, set[asyncio.Queue[RunEventRecord | None]]] = {}
+
+    async def _emit(
+        self,
+        run_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+    ) -> RunEventRecord:
+        ev = await self.store.append_event(run_id, event_type, payload)
+        for queue in list(self._subscribers.get(run_id, ())):
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(ev)
+        return ev
+
+    def _close_subscribers(self, run_id: str) -> None:
+        for queue in list(self._subscribers.get(run_id, ())):
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(None)
+
+    async def _flush_tokens(self, run_id: str, exec_state: _RunExecutionState) -> None:
+        if not exec_state.token_buf:
+            return
+        text = "".join(exec_state.token_buf)
+        exec_state.token_buf.clear()
+        exec_state.last_token_flush = time.monotonic()
+        await self._emit(run_id, "token", {"text": text})
+
+    async def _handle_stream_item(
+        self,
+        run_id: str,
+        item: Any,
+        trace: TurnTrace,
+        exec_state: _RunExecutionState,
+    ) -> None:
+        if not isinstance(item, tuple) or len(item) != 2:
+            return
+        mode, data = item
+        if mode == "messages" and isinstance(data, tuple) and len(data) == 2:
+            chunk, metadata = data
+            if (
+                isinstance(chunk, AIMessage)
+                and isinstance(metadata, dict)
+                and metadata.get("langgraph_node") == "agent"
+                and isinstance(chunk.content, str)
+                and chunk.content
+            ):
+                exec_state.reply_chunks.append(chunk.content)
+                exec_state.token_buf.append(chunk.content)
+                trace.mark_token(chunk.content)
+                buffered_len = sum(len(s) for s in exec_state.token_buf)
+                elapsed = time.monotonic() - exec_state.last_token_flush
+                if buffered_len >= _TOKEN_FLUSH_CHARS or elapsed >= _TOKEN_FLUSH_INTERVAL_S:
+                    await self._flush_tokens(run_id, exec_state)
+            return
+        if mode == "updates" and isinstance(data, dict):
+            await self._flush_tokens(run_id, exec_state)
+            trace.record_update(data)
+            for ev_type, payload in _extract_update_events(data, exec_state):
+                await self._emit(run_id, ev_type, payload)
+
+    async def _settle(
+        self,
+        run: RunRecord,
+        *,
+        outcome: Literal["commit", "refund"],
+        preview: str = "",
+    ) -> None:
+        if self._settler is None:
+            return
+        try:
+            await self._settler.settle(run, outcome=outcome, preview=preview[:200])
+        except Exception:  # noqa: BLE001
+            logger.warning("[v2.runs] settlement callback failed for run=%s", run.run_id)
+
+    async def _finalize_success_or_interrupt(
+        self,
+        run: RunRecord,
+        exec_state: _RunExecutionState,
+        trace: TurnTrace,
+    ) -> None:
+        await self._flush_tokens(run.run_id, exec_state)
+        parts = _build_assistant_parts(exec_state)
+        if parts:
+            await self.store.append_message(
+                ThreadMessage(
+                    message_id=_new_message_id(),
+                    thread_id=run.thread_id,
+                    run_id=run.run_id,
+                    role="assistant",
+                    parts=parts,
+                )
+            )
+        usage = {
+            "input_tokens": trace.input_tokens,
+            "output_tokens": trace.output_tokens,
+            "cache_read_tokens": trace.cache_read_tokens,
+            "rounds": trace.rounds,
+        }
+        finished = utc_now_iso()
+        if exec_state.interrupted and exec_state.proposal is not None:
+            updated = await self.store.update_run(
+                run.run_id,
+                status=RunStatus.INTERRUPTED,
+                proposal_id=str(exec_state.proposal.get("proposal_id") or ""),
+                usage=usage,
+                finished_at=finished,
+            )
+            await self._settle(updated or run, outcome="commit")
+            return
+        reply = "".join(exec_state.reply_chunks)
+        await self._emit(run.run_id, "done", {"reply": reply})
+        updated = await self.store.update_run(
+            run.run_id,
+            status=RunStatus.SUCCEEDED,
+            usage=usage,
+            finished_at=finished,
+        )
+        await self._settle(updated or run, outcome="commit", preview=reply)
+
+    async def _finalize_cancelled(self, run: RunRecord, trace: TurnTrace) -> None:
+        trace.status = "cancelled"
+        updated = await self.store.update_run(
+            run.run_id,
+            status=RunStatus.CANCELLED,
+            finished_at=utc_now_iso(),
+        )
+        await self._emit(run.run_id, "cancelled", {"run_id": run.run_id})
+        await self._settle(updated or run, outcome="refund")
+
+    async def _finalize_error(
+        self,
+        run: RunRecord,
+        exc: Exception,
+        trace: TurnTrace,
+    ) -> None:
+        trace.status = "error"
+        trace.error = f"{type(exc).__name__}: {exc}"[:300]
+        code = "TimeoutError" if isinstance(exc, TimeoutError) else type(exc).__name__
+        message = (
+            "响应超时，请稍后重试。"
+            if isinstance(exc, TimeoutError)
+            else "处理请求时发生异常，请稍后重试。"
+        )
+        updated = await self.store.update_run(
+            run.run_id,
+            status=RunStatus.FAILED,
+            error_code=code,
+            error_message=message,
+            finished_at=utc_now_iso(),
+        )
+        await self._emit(run.run_id, "error", {"code": code, "message": message})
+        await self._settle(updated or run, outcome="refund")
+
+    async def _execute_run(
+        self,
+        run: RunRecord,
+        caller: CallerIdentity,
+        graph_input: Any,
+        *,
+        message_preview: str,
+        hitl_decision: str | None,
+        slot_lease: Any,
+        cancel_flag: asyncio.Event,
+    ) -> None:
+        trace = TurnTrace(
+            thread_id=run.thread_id,
+            uid=caller.uid,
+            role=caller.role.value,
+            conversation_id=caller.conversation_id,
+            kind=run.trigger.value,
+            message_preview=message_preview,
+            model=settings.active_llm_model,
+            hitl_decision=hitl_decision,
+        )
+        exec_state = _RunExecutionState()
+        aiter: Any = None
+        stream_modes: list[StreamMode] = ["messages", "updates"]
+        idle_timeout = float(settings.stream_idle_timeout)
+        total_deadline = time.monotonic() + float(settings.stream_total_timeout)
+
+        try:
+            await self.store.update_run(
+                run.run_id,
+                status=RunStatus.RUNNING,
+                started_at=utc_now_iso(),
+            )
+            await self._emit(
+                run.run_id,
+                "accepted",
+                {"run_id": run.run_id, "thread_id": run.thread_id},
+            )
+            graph = self._graph_builder(caller)
+            config = _build_run_config(run.thread_id)
+            effective_input = await _heal_dangling_if_needed(graph, config, graph_input)
+            run_context = RunContext.from_caller(caller, actor_kind=run.actor_kind.value)
+            aiter = graph.astream(
+                effective_input,
+                config=config,
+                context=run_context,
+                stream_mode=stream_modes,
+            ).__aiter__()
+            while not cancel_flag.is_set():
+                has_item, item = await _next_bounded(
+                    aiter, idle_timeout=idle_timeout, total_deadline=total_deadline
+                )
+                if not has_item:
+                    break
+                await self._handle_stream_item(run.run_id, item, trace, exec_state)
+            if cancel_flag.is_set():
+                await self._finalize_cancelled(run, trace)
+            else:
+                await self._finalize_success_or_interrupt(run, exec_state, trace)
+        except asyncio.CancelledError:
+            await self._finalize_cancelled(run, trace)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[v2.runs] run=%s failed", run.run_id)
+            await self._finalize_error(run, exc, trace)
+        finally:
+            await _close_iterator(aiter)
+            self._close_subscribers(run.run_id)
+            self._tasks.pop(run.run_id, None)
+            self._cancel_flags.pop(run.run_id, None)
+            if slot_lease is not None:
+                slot_lease.release()
+            await record_v2_trace(trace)
+
+    def _acquire_slot(self) -> Any:
+        if self._slot_pool is None:
+            return None
+        lease = self._slot_pool.try_acquire()
+        if lease is None:
+            raise ActiveRunConflictError("global_slots", "")
+        return lease
+
+    async def _maybe_interrupt_active(
+        self,
+        thread_id: str,
+        strategy: MultitaskStrategy,
+    ) -> None:
+        if strategy is not MultitaskStrategy.INTERRUPT:
+            return
+        active = await self.store.get_active_run(thread_id)
+        if active is not None:
+            await self.cancel_run(active.run_id, wait_timeout=3.0)
+
+    def _spawn_run_task(
+        self,
+        run: RunRecord,
+        caller: CallerIdentity,
+        graph_input: Any,
+        *,
+        message_preview: str,
+        hitl_decision: str | None = None,
+        slot_lease: Any = None,
+    ) -> None:
+        cancel_flag = asyncio.Event()
+        self._cancel_flags[run.run_id] = cancel_flag
+        task = asyncio.create_task(
+            self._execute_run(
+                run,
+                caller,
+                graph_input,
+                message_preview=message_preview,
+                hitl_decision=hitl_decision,
+                slot_lease=slot_lease,
+                cancel_flag=cancel_flag,
+            ),
+            name=f"agent-run-{run.run_id}",
+        )
+        self._tasks[run.run_id] = task
+
+    async def create_chat_run(
+        self,
+        caller: CallerIdentity,
+        req: CreateRunRequest,
+        *,
+        actor_kind: ActorKind = ActorKind.USER,
+        trigger: RunTrigger = RunTrigger.CHAT,
+    ) -> tuple[RunRecord, bool]:
+        await self._maybe_interrupt_active(caller.thread_id, req.multitask_strategy)
+        candidate = RunRecord(
+            run_id=_new_run_id(),
+            thread_id=caller.thread_id,
+            owner_uid=caller.uid,
+            actor_kind=actor_kind,
+            trigger=trigger,
+            status=RunStatus.QUEUED,
+            client_turn_id=req.client_turn_id,
+        )
+        slot_lease = self._acquire_slot()
+        try:
+            stored, created = await self.store.create_run(candidate)
+        except BaseException:
+            if slot_lease is not None:
+                slot_lease.release()
+            raise
+        if not created:
+            if slot_lease is not None:
+                slot_lease.release()
+            return stored, False
+
+        user_msg_id = _new_message_id()
+        await self.store.append_message(
+            ThreadMessage(
+                message_id=user_msg_id,
+                thread_id=caller.thread_id,
+                run_id=stored.run_id,
+                role="user",
+                parts=[MessagePart(type="text", text=req.message)],
+            )
+        )
+        user_text = format_user_turn(req.message, caller, page_context=req.page_context)
+        if req.images:
+            user_text = (
+                f"{user_text}\n\n[系统提示: 当前对话模型暂不支持图片识别，请如实告知用户。]"
+            )
+        graph_input = {"messages": [HumanMessage(id=user_msg_id, content=user_text)]}
+        self._spawn_run_task(
+            stored,
+            caller,
+            graph_input,
+            message_preview=req.message,
+            slot_lease=slot_lease,
+        )
+        return stored, True
+
+    async def resume_run(
+        self,
+        parent_run_id: str,
+        caller: CallerIdentity,
+        req: ResumeRunRequest,
+    ) -> RunRecord:
+        parent = await self.store.get_run(parent_run_id)
+        if parent is None:
+            raise RunNotFoundError(parent_run_id)
+        claimed = await self.store.claim_proposal(parent_run_id, req.proposal_id)
+        if not claimed:
+            raise StaleProposalError("该确认卡片已处理、已过期或 proposal_id 不匹配。")
+        candidate = RunRecord(
+            run_id=_new_run_id(),
+            thread_id=parent.thread_id,
+            owner_uid=caller.uid,
+            actor_kind=parent.actor_kind,
+            trigger=RunTrigger.RESUME,
+            status=RunStatus.QUEUED,
+            parent_run_id=parent_run_id,
+        )
+        slot_lease = self._acquire_slot()
+        try:
+            stored, _ = await self.store.create_run(candidate)
+        except BaseException:
+            if slot_lease is not None:
+                slot_lease.release()
+            raise
+        resume_cmd: Command[Any] = Command(
+            resume={"decision": req.decision, "feedback": req.feedback or ""}
+        )
+        self._spawn_run_task(
+            stored,
+            caller,
+            resume_cmd,
+            message_preview=f"decision={req.decision}",
+            hitl_decision=req.decision,
+            slot_lease=slot_lease,
+        )
+        return stored
+
+    async def cancel_run(self, run_id: str, *, wait_timeout: float = 0.0) -> RunRecord:
+        rec = await self.store.get_run(run_id)
+        if rec is None:
+            raise RunNotFoundError(run_id)
+        if rec.status.is_terminal:
+            return rec
+        flag = self._cancel_flags.get(run_id)
+        if flag is not None:
+            flag.set()
+        task = self._tasks.get(run_id)
+        if task is not None and not task.done():
+            task.cancel()
+            if wait_timeout > 0:
+                with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+                    await asyncio.wait_for(asyncio.shield(task), timeout=wait_timeout)
+        elif task is None:
+            updated = await self.store.update_run(
+                run_id,
+                status=RunStatus.CANCELLED,
+                finished_at=utc_now_iso(),
+            )
+            if updated is not None:
+                return updated
+        latest = await self.store.get_run(run_id)
+        return latest or rec
+
+    async def subscribe(
+        self,
+        run_id: str,
+        *,
+        after_seq: int = 0,
+    ) -> AsyncIterator[RunEventRecord]:
+        run = await self.store.get_run(run_id)
+        if run is None:
+            raise RunNotFoundError(run_id)
+        queue: asyncio.Queue[RunEventRecord | None] = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_MAX)
+        self._subscribers.setdefault(run_id, set()).add(queue)
+        last_seq = max(0, after_seq)
+        try:
+            for ev in await self.store.list_events(run_id, after_seq=last_seq):
+                last_seq = max(last_seq, ev.seq)
+                yield ev
+            latest = await self.store.get_run(run_id)
+            if latest is None or latest.status.is_terminal:
+                return
+            while True:
+                item = await queue.get()
+                if item is None:
+                    return
+                if item.seq <= last_seq:
+                    continue
+                last_seq = item.seq
+                yield item
+        finally:
+            subs = self._subscribers.get(run_id)
+            if subs is not None:
+                subs.discard(queue)
+                if not subs:
+                    self._subscribers.pop(run_id, None)
+
+    async def rewind_thread(
+        self,
+        caller: CallerIdentity,
+        before_message_id: str,
+    ) -> dict[str, Any]:
+        active = await self.store.get_active_run(caller.thread_id)
+        if active is not None:
+            raise ActiveRunConflictError(caller.thread_id, active.run_id)
+        removed_ids = await self.store.delete_messages_from(caller.thread_id, before_message_id)
+        checkpoint_removed = 0
+        graph = self._graph_builder(caller)
+        config = _build_run_config(caller.thread_id)
+        aget_state = getattr(graph, "aget_state", None)
+        aupdate_state = getattr(graph, "aupdate_state", None)
+        if callable(aget_state) and callable(aupdate_state):
+            snapshot = await aget_state(config)
+            values = getattr(snapshot, "values", None)
+            existing = list(values.get("messages", [])) if isinstance(values, dict) else []
+            ckpt_ids = _collect_checkpoint_ids_from(existing, before_message_id)
+            if ckpt_ids:
+                await aupdate_state(
+                    config,
+                    {"messages": [RemoveMessage(id=mid) for mid in ckpt_ids]},
+                )
+                checkpoint_removed = len(ckpt_ids)
+        return {
+            "thread_id": caller.thread_id,
+            "removed_messages": len(removed_ids),
+            "removed_checkpoint_messages": checkpoint_removed,
+        }
+
+    async def delete_thread(self, thread_id: str) -> None:
+        active = await self.store.get_active_run(thread_id)
+        if active is not None:
+            await self.cancel_run(active.run_id, wait_timeout=2.0)
+        await self.store.delete_thread(thread_id)
+        if self._checkpointer is not None:
+            adelete = getattr(self._checkpointer, "adelete_thread", None)
+            if callable(adelete):
+                await adelete(thread_id)
+            else:
+                delete_sync = getattr(self._checkpointer, "delete_thread", None)
+                if callable(delete_sync):
+                    delete_sync(thread_id)
+
+    async def aclose(self) -> None:
+        tasks = list(self._tasks.values())
+        for flag in self._cancel_flags.values():
+            flag.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

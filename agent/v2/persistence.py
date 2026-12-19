@@ -11,6 +11,7 @@ from typing import Any
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 
+from agent.v2.runs.store import InMemoryRunStore, PostgresRunStore, RunStore
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -25,14 +26,16 @@ MIN_BM25_ONLY_SCORE = 2.0
 
 
 @asynccontextmanager
-async def open_v2_checkpointer(
+async def open_v2_persistence(
     dsn: str | None = None,
-) -> AsyncIterator[BaseCheckpointSaver[Any]]:
-    """Open native LangGraph `AsyncPostgresSaver` when configured, else in-memory saver."""
+) -> AsyncIterator[tuple[BaseCheckpointSaver[Any], RunStore]]:
+    """Open LangGraph checkpointer and ADR-0041 `RunStore` on a shared PostgreSQL pool."""
     conn_str = (dsn if dsn is not None else settings.checkpoint_dsn).strip()
     if not conn_str:
-        logger.info("[v2.persistence] CHECKPOINT_DSN empty; using MemorySaver")
-        yield MemorySaver()
+        logger.info("[v2.persistence] CHECKPOINT_DSN empty; using MemorySaver + InMemoryRunStore")
+        store = InMemoryRunStore()
+        await store.setup()
+        yield MemorySaver(), store
         return
 
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -56,7 +59,21 @@ async def open_v2_checkpointer(
         await pool.open(wait=True, timeout=10.0)
         saver = AsyncPostgresSaver(pool)
         await saver.setup()
-        logger.info("[v2.persistence] AsyncPostgresSaver ready (pool max_size=%d)", max_size)
+        pg_store = PostgresRunStore(pool)
+        await pg_store.setup()
+        logger.info(
+            "[v2.persistence] AsyncPostgresSaver + PostgresRunStore ready (pool max_size=%d)",
+            max_size,
+        )
+        yield saver, pg_store
+
+
+@asynccontextmanager
+async def open_v2_checkpointer(
+    dsn: str | None = None,
+) -> AsyncIterator[BaseCheckpointSaver[Any]]:
+    """Open native LangGraph `AsyncPostgresSaver` when configured, else in-memory saver."""
+    async with open_v2_persistence(dsn=dsn) as (saver, _store):
         yield saver
 
 

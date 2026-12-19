@@ -11,6 +11,8 @@ Routing inspects both static tool risk declarations and runtime arguments so tha
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -119,13 +121,30 @@ class ApprovalProposal:
 
     title: str
     items: tuple[ApprovalItem, ...]
+    proposal_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "kind": "hitl_approval",
+            "proposal_id": self.proposal_id,
             "title": self.title,
             "items": [item.to_dict() for item in self.items],
         }
+
+
+def compute_proposal_id(items: Sequence[ApprovalItem]) -> str:
+    """Derive a stable proposal identifier bound to the exact tool calls being approved."""
+    canonical = json.dumps(
+        [
+            {"call_id": item.call_id, "tool": item.tool, "args": item.args}
+            for item in items
+        ],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return f"prop_{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:16]}"
 
 
 _TOOL_TITLES: dict[str, str] = {
@@ -394,4 +413,8 @@ def build_proposal(tool_calls: Sequence[Mapping[str, Any]]) -> ApprovalProposal:
         if len(items) > 1
         else first_title if items else "请确认执行操作"
     )
-    return ApprovalProposal(title=title, items=items)
+    return ApprovalProposal(
+        title=title,
+        items=items,
+        proposal_id=compute_proposal_id(items),
+    )

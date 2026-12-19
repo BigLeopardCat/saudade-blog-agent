@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from langchain_core.messages import AnyMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import add_messages
+from langgraph.runtime import get_runtime
 from typing_extensions import TypedDict
 
 
@@ -77,3 +79,66 @@ class AgentState(TypedDict, total=False):
 
     messages: Annotated[list[AnyMessage], add_messages]
     client_actions: list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """Ephemeral per-run context injected via LangGraph `context_schema`.
+
+    Credentials placed here are never serialized into LangGraph checkpoint metadata.
+    """
+
+    uid: int = 0
+    role: Role = Role.VISITOR
+    delegation_token: str = ""
+    conversation_id: int = 0
+    actor_kind: Literal["user", "steward"] = "user"
+
+    @classmethod
+    def from_caller(
+        cls,
+        caller: CallerIdentity,
+        *,
+        actor_kind: Literal["user", "steward"] = "user",
+    ) -> RunContext:
+        return cls(
+            uid=caller.uid,
+            role=caller.role,
+            delegation_token=caller.delegation_token,
+            conversation_id=caller.conversation_id,
+            actor_kind=actor_kind,
+        )
+
+
+def current_run_context() -> RunContext | None:
+    """Return the active LangGraph `RunContext`, or `None` outside a graph run."""
+    try:
+        rt = get_runtime(RunContext)
+    except Exception:  # noqa: BLE001
+        return None
+    ctx = getattr(rt, "context", None)
+    return ctx if isinstance(ctx, RunContext) else None
+
+
+def resolve_delegation_token(config: RunnableConfig | None = None) -> str:
+    """Read caller delegation token from `RunContext` first, with fallback for direct tests."""
+    ctx = current_run_context()
+    if ctx is not None and ctx.delegation_token.strip():
+        return ctx.delegation_token.strip()
+    configurable = (config or {}).get("configurable") or {}
+    token = configurable.get("delegation_token")
+    return token.strip() if isinstance(token, str) and token.strip() else ""
+
+
+def resolve_caller_uid(config: RunnableConfig | None = None) -> int:
+    """Read caller uid from `RunContext` first, with fallback for direct tests."""
+    ctx = current_run_context()
+    if ctx is not None and ctx.uid > 0:
+        return ctx.uid
+    if not isinstance(config, dict):
+        return 0
+    configurable = config.get("configurable")
+    if not isinstance(configurable, dict):
+        return 0
+    raw = configurable.get("uid")
+    return int(raw) if isinstance(raw, int) and raw > 0 else 0

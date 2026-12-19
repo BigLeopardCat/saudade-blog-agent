@@ -27,7 +27,7 @@ from langgraph.types import Command, interrupt
 
 from agent.v2.policy import build_proposal, classify_risk
 from agent.v2.prompt import build_system_prompt
-from agent.v2.state import AgentState, RiskTier, Role
+from agent.v2.state import AgentState, RiskTier, Role, RunContext
 
 # Deterministic stride-based hysteresis window: keep prompt prefix 100% static for
 # `HISTORY_STRIDE` consecutive messages before advancing, preserving KV Prompt Cache hits.
@@ -254,7 +254,10 @@ def build_graph(
         )
         return Command(goto="agent", update=update)
 
-    builder: StateGraph[AgentState] = StateGraph(AgentState)
+    builder: StateGraph[AgentState, RunContext, AgentState, AgentState] = StateGraph(
+        AgentState,
+        context_schema=RunContext,
+    )
     builder.add_node("agent", agent_node)
     builder.add_node("tools", tools_node)
     builder.add_node("approval", approval_node)

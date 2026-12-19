@@ -12,7 +12,7 @@ from fastapi import FastAPI
 
 from agent.scheduling.service import DbosSchedulerService, resolve_scheduling_dsn
 from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
-from agent.v2.persistence import open_v2_checkpointer
+from agent.v2.persistence import open_v2_persistence
 from agent.v2.router import ChatSlotPool, V2Runtime
 from config.settings import settings
 from rag import search as rag_search
@@ -55,7 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     rag_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag-vec")
     vector_index.start_background(rag_executor.submit)
     try:
-        async with open_v2_checkpointer() as v2_checkpointer:
+        async with open_v2_persistence() as (v2_checkpointer, run_store):
             iot_ext = IotMcpExtension()
             await iot_ext.discover()
             ext_list: list[IotMcpExtension | SchedulerExtension] = [iot_ext]
@@ -77,9 +77,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 checkpointer=v2_checkpointer,
                 extensions=extensions,
                 scheduler=scheduler_service,
+                run_store=run_store,
+                slot_pool=app.state.chat_slots,
             )
             app.state.v2_runtime = runtime
             app.state.runtime = runtime
+            app.state.run_manager = runtime.run_manager
             warm_task = asyncio.create_task(_warm_rag_background())
             logger.info("Agent v2 ready")
             try:
@@ -93,4 +96,5 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         rag_executor.shutdown(wait=False, cancel_futures=True)
         app.state.v2_runtime = None
         app.state.runtime = None
+        app.state.run_manager = None
         logger.info("Agent v2 stopped")

@@ -36,7 +36,9 @@ from agent.v2.graph import (
 from agent.v2.persistence import default_semantic_search
 from agent.v2.prompt import format_user_turn
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
-from agent.v2.state import CallerIdentity
+from agent.v2.runs.manager import RunManager, RunSettler
+from agent.v2.runs.store import InMemoryRunStore, RunStore
+from agent.v2.state import CallerIdentity, RunContext
 from agent.v2.tools import tools_for_role
 from agent.v2.trace import TurnTrace, record_v2_trace, write_trace_sync
 from config.settings import settings
@@ -119,6 +121,39 @@ class ChatSlotPool:
             self._in_use -= 1
 
 
+class ThreadLease:
+    """Idempotent per-thread single-active guard lease."""
+
+    def __init__(self, guard: ThreadRunGuard, thread_id: str) -> None:
+        self._guard = guard
+        self._thread_id = thread_id
+        self._released = False
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            self._guard._release(self._thread_id)
+
+
+class ThreadRunGuard:
+    """Enforces at most one active stream/run per `thread_id` in this process."""
+
+    def __init__(self) -> None:
+        self._active: set[str] = set()
+
+    def is_active(self, thread_id: str) -> bool:
+        return thread_id in self._active
+
+    def try_acquire(self, thread_id: str) -> ThreadLease | None:
+        if thread_id in self._active:
+            return None
+        self._active.add(thread_id)
+        return ThreadLease(self, thread_id)
+
+    def _release(self, thread_id: str) -> None:
+        self._active.discard(thread_id)
+
+
 class V2Runtime:
     """Thin container holding the v2 model factory, checkpointer, and HTTP client."""
 
@@ -131,6 +166,9 @@ class V2Runtime:
         extensions: ExtensionRegistry | None = None,
         semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
         scheduler: DbosSchedulerService | None = None,
+        run_store: RunStore | None = None,
+        slot_pool: ChatSlotPool | None = None,
+        settler: RunSettler | None = None,
     ) -> None:
         self._model_factory = model_factory
         self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or MemorySaver()
@@ -142,6 +180,15 @@ class V2Runtime:
         )
         self._llm_http_client: httpx.AsyncClient | None = None
         self._llm_http_loop: asyncio.AbstractEventLoop | None = None
+        self.thread_guard = ThreadRunGuard()
+        self.run_store: RunStore = run_store or InMemoryRunStore()
+        self.run_manager = RunManager(
+            store=self.run_store,
+            graph_builder=lambda caller: _build_turn_graph(self, caller),
+            checkpointer=self.checkpointer,
+            slot_pool=slot_pool,
+            settler=settler,
+        )
 
     def _get_llm_http_client(self) -> httpx.AsyncClient | None:
         try:
@@ -180,6 +227,7 @@ class V2Runtime:
         return get_llm()
 
     async def aclose(self) -> None:
+        await self.run_manager.aclose()
         if self._llm_http_client is not None and not self._llm_http_client.is_closed:
             await self._llm_http_client.aclose()
         self._llm_http_client = None
@@ -392,12 +440,14 @@ async def _prepare_graph_input(
 
 
 def _build_run_config(caller: CallerIdentity) -> RunnableConfig:
+    """Build LangGraph RunnableConfig with zero credentials in `configurable`.
+
+    LangGraph copies `configurable` scalars into persisted checkpoint metadata;
+    credentials and caller claims therefore travel exclusively via `RunContext`.
+    """
     return {
         "configurable": {
             "thread_id": caller.thread_id,
-            "delegation_token": caller.delegation_token,
-            "uid": caller.uid,
-            "role": caller.role.value,
         },
         "recursion_limit": 20,
     }
@@ -450,9 +500,11 @@ async def _stream_graph(
     message_preview: str = "",
     hitl_decision: str | None = None,
     slot_lease: SlotLease | None = None,
+    thread_lease: ThreadLease | None = None,
 ) -> AsyncIterator[str]:
     graph = _build_turn_graph(runtime, caller)
     config = _build_run_config(caller)
+    run_context = RunContext.from_caller(caller)
     trace = _build_turn_trace(
         caller, kind=kind, message_preview=message_preview, hitl_decision=hitl_decision
     )
@@ -475,7 +527,10 @@ async def _stream_graph(
             yield _sse("token", {"text": short_circuit})
         else:
             aiter = graph.astream(
-                effective_input, config=config, stream_mode=stream_modes
+                effective_input,
+                config=config,
+                context=run_context,
+                stream_mode=stream_modes,
             ).__aiter__()
             while True:
                 has_item, item = await _next_item_bounded(
@@ -495,6 +550,8 @@ async def _stream_graph(
         yield _error_sse_frame(trace, exc, caller.thread_id)
         return
     finally:
+        if thread_lease is not None:
+            thread_lease.release()
         if slot_lease is not None:
             slot_lease.release()
         if cancelled:
@@ -526,7 +583,17 @@ async def _start_sse_response(
     message_preview: str,
     hitl_decision: str | None = None,
 ) -> StreamingResponse:
-    lease = _acquire_chat_slot(request)
+    thread_lease = runtime.thread_guard.try_acquire(caller.thread_id)
+    if thread_lease is None:
+        raise HTTPException(
+            status_code=409,
+            detail="当前会话正在处理上一轮请求，请稍候完成后再发送。",
+        )
+    try:
+        lease = _acquire_chat_slot(request)
+    except BaseException:
+        thread_lease.release()
+        raise
     gen = _stream_graph(
         runtime,
         caller,
@@ -535,10 +602,12 @@ async def _start_sse_response(
         message_preview=message_preview,
         hitl_decision=hitl_decision,
         slot_lease=lease,
+        thread_lease=thread_lease,
     )
     try:
         first_frame = await anext(gen)
     except BaseException:
+        thread_lease.release()
         if lease is not None:
             lease.release()
         await _close_stream_iterator(gen)

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 from langchain_core.runnables import RunnableConfig
 
+from agent.v2.state import resolve_delegation_token
 from config.settings import settings
 
 _TRANSIENT_GET_ERRORS = (httpx.ConnectError, httpx.RemoteProtocolError)
@@ -46,10 +47,9 @@ def _auth_headers(
     idempotency_key: str | None = None,
 ) -> dict[str, str]:
     headers: dict[str, str] = {"Accept": "application/json"}
-    configurable = (config or {}).get("configurable") or {}
-    token = configurable.get("delegation_token")
-    if isinstance(token, str) and token.strip():
-        headers["Authorization"] = f"Bearer {token.strip()}"
+    token = resolve_delegation_token(config)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     return headers

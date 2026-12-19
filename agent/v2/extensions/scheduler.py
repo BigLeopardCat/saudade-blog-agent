@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from agent.scheduling.service import DbosSchedulerService, ScheduleKind, ScheduleRecord
 from agent.v2.client import BlogV1Client
-from agent.v2.state import Role
+from agent.v2.state import Role, resolve_caller_uid
 from config.settings import settings
 
 ScheduleAction = Literal["list", "create", "pause", "resume", "cancel", "trigger"]
@@ -78,13 +78,7 @@ def _format_schedule_list(records: list[ScheduleRecord]) -> str:
 
 
 def _caller_uid(config: RunnableConfig | None) -> int:
-    if not isinstance(config, dict):
-        return 0
-    configurable = config.get("configurable")
-    if not isinstance(configurable, dict):
-        return 0
-    raw = configurable.get("uid")
-    return int(raw) if isinstance(raw, int) and raw > 0 else 0
+    return resolve_caller_uid(config)
 
 
 async def _dispatch_via_service(
