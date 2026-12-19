@@ -1,0 +1,354 @@
+"""Tests for restored admin talks CRUD, AI image generation, and Blog Management MCP API."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from langchain_core.runnables import RunnableConfig
+
+from agent.v2.client import BlogV1Client
+from agent.v2.policy import classify_risk
+from agent.v2.runs.settler import sign_internal_body
+from agent.v2.state import RiskTier, Role
+from agent.v2.tools import tools_for_role
+from config.settings import settings
+from mcp_servers.blog.http_router import mcp_blog_router
+from mcp_servers.blog.server import BlogMcpServer, DelegationTokenProvider
+
+_TEST_SECRET = "mcp-test-internal-assertion-secret-0123456789"
+_TEST_JOB_ID = "6b9e2bf1-56af-428c-8177-e3ad0641e036"
+
+
+@pytest.mark.anyio
+async def test_admin_talks_crud_and_static_risk() -> None:
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        calls.append((request.method, request.url.path, body))
+        if request.method == "GET" and request.url.path == "/api/v1/admin/talks":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": 12,
+                            "title": "晚安",
+                            "content": "今天把 MCP 接好了",
+                            "created_at": "2026-12-19 18:30:00",
+                        }
+                    ]
+                },
+            )
+        if request.method == "POST" and request.url.path == "/api/v1/admin/talks":
+            assert request.headers.get("Idempotency-Key")
+            return httpx.Response(
+                201, json={"data": {"id": 13, "title": "新说说", "content": "你好"}}
+            )
+        if request.method == "PATCH" and request.url.path == "/api/v1/admin/talks/13":
+            assert request.headers.get("Idempotency-Key")
+            return httpx.Response(
+                200, json={"data": {"id": 13, "title": "更新", "content": "改好了"}}
+            )
+        if request.method == "DELETE" and request.url.path == "/api/v1/admin/talks":
+            assert request.headers.get("Idempotency-Key")
+            return httpx.Response(200, json={"data": {"affected": 1, "ids": [13]}})
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "not found"}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(_handler))
+    tools = {t.name: t for t in tools_for_role(Role.ADMIN, client=client)}
+    cfg: RunnableConfig = {
+        "configurable": {"delegation_token": "tok_admin", "uid": 1, "thread_id": "u1:c1"}
+    }
+
+    assert classify_risk("admin_manage_talk", {"action": "create"}) is RiskTier.TIER_1_LOW_WRITE
+    assert (
+        classify_risk("admin_delete_records", {"resource": "talk", "ids": [13]})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+
+    listed = await tools["admin_list"].ainvoke({"resource": "talks"}, config=cfg)
+    assert "说说 #12" in listed and "晚安" in listed
+
+    created = await tools["admin_manage_talk"].ainvoke(
+        {"action": "create", "title": "新说说", "content": "你好"}, config=cfg
+    )
+    assert "#13" in created
+
+    updated = await tools["admin_manage_talk"].ainvoke(
+        {"action": "update", "talk_id": 13, "content": "改好了"}, config=cfg
+    )
+    assert "已更新说说 #13" in updated
+
+    deleted = await tools["admin_delete_records"].ainvoke(
+        {"resource": "talk", "ids": [13]}, config=cfg
+    )
+    assert "已删除说说" in deleted
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_admin_image_generation_lifecycle_and_tier2_gate() -> None:
+    calls: list[tuple[str, str]] = []
+    req_hash = "a" * 64
+    out_hash = "b" * 64
+    preview = f"/api/public/image-generation/{_TEST_JOB_ID}/preview?token=signed_tok"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/api/protect/image-generation/options":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "message": "ok",
+                    "data": {
+                        "configured": True,
+                        "defaultModel": "gpt-image-1",
+                        "models": ["gpt-image-1"],
+                    },
+                },
+            )
+        if request.method == "POST" and request.url.path == "/api/protect/image-generation/jobs":
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "message": "ok",
+                    "data": {
+                        "id": _TEST_JOB_ID,
+                        "status": "pending",
+                        "requestHash": req_hash,
+                        "request": {
+                            "prompt": "月下猫耳少女",
+                            "model": "gpt-image-1",
+                            "size": "1024x1024",
+                            "quality": "auto",
+                        },
+                    },
+                },
+            )
+        if request.url.path == f"/api/protect/image-generation/jobs/{_TEST_JOB_ID}/approve":
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {"version": req_hash}
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "message": "ok",
+                    "data": {
+                        "id": _TEST_JOB_ID,
+                        "status": "review",
+                        "requestHash": req_hash,
+                        "outputHash": out_hash,
+                        "previewUrl": preview,
+                    },
+                },
+            )
+        if (
+            request.method == "GET"
+            and request.url.path == f"/api/protect/image-generation/jobs/{_TEST_JOB_ID}"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "message": "ok",
+                    "data": {
+                        "id": _TEST_JOB_ID,
+                        "status": "review",
+                        "requestHash": req_hash,
+                        "outputHash": out_hash,
+                        "previewUrl": preview,
+                    },
+                },
+            )
+        if request.url.path == f"/api/protect/image-generation/jobs/{_TEST_JOB_ID}/accept":
+            body = json.loads(request.content.decode("utf-8"))
+            assert body == {"version": out_hash, "storage": "r2"}
+            return httpx.Response(
+                200,
+                json={
+                    "code": 200,
+                    "message": "ok",
+                    "data": {
+                        "id": _TEST_JOB_ID,
+                        "status": "accepted",
+                        "imageId": 88,
+                        "saveStorage": "r2",
+                    },
+                },
+            )
+        return httpx.Response(200, json={"code": 500, "message": "boom", "data": None})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(_handler))
+    tools = {t.name: t for t in tools_for_role(Role.ADMIN, client=client)}
+    cfg: RunnableConfig = {"configurable": {"delegation_token": "tok_admin", "uid": 1}}
+
+    assert classify_risk("admin_image_generation", {"action": "options"}) is RiskTier.TIER_0_READ
+    assert (
+        classify_risk("admin_image_generation", {"action": "create"}) is RiskTier.TIER_1_LOW_WRITE
+    )
+    assert classify_risk("generate_image", {"prompt": "月下猫耳少女"}) is RiskTier.TIER_2_HIGH_WRITE
+
+    opts = await tools["admin_image_generation"].ainvoke({"action": "options"}, config=cfg)
+    assert "gpt-image-1" in opts
+
+    generated = await tools["generate_image"].ainvoke(
+        {"prompt": "月下猫耳少女", "wait_seconds": 0}, config=cfg
+    )
+    assert _TEST_JOB_ID in generated and preview in generated
+
+    accepted = await tools["admin_image_generation"].ainvoke(
+        {"action": "accept", "job_id": _TEST_JOB_ID, "storage": "r2"}, config=cfg
+    )
+    assert "#88" in accepted and "r2" in accepted
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_blog_mcp_server_protocol_token_mint_and_annotations() -> None:
+    mint_calls = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal mint_calls
+        if request.url.path == "/api/v1/internal/mcp/mint-delegation":
+            mint_calls += 1
+            expected_sig = sign_internal_body(request.content, secret=_TEST_SECRET)
+            assert request.headers.get("X-Internal-Signature") == expected_sig
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "uid": 1,
+                        "role": "admin",
+                        "token": "minted_tok_1",
+                        "expires_in": 300,
+                    }
+                },
+            )
+        if request.url.path == "/api/v1/admin/overview":
+            assert request.headers.get("Authorization") == "Bearer minted_tok_1"
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "days": 7,
+                        "articles_total": 42,
+                        "articles_public": 40,
+                        "articles_draft": 2,
+                    }
+                },
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "not found"}})
+
+    transport = httpx.MockTransport(_handler)
+    client = BlogV1Client(base_url="http://blog.test", transport=transport)
+    provider = DelegationTokenProvider(
+        admin_uid=1, base_url="http://blog.test", secret=_TEST_SECRET, transport=transport
+    )
+    mcp = BlogMcpServer(
+        client=client,
+        token_provider=provider,
+        allow_destructive=True,
+        semantic_search=lambda _q, _k: [],
+    )
+
+    init_resp = await mcp.handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        }
+    )
+    assert init_resp is not None and init_resp["result"]["protocolVersion"] == "2025-03-26"
+
+    list_resp = await mcp.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert list_resp is not None
+    by_name = {t["name"]: t for t in list_resp["result"]["tools"]}
+    assert "page_action" not in by_name
+    assert "admin_edit_article" in by_name
+    assert "admin_manage_talk" in by_name
+    assert "generate_image" in by_name
+    assert by_name["admin_overview"]["annotations"]["readOnlyHint"] is True
+    assert by_name["admin_delete_records"]["annotations"]["destructiveHint"] is True
+
+    call1 = await mcp.handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "admin_overview", "arguments": {"days": 7}},
+        }
+    )
+    assert call1 is not None and call1["result"]["isError"] is False
+    assert "42 篇" in call1["result"]["content"][0]["text"]
+
+    # Second call should reuse cached short-lived delegation token without re-minting.
+    call2 = await mcp.handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "admin_overview", "arguments": {"days": 7}},
+        }
+    )
+    assert call2 is not None and mint_calls == 1
+
+    # Safe mode (allow_destructive=False) hides destructive tools cleanly.
+    safe_mcp = BlogMcpServer(
+        client=client,
+        token_provider=provider,
+        allow_destructive=False,
+        semantic_search=lambda _q, _k: [],
+    )
+    assert "admin_delete_records" not in safe_mcp.tool_names
+    assert "admin_sanction_account" not in safe_mcp.tool_names
+    await client.aclose()
+
+
+def test_mcp_http_router_auth_and_streamable_http_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = FastAPI()
+    app.include_router(mcp_blog_router)
+    app.state.mcp_blog_server = BlogMcpServer(
+        token_provider=DelegationTokenProvider(static_token="static_tok"),
+        semantic_search=lambda _q, _k: [],
+    )
+    tc = TestClient(app)
+
+    # Fail-closed when token is unset.
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "")
+    r_disabled = tc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r_disabled.status_code == 503
+
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "secret_mcp_token_xyz")
+    assert tc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401
+    assert (
+        tc.post(
+            "/mcp",
+            headers={"Authorization": "Bearer wrong"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        ).status_code
+        == 401
+    )
+
+    auth = {"Authorization": "Bearer secret_mcp_token_xyz"}
+    r_ping = tc.post("/mcp", headers=auth, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r_ping.status_code == 200 and r_ping.json()["result"] == {}
+    assert r_ping.headers.get("Mcp-Session-Id")
+
+    r_notif = tc.post(
+        "/mcp", headers=auth, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+    )
+    assert r_notif.status_code == 202
+
+    assert tc.get("/mcp", headers=auth).status_code == 405
+    assert tc.delete("/mcp", headers=auth).status_code == 204

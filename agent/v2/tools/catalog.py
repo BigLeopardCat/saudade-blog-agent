@@ -48,6 +48,8 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     # L3 Propose only (content publication / edits)
     "admin_manage_article": AutonomyLevel.PROPOSE,
     "admin_edit_article": AutonomyLevel.PROPOSE,
+    "admin_manage_talk": AutonomyLevel.PROPOSE,
+    "admin_image_generation": AutonomyLevel.PROPOSE,
     # NEVER autonomous (browser UI, personal user actions, destructive/sanction/broadcast)
     "page_action": AutonomyLevel.NEVER,
     "my_action": AutonomyLevel.NEVER,
@@ -56,6 +58,7 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "admin_delete_records": AutonomyLevel.NEVER,
     "admin_sanction_account": AutonomyLevel.NEVER,
     "admin_publish_announcement": AutonomyLevel.NEVER,
+    "generate_image": AutonomyLevel.NEVER,
     "cancel_schedule": AutonomyLevel.NEVER,
     "iot_send_command": AutonomyLevel.NEVER,
 }

@@ -14,6 +14,7 @@ from agent.v2.tools.me import make_idempotency_key
 
 DeleteResource = Literal[
     "article",
+    "talk",
     "comment",
     "guestbook",
     "category",
@@ -29,7 +30,7 @@ class AdminDeleteRecordsArgs(BaseModel):
     resource: DeleteResource = Field(
         ...,
         description=(
-            "要永久删除的资源类型：article/comment/guestbook/category/tag/"
+            "要永久删除的资源类型：article/talk/comment/guestbook/category/tag/"
             "todo/announcement/gallery_folder/gallery_image。"
         ),
     )
@@ -121,8 +122,12 @@ async def _run_admin_delete_records(
             client, action="delete_images", image_ids=ids, config=config
         )
 
-    endpoint = "/api/v1/admin/todos" if resource == "todo" else "/api/v1/admin/announcements"
-    label = "待办" if resource == "todo" else "公告"
+    endpoint_labels: dict[str, tuple[str, str]] = {
+        "talk": ("/api/v1/admin/talks", "说说"),
+        "todo": ("/api/v1/admin/todos", "待办"),
+        "announcement": ("/api/v1/admin/announcements", "公告"),
+    }
+    endpoint, label = endpoint_labels[resource]
     res = await client.delete(
         endpoint,
         json_body={"ids": ids},
@@ -215,7 +220,7 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_delete_records,
             name="admin_delete_records",
-            description="永久删除文章、评论、留言、分类、标签、待办、公告或图库目录/图片（高危，弹确认卡）。",
+            description="永久删除文章、说说、评论、留言、分类、标签、待办、公告或图库目录/图片（高危，弹确认卡）。",
             args_schema=AdminDeleteRecordsArgs,
         ),
         StructuredTool.from_function(

@@ -12,6 +12,7 @@ from agent.api.middleware import BodyLimitMiddleware, trace_id_middleware
 from agent.api.routes import operations
 from agent.v2.router import router as v2_router
 from agent.v2.runs.routes import runs_router
+from mcp_servers.blog.http_router import mcp_blog_router
 
 
 def app_version() -> str:
@@ -27,12 +28,14 @@ def create_app() -> FastAPI:
     application.state.v2_runtime = None
     application.state.run_manager = None
     application.state.chat_slots = None
+    application.state.mcp_blog_server = None
     application.add_middleware(BodyLimitMiddleware)
     application.middleware("http")(trace_id_middleware)
 
     application.include_router(operations.router)
     application.include_router(v2_router)
     application.include_router(runs_router)
+    application.include_router(mcp_blog_router)
     return application
 
 

@@ -198,6 +198,12 @@ class Settings(BaseSettings):
     scheduling_enabled: bool = False
     scheduling_dsn: str = ""
 
+    # Dedicated Blog Management MCP API (for Gemini CLI / Antigravity / remote MCP clients).
+    # Fail-closed when mcp_blog_api_token is empty; never exposes shell or code-edit tools.
+    mcp_blog_api_token: str = ""
+    mcp_blog_admin_uid: int = Field(default=1, ge=1)
+    mcp_blog_allow_destructive: bool = True
+
     # ── Active provider helpers ─────────────────────────────────────
 
     @property

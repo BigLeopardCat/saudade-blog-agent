@@ -11,11 +11,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from agent.scheduling.service import DbosSchedulerService, resolve_scheduling_dsn
+from agent.v2.client import BlogV1Client
 from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
 from agent.v2.persistence import open_v2_persistence
 from agent.v2.router import ChatSlotPool, V2Runtime
 from agent.v2.runs.settler import HttpRunSettler
+from agent.v2.state import Role
 from config.settings import settings
+from mcp_servers.blog.server import BlogMcpServer
 from rag import search as rag_search
 from rag import vector_index
 from utils.logging import setup_logging
@@ -85,11 +88,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.v2_runtime = runtime
             app.state.runtime = runtime
             app.state.run_manager = runtime.run_manager
+            mcp_client = BlogV1Client(timeout=30.0)
+            mcp_extra = extensions.tools_for(Role.ADMIN, mcp_client)
+            mcp_server = BlogMcpServer(client=mcp_client, extra_tools=mcp_extra)
+            app.state.mcp_blog_server = mcp_server
             warm_task = asyncio.create_task(_warm_rag_background())
-            logger.info("Agent v2 ready")
+            logger.info("Agent v2 ready (mcp_blog_tools=%d)", len(mcp_server.tool_names))
             try:
                 yield
             finally:
+                await mcp_client.aclose()
                 await runtime.aclose()
     finally:
         if warm_task is not None and not warm_task.done():
@@ -99,4 +107,5 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.v2_runtime = None
         app.state.runtime = None
         app.state.run_manager = None
+        app.state.mcp_blog_server = None
         logger.info("Agent v2 stopped")

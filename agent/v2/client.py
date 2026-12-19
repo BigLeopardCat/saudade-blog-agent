@@ -242,12 +242,33 @@ def _parse_response(resp: httpx.Response) -> ApiResult:
             error_message=f"后端返回非 JSON 响应（HTTP {resp.status_code}）。",
         )
     if resp.is_success and isinstance(payload, dict) and "data" in payload:
+        legacy_code = payload.get("code")
+        if isinstance(legacy_code, int) and legacy_code >= 400:
+            return ApiResult(
+                ok=False,
+                status=legacy_code,
+                error_code="api_error",
+                error_message=str(
+                    payload.get("message") or f"请求失败（code={legacy_code}）"
+                ),
+            )
         meta = payload.get("meta")
         return ApiResult(
             ok=True,
             status=resp.status_code,
             data=payload["data"],
             meta=meta if isinstance(meta, dict) else None,
+        )
+    if (
+        isinstance(payload, dict)
+        and isinstance(payload.get("message"), str)
+        and not resp.is_success
+    ):
+        return ApiResult(
+            ok=False,
+            status=resp.status_code,
+            error_code="api_error",
+            error_message=str(payload["message"]),
         )
     err_obj = payload.get("error") if isinstance(payload, dict) else None
     if isinstance(err_obj, dict):

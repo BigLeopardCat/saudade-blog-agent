@@ -41,11 +41,13 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "my_support": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_article": RiskTier.TIER_1_LOW_WRITE,
     "admin_edit_article": RiskTier.TIER_1_LOW_WRITE,
+    "admin_manage_talk": RiskTier.TIER_1_LOW_WRITE,
     "admin_moderate": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_taxonomy": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_todo": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_account": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_gallery": RiskTier.TIER_1_LOW_WRITE,
+    "admin_image_generation": RiskTier.TIER_1_LOW_WRITE,
     "manage_schedule": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
     # Tier 2 always: destructive deletions / sanctions / site-wide broadcast / hardware-cmd
@@ -75,6 +77,7 @@ _READ_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
     "manage_schedule": frozenset({"list"}),
     "my_support": frozenset({"list", "detail", "prompt_feedback"}),
     "admin_moderate": frozenset({"detail"}),
+    "admin_image_generation": frozenset({"options", "list", "detail"}),
 }
 
 
@@ -154,6 +157,7 @@ def compute_proposal_id(items: Sequence[ApprovalItem]) -> str:
 _TOOL_TITLES: dict[str, str] = {
     "admin_manage_article": "文章管理",
     "admin_edit_article": "文章编辑",
+    "admin_manage_talk": "说说管理",
     "admin_moderate": "内容审核",
     "admin_manage_taxonomy": "分类标签管理",
     "admin_manage_announcement": "公告管理",
@@ -163,6 +167,7 @@ _TOOL_TITLES: dict[str, str] = {
     "admin_manage_todo": "待办事项管理",
     "admin_manage_account": "账号权限管理",
     "admin_manage_gallery": "图库相册管理",
+    "admin_image_generation": "AI 生图管理",
     "my_action": "个人操作",
     "my_delete_notifications": "删除本人通知",
     "my_support": "客服与工单",
@@ -182,6 +187,8 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("admin_manage_article", "delete"): "永久删除文章",
     ("admin_edit_article", "create_draft"): "新建文章草稿",
     ("admin_edit_article", "update_article"): "更新文章内容",
+    ("admin_manage_talk", "create"): "发布说说",
+    ("admin_manage_talk", "update"): "修改说说",
     ("admin_moderate", "approve"): "审核通过",
     ("admin_moderate", "reject"): "审核驳回",
     ("admin_moderate", "delete"): "删除记录",
@@ -226,6 +233,7 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
 
 _RESOURCE_LABELS: dict[str, str] = {
     "article": "文章",
+    "talk": "说说",
     "comment": "评论",
     "guestbook": "河灯留言",
     "quota_request": "额度申请",

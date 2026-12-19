@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from agent.v2.client import BlogV1Client
 from agent.v2.tools.admin_destructive import build_admin_destructive_tools
 from agent.v2.tools.admin_gallery import build_admin_gallery_tools, fetch_admin_gallery
+from agent.v2.tools.admin_image_gen import build_admin_image_gen_tools
 from agent.v2.tools.admin_reports import build_admin_report_tools
 from agent.v2.tools.me import make_idempotency_key
 from agent.v2.tools.public import format_article_card
@@ -23,6 +24,7 @@ class AdminOverviewArgs(BaseModel):
 class AdminListArgs(BaseModel):
     resource: Literal[
         "articles",
+        "talks",
         "comments",
         "guestbook",
         "quota_requests",
@@ -34,8 +36,8 @@ class AdminListArgs(BaseModel):
     ] = Field(
         ...,
         description=(
-            "要查看的后台资源列表类型（含额度申请 quota_requests、客服工单 support_cases、"
-            "图库 gallery）。"
+            "要查看的后台资源列表类型（含说说 talks、额度申请 quota_requests、"
+            "客服工单 support_cases、图库 gallery）。"
         ),
     )
     query: str = Field(default="", description="可选关键词过滤（适用于文章、账号、图库）。")
@@ -112,6 +114,19 @@ class AdminManageAccountArgs(BaseModel):
     content: str = Field(default="", description="notify 时的通知正文。")
 
 
+class AdminManageTalkArgs(BaseModel):
+    action: Literal["create", "update"] = Field(
+        ...,
+        description=(
+            "说说操作：create（发布新说说）或 update（修改已有说说；"
+            "删除请用 admin_delete_records）。"
+        ),
+    )
+    talk_id: int | None = Field(default=None, gt=0, description="update 必填说说编号。")
+    title: str = Field(default="", description="说说标题（最多 100 字，可选）。")
+    content: str = Field(default="", description="说说正文（1-500 字，create 必填）。")
+
+
 def _format_quota_requests(rows: list[dict[str, Any]]) -> str:
     status_map = {0: "待处理", 1: "已批准", 2: "已驳回"}
     lines: list[str] = []
@@ -180,6 +195,14 @@ def _format_admin_list(resource: str, rows: list[dict[str, Any]]) -> str:
             + (f"（截止 {r['due_date']}）" if r.get("due_date") else "")
             for r in rows
         )
+    if resource == "talks":
+        return "\n".join(
+            f"- 说说 #{r.get('id')}"
+            + (f" 《{r['title']}》" if r.get("title") else "")
+            + f"：{str(r.get('content') or '')[:160]}"
+            + (f" ({r['created_at']})" if r.get("created_at") else "")
+            for r in rows
+        )
     return "\n".join(
         f"- #{r.get('id')} **{r.get('title', '')}**：{str(r.get('content') or '')[:140]}"
         for r in rows
@@ -217,6 +240,7 @@ async def _run_admin_list(
     *,
     resource: Literal[
         "articles",
+        "talks",
         "comments",
         "guestbook",
         "quota_requests",
@@ -235,13 +259,7 @@ async def _run_admin_list(
         return await fetch_admin_gallery(
             client, query=query, status=status, limit=limit, config=config
         )
-    if resource == "quota_requests":
-        res = await client.get(
-            "/api/v1/admin/quota-requests",
-            params={"status": status or "pending", "limit": limit},
-            config=config,
-        )
-    elif resource == "support_cases":
+    if resource == "support_cases":
         res = await client.get(
             "/api/v1/admin/support/cases",
             params={"status": status or None},
@@ -253,43 +271,88 @@ async def _run_admin_list(
         raw_items = page.get("items")
         rows = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
         return _format_admin_list(resource, rows[:limit])
-    elif resource in {"comments", "guestbook"}:
-        res = await client.get(
-            "/api/v1/admin/moderation",
-            params={
-                "resource": "comment" if resource == "comments" else "guestbook",
-                "status": status or None,
-                "limit": limit,
-            },
-            config=config,
-        )
-    elif resource == "articles":
-        res = await client.get(
-            "/api/v1/admin/articles",
-            params={"q": query or None, "status": status or None, "page_size": limit},
-            config=config,
-        )
-    elif resource == "accounts":
-        res = await client.get(
-            "/api/v1/admin/accounts",
-            params={"q": query or None, "role": status or None, "limit": limit},
-            config=config,
-        )
-    elif resource == "todos":
-        res = await client.get(
-            "/api/v1/admin/todos",
-            params={"include_done": str(status == "all").lower(), "limit": limit},
-            config=config,
-        )
-    else:
-        res = await client.get(
-            "/api/v1/admin/announcements", params={"limit": limit}, config=config
-        )
 
+    endpoint_map: dict[str, tuple[str, dict[str, Any]]] = {
+        "quota_requests": (
+            "/api/v1/admin/quota-requests",
+            {"status": status or "pending", "limit": limit},
+        ),
+        "comments": (
+            "/api/v1/admin/moderation",
+            {"resource": "comment", "status": status or None, "limit": limit},
+        ),
+        "guestbook": (
+            "/api/v1/admin/moderation",
+            {"resource": "guestbook", "status": status or None, "limit": limit},
+        ),
+        "articles": (
+            "/api/v1/admin/articles",
+            {"q": query or None, "status": status or None, "page_size": limit},
+        ),
+        "talks": ("/api/v1/admin/talks", {"q": query or None, "limit": limit}),
+        "accounts": (
+            "/api/v1/admin/accounts",
+            {"q": query or None, "role": status or None, "limit": limit},
+        ),
+        "todos": (
+            "/api/v1/admin/todos",
+            {"include_done": str(status == "all").lower(), "limit": limit},
+        ),
+        "announcements": ("/api/v1/admin/announcements", {"limit": limit}),
+    }
+    path, params = endpoint_map[resource]
+    res = await client.get(path, params=params, config=config)
     if not res.ok:
         return f"读取后台 {resource} 失败：{res.error_message}"
     rows = [r for r in res.data if isinstance(r, dict)] if isinstance(res.data, list) else []
     return _format_admin_list(resource, rows)
+
+
+async def _run_admin_manage_talk(
+    client: BlogV1Client,
+    *,
+    action: Literal["create", "update"],
+    talk_id: int | None = None,
+    title: str = "",
+    content: str = "",
+    config: RunnableConfig | None = None,
+) -> str:
+    if action == "create":
+        cleaned = content.strip()
+        if not cleaned:
+            return "发布说说必须提供非空的 content。"
+        body: dict[str, Any] = {"content": cleaned}
+        if title.strip():
+            body["title"] = title.strip()
+        res = await client.post(
+            "/api/v1/admin/talks",
+            json_body=body,
+            config=config,
+            idempotency_key=make_idempotency_key(config, "talk-create", payload=body),
+        )
+        if not res.ok:
+            return f"发布说说失败：{res.error_message}"
+        tid = res.data.get("id") if isinstance(res.data, dict) else None
+        return f"已发布说说 #{tid}：{cleaned[:80]}。"
+
+    if not talk_id or talk_id <= 0:
+        return "修改说说必须提供有效的 talk_id。"
+    patch_body: dict[str, Any] = {}
+    if title != "":
+        patch_body["title"] = title.strip()
+    if content.strip():
+        patch_body["content"] = content.strip()
+    if not patch_body:
+        return "修改说说至少需要提供 title 或 content 之一。"
+    res = await client.patch(
+        f"/api/v1/admin/talks/{talk_id}",
+        json_body=patch_body,
+        config=config,
+        idempotency_key=make_idempotency_key(config, f"talk-update-{talk_id}", payload=patch_body),
+    )
+    if not res.ok:
+        return f"修改说说 #{talk_id} 失败：{res.error_message}"
+    return f"已更新说说 #{talk_id}。"
 
 
 async def _run_admin_manage_article(
@@ -670,6 +733,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
     async def admin_list(
         resource: Literal[
             "articles",
+            "talks",
             "comments",
             "guestbook",
             "quota_requests",
@@ -797,6 +861,22 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             config=config,
         )
 
+    async def admin_manage_talk(
+        action: Literal["create", "update"],
+        config: RunnableConfig,
+        talk_id: int | None = None,
+        title: str = "",
+        content: str = "",
+    ) -> str:
+        return await _run_admin_manage_talk(
+            client,
+            action=action,
+            talk_id=talk_id,
+            title=title,
+            content=content,
+            config=config,
+        )
+
     return [
         StructuredTool.from_function(
             coroutine=admin_overview,
@@ -807,7 +887,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_list,
             name="admin_list",
-            description="查看后台文章、评论、留言、额度申请、工单、账号、待办、公告或图库列表。",
+            description="查看后台文章、说说、评论、留言、额度申请、工单、账号、待办、公告或图库列表。",
             args_schema=AdminListArgs,
         ),
         StructuredTool.from_function(
@@ -824,6 +904,12 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             name="admin_edit_article",
             description="文章创作与润色落盘：新建草稿或更新已有文章的标题、摘要与正文。",
             args_schema=AdminEditArticleArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine=admin_manage_talk,
+            name="admin_manage_talk",
+            description="说说管理：发布新说说或修改已有说说（删除请用 admin_delete_records）。",
+            args_schema=AdminManageTalkArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_moderate,
@@ -857,5 +943,6 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         ),
         *build_admin_destructive_tools(client),
         *build_admin_gallery_tools(client),
+        *build_admin_image_gen_tools(client),
         *build_admin_report_tools(client),
     ]

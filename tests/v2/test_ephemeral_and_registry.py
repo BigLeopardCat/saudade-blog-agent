@@ -224,6 +224,7 @@ def test_builtin_schema_token_budget_and_static_risk_separation() -> None:
         "admin_delete_records",
         "admin_sanction_account",
         "admin_publish_announcement",
+        "generate_image",
     }
     # Every Tier 2 built-in tool must be hard-blocked for autonomous Steward execution.
     for tool_name in hitl:
