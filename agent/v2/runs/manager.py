@@ -320,7 +320,7 @@ class RunManager:
         if self._settler is None:
             return
         try:
-            await self._settler.settle(run, outcome=outcome, preview=preview[:200])
+            await self._settler.settle(run, outcome=outcome, preview=preview)
         except Exception:  # noqa: BLE001
             logger.warning("[v2.runs] settlement callback failed for run=%s", run.run_id)
 

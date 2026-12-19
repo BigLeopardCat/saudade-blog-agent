@@ -51,6 +51,13 @@ class AdminPublishAnnouncementArgs(BaseModel):
     content: str = Field(..., min_length=1, description="公告正文。")
 
 
+class AdminReplyCommentArgs(BaseModel):
+    comment_id: int = Field(..., gt=0, description="要公开回复的目标评论编号。")
+    content: str = Field(
+        ..., min_length=1, max_length=300, description="以站长身份公开发布的回复正文（≤300 字）。"
+    )
+
+
 async def _delete_single_id_resources(
     client: BlogV1Client,
     *,
@@ -181,8 +188,31 @@ async def _run_admin_publish_announcement(
     return f"已发布全站公告：《{title.strip()}》。"
 
 
+async def _run_admin_reply_comment(
+    client: BlogV1Client,
+    *,
+    comment_id: int,
+    content: str,
+    config: RunnableConfig | None = None,
+) -> str:
+    body = {"content": content.strip()}
+    res = await client.post(
+        f"/api/v1/admin/comments/{comment_id}/reply",
+        json_body=body,
+        config=config,
+        idempotency_key=make_idempotency_key(
+            config, f"comment-reply-{comment_id}", payload=body
+        ),
+    )
+    if not res.ok:
+        return f"公开回复评论 #{comment_id} 失败：{res.error_message}"
+    data = res.data if isinstance(res.data, dict) else {}
+    url = data.get("url") or f"/article/{data.get('note_id', '')}"
+    return f"已以站长身份公开回复评论 #{comment_id}（新回复 #{data.get('id')}，[查看]({url})）。"
+
+
 def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
-    """Build the 3 static Tier 2 high-impact admin tools (always HITL-gated)."""
+    """Build static Tier 2 high-impact admin tools (always HITL-gated)."""
 
     async def admin_delete_records(
         resource: DeleteResource,
@@ -216,6 +246,15 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
             client, title=title, content=content, config=config
         )
 
+    async def admin_reply_comment(
+        comment_id: int,
+        content: str,
+        config: RunnableConfig,
+    ) -> str:
+        return await _run_admin_reply_comment(
+            client, comment_id=comment_id, content=content, config=config
+        )
+
     return [
         StructuredTool.from_function(
             coroutine=admin_delete_records,
@@ -234,5 +273,11 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
             name="admin_publish_announcement",
             description="向全站公开发布站点公告（高影响，弹确认卡）。",
             args_schema=AdminPublishAnnouncementArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine=admin_reply_comment,
+            name="admin_reply_comment",
+            description="以站长身份公开回复文章下的某条读者评论并通知对方（高影响，弹确认卡）。",
+            args_schema=AdminReplyCommentArgs,
         ),
     ]

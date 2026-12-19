@@ -200,33 +200,79 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         idleTimer = setTimeout(() => { ctx.state.timedOut = true; ctrl.abort(); }, 60000);
                     };
                     totalTimer = setTimeout(() => { ctx.state.timedOut = true; ctrl.abort(); }, 300000);
-                    const endpoint = hasApproval ? '/api/v1/chat/approval' : '/api/v1/chat/stream';
-                    const requestPayload = hasApproval
-                        ? {
-                            conversation_id: roundConvId,
-                            decision: opts.approvalDecision,
-                            ...(opts.approvalFeedback ? { feedback: opts.approvalFeedback } : {}),
+                    const useRunResume = hasApproval && opts.confirmAsk?.run_id && opts.confirmAsk?.proposal_id;
+                    const useRunCreate = !hasApproval;
+                    let resp;
+                    if (useRunCreate || useRunResume) {
+                        const createUrl = useRunResume
+                            ? '/api/v1/chat/runs/' + encodeURIComponent(opts.confirmAsk.run_id) + '/resume'
+                            : '/api/v1/chat/runs';
+                        const createPayload = useRunResume
+                            ? {
+                                proposal_id: opts.confirmAsk.proposal_id,
+                                decision: opts.approvalDecision,
+                                ...(opts.approvalFeedback ? { feedback: opts.approvalFeedback } : {}),
+                            }
+                            : {
+                                conversation_id: roundConvId,
+                                client_turn_id: roundId,
+                                message: msg,
+                                page_context: {
+                                    url: window.location.pathname + window.location.search,
+                                    title: document.title,
+                                    page_excerpt: readPageExcerpt(document),
+                                    weather: readWeather(),
+                                    effects: (window.__effectStateList || ''),
+                                    dark_mode: (window.__darkMode ? 'on' : 'off'),
+                                },
+                                ...(imgs.length ? { images: imgs } : {}),
+                            };
+                        const createResp = await fetch(createUrl, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+                            body: JSON.stringify(createPayload),
+                            signal: ctrl.signal,
+                        });
+                        if (!ownsRound())
+                            throw staleRound();
+                        if (!createResp.ok) {
+                            resp = createResp;
                         }
-                        : {
-                            conversation_id: roundConvId,
-                            turn_id: roundId,
-                            message: msg,
-                            page_context: {
-                                url: window.location.pathname + window.location.search,
-                                title: document.title,
-                                page_excerpt: readPageExcerpt(document),
-                                weather: readWeather(),
-                                effects: (window.__effectStateList || ''),
-                                dark_mode: (window.__darkMode ? 'on' : 'off'),
-                            },
-                            ...(imgs.length ? { images: imgs } : {}),
-                        };
-                    const resp = await fetch(endpoint, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-                        body: JSON.stringify(requestPayload),
-                        signal: ctrl.signal,
-                    });
+                        else {
+                            const createdBody = await createResp.json();
+                            const runObj = createdBody?.run || createdBody?.data?.run || createdBody?.data || createdBody;
+                            const runId = String(runObj?.run_id || '');
+                            if (!runId)
+                                throw new Error('服务未返回有效的对话任务编号，请稍后重试');
+                            roundState.runId = runId;
+                            delivery.read(roundState.turnId);
+                            const openRunStream = (afterSeq) => fetch(
+                                '/api/v1/chat/runs/' + encodeURIComponent(runId) + '/events?after=' + afterSeq,
+                                {
+                                    method: 'GET',
+                                    headers: {
+                                        'Authorization': 'Bearer ' + token,
+                                        ...(afterSeq > 0 ? { 'Last-Event-ID': String(afterSeq) } : {}),
+                                    },
+                                    signal: ctrl.signal,
+                                },
+                            );
+                            resp = await openRunStream(0);
+                            roundState.openRunStream = openRunStream;
+                        }
+                    }
+                    else {
+                        resp = await fetch('/api/v1/chat/approval', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+                            body: JSON.stringify({
+                                conversation_id: roundConvId,
+                                decision: opts.approvalDecision,
+                                ...(opts.approvalFeedback ? { feedback: opts.approvalFeedback } : {}),
+                            }),
+                            signal: ctrl.signal,
+                        });
+                    }
                     if (!ownsRound())
                         throw staleRound();
                     if ((opts.imageEvent || opts.taskEvent) && [204, 409, 401, 403].includes(resp.status)) {
@@ -294,7 +340,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         ctErr.userText = ctErr.message;
                         throw ctErr;
                     }
-                    await receiveReply(resp, { state: reply, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle,
+                    const runReplyArgs = { state: reply, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle,
                         onAccepted: () => delivery.read(roundState.turnId),
                         onBubble(element, content) { div = element; contentSpan = content; },
                         handleControl(type, data, div, contentSpan) {
@@ -317,6 +363,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             }
                             if (type === 'approval_request') {
                                 roundHasApproval = true;
+                                reply.terminal = true;
                                 if (div && !div.dataset.mid)
                                     div.dataset.mid = roundId;
                                 const items = Array.isArray(data.items) ? data.items : [];
@@ -346,9 +393,11 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                     }
                                 });
                                 const askCard = {
-                                    id: 'v2-' + (items[0]?.call_id || roundId),
+                                    id: 'v2-' + (data.proposal_id || items[0]?.call_id || roundId),
                                     token: 'hitl-v2',
                                     v2: true,
+                                    run_id: roundState.runId || '',
+                                    proposal_id: data.proposal_id || '',
                                     anchor_id: div?.dataset.mid || roundId,
                                     anchor_turn_id: roundState.turnId,
                                     q: data.title || '以下高风险操作需要你确认后才执行：',
@@ -395,7 +444,31 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             }
                             return false;
                         },
-                    });
+                    };
+                    let streamResp = resp;
+                    for (let attempt = 0; attempt < 3; attempt++) {
+                        try {
+                            await receiveReply(streamResp, runReplyArgs);
+                            break;
+                        }
+                        catch (streamErr) {
+                            const canResume = !!roundState.openRunStream
+                                && !reply.terminal
+                                && !ctx.state.stoppedByUser
+                                && !ctx.state.timedOut
+                                && !streamErr?.staleRound
+                                && !streamErr?.userText
+                                && attempt < 2;
+                            if (!canResume)
+                                throw streamErr;
+                            await new Promise(r => setTimeout(r, 800));
+                            if (!ownsRound())
+                                throw staleRound();
+                            streamResp = await roundState.openRunStream(reply.lastSeq || 0);
+                            if (!streamResp.ok || !streamResp.body)
+                                throw streamErr;
+                        }
+                    }
                     completed = true;
                     clearTimeout(idleTimer);
                     clearTimeout(totalTimer);

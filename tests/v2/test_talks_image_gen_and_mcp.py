@@ -552,6 +552,7 @@ async def test_article_patch_ops_suite_policy_prompts_and_injection_guard() -> N
                             "id": 1,
                             "title": "公开缺摘要",
                             "status": "public",
+                            "has_cover": False,
                             "views": 50,
                             "tags": [],
                         },
@@ -559,6 +560,7 @@ async def test_article_patch_ops_suite_policy_prompts_and_injection_guard() -> N
                             "id": 2,
                             "title": "草稿文章",
                             "status": "draft",
+                            "has_cover": True,
                             "views": 0,
                             "tags": ["rust"],
                         },
@@ -647,7 +649,7 @@ async def test_article_patch_ops_suite_policy_prompts_and_injection_guard() -> N
         }
     )
     ca_text = ca["result"]["content"][0]["text"] if ca else ""
-    assert "公开缺摘要" in ca_text and "草稿文章" in ca_text
+    assert "公开缺摘要" in ca_text and "草稿文章" in ca_text and "缺封面" in ca_text
 
     # 5. Visitor comments from admin_list are also wrapped as untrusted content.
     cmt = await mcp.handle_rpc(
@@ -690,5 +692,142 @@ async def test_article_patch_ops_suite_policy_prompts_and_injection_guard() -> N
     )
     assert "admin_edit_article" in std.tool_names
     assert "admin_delete_records" not in std.tool_names
+    assert "admin_reply_comment" not in std.tool_names
     assert "generate_image" not in std.tool_names
+    assert "admin_reply_comment" in mcp.tool_names
     await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_admin_reply_comment_sends_idempotent_post() -> None:
+    seen: list[tuple[str, str, str | None, dict[str, Any]]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                request.method,
+                request.url.path,
+                request.headers.get("idempotency-key"),
+                json.loads(request.content.decode("utf-8")),
+            )
+        )
+        return httpx.Response(
+            201,
+            json={"data": {"id": 321, "parent_id": 88, "article_id": 42}},
+        )
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(_handler))
+    provider = DelegationTokenProvider(static_token="tok_admin")
+    mcp = BlogMcpServer(client=client, token_provider=provider, semantic_search=lambda _q, _k: [])
+
+    resp = await mcp.handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "admin_reply_comment",
+                "arguments": {"comment_id": 88, "content": "感谢留言，已补充说明！"},
+            },
+        }
+    )
+    assert resp is not None and resp["result"]["isError"] is False
+    assert "#321" in resp["result"]["content"][0]["text"]
+    assert seen and seen[0][0] == "POST"
+    assert seen[0][1] == "/api/v1/admin/comments/88/reply"
+    assert seen[0][2] and seen[0][2].startswith("v2-")
+    assert seen[0][3] == {"content": "感谢留言，已补充说明！"}
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_watchdog_alert_cooldown_recovery_and_webhook() -> None:
+    from agent.v2.steward.store import InMemoryStewardStore
+    from agent.v2.watchdog import HealthWatchdog, WatchdogConfig
+
+    rust_ok = False
+    webhook_posts: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/health/ready":
+            return httpx.Response(200 if rust_ok else 503, json={"ok": rust_ok})
+        if request.url.path == "/hook":
+            webhook_posts.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(200)
+
+    store = InMemoryStewardStore()
+    dog = HealthWatchdog(
+        store,
+        WatchdogConfig(
+            disk_warn_pct=85.0,
+            mem_warn_pct=90.0,
+            cooldown_seconds=1800.0,
+            webhook_url="http://notify.test/hook",
+            backend_base="http://rust.test",
+        ),
+        transport=httpx.MockTransport(_handler),
+    )
+
+    # First tick triggers both disk and rust alerts.
+    f1 = await dog.run_once(now_ts=100.0, disk_pct=91.2, mem_pct=40.0)
+    assert {f.signature for f in f1} == {"host:disk_high", "svc:rust_down"}
+    assert len(webhook_posts) == 2
+
+    # Within cooldown window: no duplicate alerts.
+    f2 = await dog.run_once(now_ts=500.0, disk_pct=92.0, mem_pct=40.0)
+    assert f2 == []
+
+    # After recovery: emits recovery events & clears active set.
+    rust_ok = True
+    f3 = await dog.run_once(now_ts=600.0, disk_pct=55.0, mem_pct=40.0)
+    assert {f.signature for f in f3} == {"host:disk_high", "svc:rust_down"}
+    assert all(f.is_recovery for f in f3)
+    entries = await store.list_ledger(owner_uid=1, days=7, limit=10)
+    assert len(entries) == 4
+
+
+def test_ops_trace_slo_summary_reads_today_jsonl(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from mcp_servers.blog.ops_tools import _summarize_today_traces
+
+    day_dir = tmp_path / datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
+    day_dir.mkdir(parents=True, exist_ok=True)
+    trace_file = day_dir / "v2-traces.jsonl"
+    trace_file.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "duration_ms": 800,
+                        "input_tokens": 1000,
+                        "cache_read_tokens": 600,
+                        "provider_list_cost_usd": 0.0025,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "status": "error",
+                        "duration_ms": 2200,
+                        "input_tokens": 500,
+                        "cache_read_tokens": 0,
+                        "provider_list_cost_usd": 0.001,
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "trace_dir", str(tmp_path))
+    summary = _summarize_today_traces()
+    assert "共 2 轮" in summary
+    assert "失败 1" in summary
+    assert "40%" in summary
+    assert "$0.0035" in summary

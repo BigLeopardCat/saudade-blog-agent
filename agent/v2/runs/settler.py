@@ -76,6 +76,7 @@ class HttpRunSettler:
             "outcome": outcome,
             "conversation_id": _extract_conversation_id(run.thread_id),
             "preview": preview[:200],
+            "reply": preview[:65536] if outcome == "commit" else "",
         }
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         signature = sign_internal_body(body, secret=secret)

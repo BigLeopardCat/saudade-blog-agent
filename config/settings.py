@@ -205,6 +205,15 @@ class Settings(BaseSettings):
     mcp_blog_allow_destructive: bool = True
     mcp_blog_policy: Literal["readonly", "standard", "full"] = "full"
 
+    # Background S4 incremental RAG sync & 0-token health watchdog.
+    rag_incremental_enabled: bool = True
+    rag_incremental_interval_seconds: int = Field(default=60, ge=10, le=3600)
+    watchdog_enabled: bool = True
+    watchdog_interval_seconds: int = Field(default=900, ge=60, le=86400)
+    watchdog_disk_warn_pct: float = Field(default=85.0, ge=50.0, le=99.0)
+    watchdog_mem_warn_pct: float = Field(default=90.0, ge=50.0, le=99.0)
+    watchdog_webhook_url: str = ""
+
     # ── Active provider helpers ─────────────────────────────────────
 
     @property

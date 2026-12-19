@@ -72,6 +72,7 @@ _DESTRUCTIVE_TOOLS = frozenset({
 
 _HIGH_IMPACT_TOOLS = _DESTRUCTIVE_TOOLS | frozenset({
     "admin_publish_announcement",
+    "admin_reply_comment",
     "generate_image",
     "iot_send_command",
 })

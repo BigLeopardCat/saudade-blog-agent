@@ -17,8 +17,8 @@ def test_static_tool_counts_per_role() -> None:
     assert len(tools_for_role(Role.ZAKO)) == 0
     assert len(tools_for_role(Role.VISITOR)) == 4
     assert len(tools_for_role(Role.USER)) == 9
-    assert len(tools_for_role(Role.ADMIN)) == 26
-    assert len(tools_for_role(Role.SUPERADMIN)) == 26
+    assert len(tools_for_role(Role.ADMIN)) == 27
+    assert len(tools_for_role(Role.SUPERADMIN)) == 27
     # Verify zero dynamic `load_*` fake tools exist in any role.
     for role in (Role.VISITOR, Role.USER, Role.ADMIN):
         names = [t.name for t in tools_for_role(role)]

@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
@@ -13,6 +17,48 @@ from agent.v2.client import ApiResult, BlogV1Client
 from agent.v2.state import resolve_caller_uid
 from agent.v2.steward.models import MemoryItem, MemoryKind, wrap_untrusted_content
 from agent.v2.steward.store import StewardStore
+from config.settings import settings
+
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _summarize_today_traces() -> str:
+    day = datetime.now(_SHANGHAI).strftime("%Y%m%d")
+    path = Path(settings.trace_dir) / day / "v2-traces.jsonl"
+    if not path.is_file():
+        return ""
+    durations: list[int] = []
+    in_tok = 0
+    cached_tok = 0
+    cost_usd = 0.0
+    errors = 0
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                continue
+            dur = row.get("duration_ms")
+            if isinstance(dur, int | float) and dur >= 0:
+                durations.append(int(dur))
+            in_tok += int(row.get("input_tokens") or 0)
+            cached_tok += int(row.get("cache_read_tokens") or 0)
+            cost_usd += float(row.get("provider_list_cost_usd") or 0.0)
+            if row.get("status") == "error":
+                errors += 1
+    except Exception:  # noqa: BLE001
+        return ""
+    if not durations:
+        return ""
+    durations.sort()
+    p50 = durations[len(durations) // 2]
+    p95 = durations[min(len(durations) - 1, int(len(durations) * 0.95))]
+    cache_pct = (cached_tok / in_tok * 100.0) if in_tok > 0 else 0.0
+    return (
+        f"- 今日 Agent 观测：共 {len(durations)} 轮（失败 {errors}） | "
+        f"P50 {p50}ms / P95 {p95}ms | 缓存命中 {cache_pct:.0f}% | 估算成本 ${cost_usd:.4f}"
+    )
 
 
 class OpsDailyBriefArgs(BaseModel):
@@ -174,6 +220,9 @@ async def _run_ops_daily_brief(
         ),
         _format_health_line(diag_res),
     ]
+    trace_line = _summarize_today_traces()
+    if trace_line:
+        sections.append(trace_line)
 
     pending_lines = _format_pending_block(comments, guestbook, quotas, tickets)
     if pending_lines:
@@ -216,8 +265,10 @@ async def _run_ops_content_audit(
 
     drafts: list[str] = []
     missing_summary: list[str] = []
+    missing_cover: list[str] = []
     missing_category: list[str] = []
     missing_tags: list[str] = []
+    has_cover_field = False
     public_rows: list[dict[str, Any]] = []
 
     for r in rows:
@@ -232,6 +283,10 @@ async def _run_ops_content_audit(
         summary = str(r.get("summary") or r.get("description") or "").strip()
         if not summary:
             missing_summary.append(f"#{aid}《{title}》")
+        if "has_cover" in r:
+            has_cover_field = True
+            if not r.get("has_cover"):
+                missing_cover.append(f"#{aid}《{title}》")
         if not r.get("category"):
             missing_category.append(f"#{aid}《{title}》")
         tags = r.get("tags")
@@ -254,9 +309,15 @@ async def _run_ops_content_audit(
         ),
         f"- 未发布草稿/私密（{len(drafts)} 篇）：{_join(drafts, '无')}",
         f"- 公开文章缺摘要（{len(missing_summary)} 篇）：{_join(missing_summary, '全部完整')}",
+    ]
+    if has_cover_field:
+        lines.append(
+            f"- 公开文章缺封面（{len(missing_cover)} 篇）：{_join(missing_cover, '全部完整')}"
+        )
+    lines.extend([
         f"- 公开文章未分类（{len(missing_category)} 篇）：{_join(missing_category, '全部完整')}",
         f"- 公开文章缺标签（{len(missing_tags)} 篇）：{_join(missing_tags, '全部完整')}",
-    ]
+    ])
     ranked = sorted(public_rows, key=_views, reverse=True)
     if ranked:
         top3 = "、".join(

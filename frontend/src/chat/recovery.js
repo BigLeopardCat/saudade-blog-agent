@@ -345,6 +345,15 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
         const pausedRound = ctx.state.activeRound;
         ctx.state.stoppedByUser = true;
         ctx.ui.refreshComposer?.();
+        if (pausedRound?.runId) {
+            const tok = localStorage.getItem('tokenKey') || '';
+            if (tok) {
+                void fetch('/api/v1/chat/runs/' + encodeURIComponent(pausedRound.runId) + '/cancel', {
+                    method: 'POST',
+                    headers: { 'Authorization': 'Bearer ' + tok },
+                }).catch(() => { });
+            }
+        }
         if (ctx.state.streamCtrl)
             ctx.state.streamCtrl.abort();
         setTimeout(() => {

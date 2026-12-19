@@ -1,20 +1,24 @@
 import {ui} from './locale.js';
-/** @returns {{text: string, steps: import('./host').ProgressStep[], typingEl: HTMLDivElement | null, typingTimer: number | null}} */
-export function createReplyState() { return { text: '', steps: [], typingEl: null, typingTimer: null }; }
+/** @returns {{text: string, steps: import('./host').ProgressStep[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, div: HTMLDivElement | null, contentSpan: HTMLElement | null}} */
+export function createReplyState() { return { text: '', steps: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, div: null, contentSpan: null }; }
 export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle, onBubble, handleControl, onAccepted = undefined }) {
     const { messages } = ctx.dom;
     const { scrollToBottom, broadcast, makeProcessBox, getCollapsePref, setCollapsePref } = engine;
-    let div, contentSpan;
-    const h = engine.makeLiveBubble(roundId, true);
-    div = h.el;
-    contentSpan = h.contentSpan;
-    onBubble(div, contentSpan);
-    scrollToBottom(messages);
-    state.typingEl = document.createElement('div');
-    state.typingEl.className = 'chat-typing';
-    state.typingEl.setAttribute('aria-hidden', 'true');
-    state.typingEl.innerHTML = '<i></i><i></i><i></i>';
-    div.insertBefore(state.typingEl, contentSpan);
+    let div = state.div, contentSpan = state.contentSpan;
+    if (!div || !contentSpan) {
+        const h = engine.makeLiveBubble(roundId, true);
+        div = h.el;
+        contentSpan = h.contentSpan;
+        state.div = div;
+        state.contentSpan = contentSpan;
+        onBubble(div, contentSpan);
+        scrollToBottom(messages);
+        state.typingEl = document.createElement('div');
+        state.typingEl.className = 'chat-typing';
+        state.typingEl.setAttribute('aria-hidden', 'true');
+        state.typingEl.innerHTML = '<i></i><i></i><i></i>';
+        div.insertBefore(state.typingEl, contentSpan);
+    }
     const kickTyping = () => {
         if (state.typingTimer)
             clearTimeout(state.typingTimer);
@@ -89,17 +93,22 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
             window.__mouthOverride = mouthOpen ? 0.8 : 0;
         }
     };
-    const protocol = window.__waifuChatProtocol.createStream(({ type, data }) => {
+    const protocol = window.__waifuChatProtocol.createStream(({ type, data, seq }) => {
         if (!ownsRound())
             throw staleRound();
+        if (typeof seq === 'number' && seq > state.lastSeq)
+            state.lastSeq = seq;
         kickTyping();
         if (type === 'error') {
+            state.terminal = true;
             const err = new Error(data);
             err.userText = data;
             throw err;
         }
-        if (type === 'done')
+        if (type === 'done' || type === 'cancelled') {
+            state.terminal = true;
             return;
+        }
         if (type !== 'text_reset') onAccepted?.();
         if (type === 'accepted')
             return;
