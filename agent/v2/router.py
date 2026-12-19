@@ -34,15 +34,14 @@ from agent.v2.graph import (
     find_dangling_tool_calls,
 )
 from agent.v2.persistence import default_semantic_search
-from agent.v2.prompt import format_user_turn
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.runs.manager import RunManager, RunSettler
 from agent.v2.runs.store import InMemoryRunStore, RunStore
-from agent.v2.state import CallerIdentity, RunContext
+from agent.v2.state import CallerIdentity, Role, RunContext
 from agent.v2.tools import tools_for_role
 from agent.v2.trace import TurnTrace, record_v2_trace, write_trace_sync
 from config.settings import settings
-from models.session import session_scope
+from models.session import current_session, session_scope
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +153,15 @@ class ThreadRunGuard:
         self._active.discard(thread_id)
 
 
+async def _inject_provider_session_header(request: httpx.Request) -> None:
+    """Attach per-conversation OpenCode routing affinity on a shared pooled HTTP client."""
+    if (settings.llm_provider or "").strip().lower() != "opencode":
+        return
+    sid = current_session()
+    if sid:
+        request.headers["x-opencode-session"] = sid
+
+
 class V2Runtime:
     """Thin container holding the v2 model factory, checkpointer, and HTTP client."""
 
@@ -180,6 +188,7 @@ class V2Runtime:
         )
         self._llm_http_client: httpx.AsyncClient | None = None
         self._llm_http_loop: asyncio.AbstractEventLoop | None = None
+        self._compiled_graphs: dict[Role, Any] = {}
         self.thread_guard = ThreadRunGuard()
         self.run_store: RunStore = run_store or InMemoryRunStore()
         self.run_manager = RunManager(
@@ -212,8 +221,10 @@ class V2Runtime:
                     max_keepalive_connections=16,
                     keepalive_expiry=60.0,
                 ),
+                event_hooks={"request": [_inject_provider_session_header]},
             )
             self._llm_http_loop = loop
+            self._compiled_graphs.clear()
         return self._llm_http_client
 
     def get_model(self) -> BaseChatModel:
@@ -323,6 +334,11 @@ def _provider_session_key(caller: CallerIdentity) -> str:
 
 
 def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
+    """Return a per-role precompiled graph in production, or build per-turn for test factories."""
+    if runtime._model_factory is None:
+        cached = runtime._compiled_graphs.get(caller.role)
+        if cached is not None:
+            return cached
     extra = runtime.extensions.tools_for(caller.role, runtime.client)
     tools = tools_for_role(
         caller.role,
@@ -332,12 +348,15 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
     )
     with session_scope(_provider_session_key(caller)):
         model = runtime.get_model()
-    return build_graph(
+    compiled = build_graph(
         model=model,
         tools=tools,
         role=caller.role,
         checkpointer=runtime.checkpointer,
     )
+    if runtime._model_factory is None:
+        runtime._compiled_graphs[caller.role] = compiled
+    return compiled
 
 
 def _translate_stream_item(
@@ -501,10 +520,11 @@ async def _stream_graph(
     hitl_decision: str | None = None,
     slot_lease: SlotLease | None = None,
     thread_lease: ThreadLease | None = None,
+    page_context: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     graph = _build_turn_graph(runtime, caller)
     config = _build_run_config(caller)
-    run_context = RunContext.from_caller(caller)
+    run_context = RunContext.from_caller(caller, page_context=page_context)
     trace = _build_turn_trace(
         caller, kind=kind, message_preview=message_preview, hitl_decision=hitl_decision
     )
@@ -526,22 +546,23 @@ async def _stream_graph(
             trace.mark_token(short_circuit)
             yield _sse("token", {"text": short_circuit})
         else:
-            aiter = graph.astream(
-                effective_input,
-                config=config,
-                context=run_context,
-                stream_mode=stream_modes,
-            ).__aiter__()
-            while True:
-                has_item, item = await _next_item_bounded(
-                    aiter, idle_timeout=idle_timeout, total_deadline=total_deadline
-                )
-                if not has_item:
-                    break
-                frames, did_interrupt = _translate_stream_item(item, trace, reply_chunks)
-                interrupted = interrupted or did_interrupt
-                for frame in frames:
-                    yield frame
+            with session_scope(_provider_session_key(caller)):
+                aiter = graph.astream(
+                    effective_input,
+                    config=config,
+                    context=run_context,
+                    stream_mode=stream_modes,
+                ).__aiter__()
+                while True:
+                    has_item, item = await _next_item_bounded(
+                        aiter, idle_timeout=idle_timeout, total_deadline=total_deadline
+                    )
+                    if not has_item:
+                        break
+                    frames, did_interrupt = _translate_stream_item(item, trace, reply_chunks)
+                    interrupted = interrupted or did_interrupt
+                    for frame in frames:
+                        yield frame
     except (asyncio.CancelledError, GeneratorExit):
         cancelled = True
         trace.status = "cancelled"
@@ -582,6 +603,7 @@ async def _start_sse_response(
     kind: str,
     message_preview: str,
     hitl_decision: str | None = None,
+    page_context: dict[str, Any] | None = None,
 ) -> StreamingResponse:
     thread_lease = runtime.thread_guard.try_acquire(caller.thread_id)
     if thread_lease is None:
@@ -603,6 +625,7 @@ async def _start_sse_response(
         hitl_decision=hitl_decision,
         slot_lease=lease,
         thread_lease=thread_lease,
+        page_context=page_context,
     )
     try:
         first_frame = await anext(gen)
@@ -623,7 +646,7 @@ async def _start_sse_response(
 async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
     caller = _authenticate(request, body.conversation_id)
     runtime = get_runtime(request)
-    user_text = format_user_turn(body.message, caller, page_context=body.page_context)
+    user_text = body.message.strip()
     if body.images:
         logger.info(
             "[v2.stream] received %d image(s) for thread=%s; vision input not enabled",
@@ -638,6 +661,7 @@ async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> Streaming
         {"messages": [HumanMessage(content=user_text)]},
         kind="stream",
         message_preview=body.message,
+        page_context=body.page_context,
     )
 
 

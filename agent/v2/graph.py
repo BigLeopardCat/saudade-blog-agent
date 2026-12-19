@@ -25,9 +25,10 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import Command, interrupt
 
+from agent.v2.middleware import inject_ephemeral_context
 from agent.v2.policy import build_proposal, classify_risk
 from agent.v2.prompt import build_system_prompt
-from agent.v2.state import AgentState, RiskTier, Role, RunContext
+from agent.v2.state import AgentState, RiskTier, Role, RunContext, current_run_context
 
 # Deterministic stride-based hysteresis window: keep prompt prefix 100% static for
 # `HISTORY_STRIDE` consecutive messages before advancing, preserving KV Prompt Cache hits.
@@ -197,7 +198,8 @@ def build_graph(
 
     async def agent_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         history = _window_messages(state.get("messages", []))
-        prompt_messages: list[AnyMessage] = [system_message, *history]
+        prompt_history = inject_ephemeral_context(history, current_run_context())
+        prompt_messages: list[AnyMessage] = [system_message, *prompt_history]
         response = await bound_model.ainvoke(prompt_messages, config=config)
         return {"messages": [response], "client_actions": []}
 

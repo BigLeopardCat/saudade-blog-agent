@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import time
 import uuid
@@ -16,7 +17,6 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, StreamMode
 
 from agent.v2.graph import build_abandoned_tool_messages, find_dangling_tool_calls
-from agent.v2.prompt import format_user_turn
 from agent.v2.runs.models import (
     ActiveRunConflictError,
     ActorKind,
@@ -37,6 +37,7 @@ from agent.v2.runs.store import RunStore
 from agent.v2.state import CallerIdentity, RunContext
 from agent.v2.trace import TurnTrace, record_v2_trace
 from config.settings import settings
+from models.session import session_scope
 
 logger = logging.getLogger(__name__)
 
@@ -391,6 +392,7 @@ class RunManager:
         hitl_decision: str | None,
         slot_lease: Any,
         cancel_flag: asyncio.Event,
+        page_context: dict[str, Any] | None = None,
     ) -> None:
         trace = TurnTrace(
             thread_id=run.thread_id,
@@ -422,20 +424,27 @@ class RunManager:
             graph = self._graph_builder(caller)
             config = _build_run_config(run.thread_id)
             effective_input = await _heal_dangling_if_needed(graph, config, graph_input)
-            run_context = RunContext.from_caller(caller, actor_kind=run.actor_kind.value)
-            aiter = graph.astream(
-                effective_input,
-                config=config,
-                context=run_context,
-                stream_mode=stream_modes,
-            ).__aiter__()
-            while not cancel_flag.is_set():
-                has_item, item = await _next_bounded(
-                    aiter, idle_timeout=idle_timeout, total_deadline=total_deadline
-                )
-                if not has_item:
-                    break
-                await self._handle_stream_item(run.run_id, item, trace, exec_state)
+            run_context = RunContext.from_caller(
+                caller,
+                actor_kind=run.actor_kind.value,
+                page_context=page_context,
+            )
+            session_raw = f"saudade-v2:{caller.uid}:{caller.role.value}:{caller.conversation_id}"
+            session_key = hashlib.sha256(session_raw.encode("utf-8")).hexdigest()
+            with session_scope(session_key):
+                aiter = graph.astream(
+                    effective_input,
+                    config=config,
+                    context=run_context,
+                    stream_mode=stream_modes,
+                ).__aiter__()
+                while not cancel_flag.is_set():
+                    has_item, item = await _next_bounded(
+                        aiter, idle_timeout=idle_timeout, total_deadline=total_deadline
+                    )
+                    if not has_item:
+                        break
+                    await self._handle_stream_item(run.run_id, item, trace, exec_state)
             if cancel_flag.is_set():
                 await self._finalize_cancelled(run, trace)
             else:
@@ -482,6 +491,7 @@ class RunManager:
         message_preview: str,
         hitl_decision: str | None = None,
         slot_lease: Any = None,
+        page_context: dict[str, Any] | None = None,
     ) -> None:
         cancel_flag = asyncio.Event()
         self._cancel_flags[run.run_id] = cancel_flag
@@ -494,6 +504,7 @@ class RunManager:
                 hitl_decision=hitl_decision,
                 slot_lease=slot_lease,
                 cancel_flag=cancel_flag,
+                page_context=page_context,
             ),
             name=f"agent-run-{run.run_id}",
         )
@@ -539,7 +550,7 @@ class RunManager:
                 parts=[MessagePart(type="text", text=req.message)],
             )
         )
-        user_text = format_user_turn(req.message, caller, page_context=req.page_context)
+        user_text = req.message.strip()
         if req.images:
             user_text = (
                 f"{user_text}\n\n[系统提示: 当前对话模型暂不支持图片识别，请如实告知用户。]"
@@ -551,6 +562,7 @@ class RunManager:
             graph_input,
             message_preview=req.message,
             slot_lease=slot_lease,
+            page_context=req.page_context,
         )
         return stored, True
 

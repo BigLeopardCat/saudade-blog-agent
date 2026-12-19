@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
@@ -93,6 +95,8 @@ class RunContext:
     delegation_token: str = ""
     conversation_id: int = 0
     actor_kind: Literal["user", "steward"] = "user"
+    page_context: Mapping[str, Any] | None = None
+    now: datetime | None = None
 
     @classmethod
     def from_caller(
@@ -100,6 +104,8 @@ class RunContext:
         caller: CallerIdentity,
         *,
         actor_kind: Literal["user", "steward"] = "user",
+        page_context: Mapping[str, Any] | None = None,
+        now: datetime | None = None,
     ) -> RunContext:
         return cls(
             uid=caller.uid,
@@ -107,6 +113,8 @@ class RunContext:
             delegation_token=caller.delegation_token,
             conversation_id=caller.conversation_id,
             actor_kind=actor_kind,
+            page_context=page_context,
+            now=now,
         )
 
 

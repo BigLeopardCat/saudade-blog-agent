@@ -124,7 +124,7 @@ async def test_abandoned_hitl_heals_before_new_turn_and_blocks_stale_approval() 
     assert tool_msgs[0].tool_call_id == "call_del_42"
     assert tool_msgs[0].content == ABANDONED_HITL_NOTE
     assert isinstance(prompt2[-1], HumanMessage)
-    assert prompt2[-1].content == "算了先聊聊别的"
+    assert str(prompt2[-1].content).endswith("算了先聊聊别的")
 
     # Stale approval click after the turn already moved on should short-circuit safely.
     ev3 = await _collect_sse(
