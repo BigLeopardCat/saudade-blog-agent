@@ -61,13 +61,26 @@ class AdminManageArticleArgs(BaseModel):
 
 
 class AdminEditArticleArgs(BaseModel):
-    action: Literal["create_draft", "update_article"] = Field(
-        ..., description="create_draft（新建非公开草稿）或 update_article（更新文章）。"
+    action: Literal["create_draft", "update_article", "patch_article"] = Field(
+        ...,
+        description=(
+            "create_draft（新建草稿）、update_article（整篇更新）或 "
+            "patch_article（局部精确替换/文末追加，适合长文微调或插图）。"
+        ),
     )
-    article_id: int | None = Field(default=None, gt=0, description="update_article 必填文章编号。")
+    article_id: int | None = Field(
+        default=None, gt=0, description="update_article / patch_article 必填文章编号。"
+    )
     title: str = Field(default="", description="文章标题。")
     description: str = Field(default="", description="文章摘要（可选）。")
-    content: str = Field(default="", description="Markdown 正文。")
+    content: str = Field(
+        default="", description="整篇 Markdown 正文（create_draft/update_article）。"
+    )
+    find_text: str = Field(default="", description="patch_article 时要精确匹配并替换的原文片段。")
+    replace_text: str = Field(default="", description="patch_article 时替换后的新内容。")
+    append_content: str = Field(
+        default="", description="patch_article 时追加到文章末尾的 Markdown。"
+    )
     category_id: int | None = Field(default=None, gt=0, description="可选分类 ID。")
     tags: list[str] | None = Field(default=None, description="可选已有标签名称列表。")
 
@@ -382,47 +395,134 @@ async def _run_admin_manage_article(
     return f"已完成文章 `{action}` 操作，影响 {affected} 篇文章（目标：{article_ids}）。"
 
 
+async def _run_patch_article(
+    client: BlogV1Client,
+    *,
+    article_id: int,
+    find_text: str,
+    replace_text: str,
+    append_content: str,
+    title: str,
+    description: str,
+    config: RunnableConfig | None,
+) -> str:
+    if not find_text and not append_content.strip():
+        return "patch_article 至少需要提供 find_text 或 append_content。"
+    cur = await client.get(f"/api/v1/admin/articles/{article_id}", config=config)
+    if not cur.ok or not isinstance(cur.data, dict):
+        return f"读取文章 #{article_id} 原文失败：{cur.error_message}"
+    body_text = str(cur.data.get("content") or "")
+    if find_text:
+        hits = body_text.count(find_text)
+        if hits == 0:
+            return f"文章 #{article_id} 正文中未找到目标片段，请先调用 read_article 核对原文。"
+        if hits > 1:
+            return (
+                f"目标片段在文章 #{article_id} 中出现了 {hits} 次，请补充更多上下文使匹配唯一。"
+            )
+        body_text = body_text.replace(find_text, replace_text, 1)
+    if append_content.strip():
+        sep = "\n\n" if body_text.strip() else ""
+        body_text = f"{body_text.rstrip()}{sep}{append_content.strip()}"
+
+    patch: dict[str, Any] = {"content": body_text}
+    if title.strip():
+        patch["title"] = title.strip()
+    if description.strip():
+        patch["description"] = description.strip()
+    res = await client.patch(
+        f"/api/v1/admin/articles/{article_id}",
+        json_body=patch,
+        config=config,
+        idempotency_key=make_idempotency_key(
+            config, f"article-patch-{article_id}", payload=patch
+        ),
+    )
+    if not res.ok:
+        return f"局部更新文章 #{article_id} 失败：{res.error_message}"
+    data = res.data if isinstance(res.data, dict) else {}
+    return (
+        f"已局部更新文章 #{article_id}《{data.get('title', cur.data.get('title', ''))}》"
+        f"（当前共 {len(body_text)} 字）。"
+    )
+
+
+async def _run_create_draft(
+    client: BlogV1Client,
+    *,
+    title: str,
+    description: str,
+    content: str,
+    category_id: int | None,
+    tags: list[str] | None,
+    config: RunnableConfig | None,
+) -> str:
+    if not title.strip() or not content.strip():
+        return "新建文章草稿必须提供非空的 title 与 content。"
+    body: dict[str, Any] = {
+        "title": title.strip(),
+        "content": content.strip(),
+        "description": description.strip() or None,
+        "category_id": category_id,
+        "tags": tags,
+    }
+    res = await client.post(
+        "/api/v1/admin/articles",
+        json_body=body,
+        config=config,
+        idempotency_key=make_idempotency_key(config, "article-create-draft", payload=body),
+    )
+    if not res.ok:
+        return f"创建文章草稿失败：{res.error_message}"
+    data = res.data if isinstance(res.data, dict) else {}
+    aid = data.get("id")
+    editor = data.get("editor_url") or f"/dashboard/notes/newnote/{aid}"
+    return (
+        f"已创建文章草稿 #{aid}《{data.get('title', title.strip())}》"
+        f"（共 {data.get('content_chars', len(content.strip()))} 字，未公开发布）。"
+        f"\n[在后台编辑器查看]({editor})"
+    )
+
+
 async def _run_admin_edit_article(
     client: BlogV1Client,
     *,
-    action: Literal["create_draft", "update_article"],
+    action: Literal["create_draft", "update_article", "patch_article"],
     article_id: int | None = None,
     title: str = "",
     description: str = "",
     content: str = "",
+    find_text: str = "",
+    replace_text: str = "",
+    append_content: str = "",
     category_id: int | None = None,
     tags: list[str] | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     if action == "create_draft":
-        if not title.strip() or not content.strip():
-            return "新建文章草稿必须提供非空的 title 与 content。"
-        body: dict[str, Any] = {
-            "title": title.strip(),
-            "content": content.strip(),
-            "description": description.strip() or None,
-            "category_id": category_id,
-            "tags": tags,
-        }
-        res = await client.post(
-            "/api/v1/admin/articles",
-            json_body=body,
+        return await _run_create_draft(
+            client,
+            title=title,
+            description=description,
+            content=content,
+            category_id=category_id,
+            tags=tags,
             config=config,
-            idempotency_key=make_idempotency_key(config, "article-create-draft", payload=body),
-        )
-        if not res.ok:
-            return f"创建文章草稿失败：{res.error_message}"
-        data = res.data if isinstance(res.data, dict) else {}
-        aid = data.get("id")
-        editor = data.get("editor_url") or f"/dashboard/notes/newnote/{aid}"
-        return (
-            f"已创建文章草稿 #{aid}《{data.get('title', title.strip())}》"
-            f"（共 {data.get('content_chars', len(content.strip()))} 字，未公开发布）。"
-            f"\n[在后台编辑器查看]({editor})"
         )
 
     if not article_id:
         return "更新文章内容必须提供 article_id。"
+    if action == "patch_article":
+        return await _run_patch_article(
+            client,
+            article_id=article_id,
+            find_text=find_text,
+            replace_text=replace_text,
+            append_content=append_content,
+            title=title,
+            description=description,
+            config=config,
+        )
     patch: dict[str, Any] = {}
     if title.strip():
         patch["title"] = title.strip()
@@ -769,12 +869,15 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         )
 
     async def admin_edit_article(
-        action: Literal["create_draft", "update_article"],
+        action: Literal["create_draft", "update_article", "patch_article"],
         config: RunnableConfig,
         article_id: int | None = None,
         title: str = "",
         description: str = "",
         content: str = "",
+        find_text: str = "",
+        replace_text: str = "",
+        append_content: str = "",
         category_id: int | None = None,
         tags: list[str] | None = None,
     ) -> str:
@@ -785,6 +888,9 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             title=title,
             description=description,
             content=content,
+            find_text=find_text,
+            replace_text=replace_text,
+            append_content=append_content,
             category_id=category_id,
             tags=tags,
             config=config,
@@ -902,7 +1008,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_edit_article,
             name="admin_edit_article",
-            description="文章创作与润色落盘：新建草稿或更新已有文章的标题、摘要与正文。",
+            description="文章创作与编辑：新建草稿、整篇更新，或对长文做局部精准替换/文末追加。",
             args_schema=AdminEditArticleArgs,
         ),
         StructuredTool.from_function(

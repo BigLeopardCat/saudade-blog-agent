@@ -203,6 +203,7 @@ class Settings(BaseSettings):
     mcp_blog_api_token: str = ""
     mcp_blog_admin_uid: int = Field(default=1, ge=1)
     mcp_blog_allow_destructive: bool = True
+    mcp_blog_policy: Literal["readonly", "standard", "full"] = "full"
 
     # ── Active provider helpers ─────────────────────────────────────
 

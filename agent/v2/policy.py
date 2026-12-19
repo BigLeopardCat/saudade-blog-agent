@@ -34,6 +34,9 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_diagnostics": RiskTier.TIER_0_READ,
     "admin_report": RiskTier.TIER_0_READ,
     "admin_list": RiskTier.TIER_0_READ,
+    "ops_daily_brief": RiskTier.TIER_0_READ,
+    "ops_content_audit": RiskTier.TIER_0_READ,
+    "ops_audit_log": RiskTier.TIER_0_READ,
     "iot_list_devices": RiskTier.TIER_0_READ,
     "iot_device_telemetry": RiskTier.TIER_0_READ,
     # Tier 1 default (direct execution with Idempotency-Key)
@@ -48,6 +51,7 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_manage_account": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_gallery": RiskTier.TIER_1_LOW_WRITE,
     "admin_image_generation": RiskTier.TIER_1_LOW_WRITE,
+    "ops_memory": RiskTier.TIER_1_LOW_WRITE,
     "manage_schedule": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
     # Tier 2 always: destructive deletions / sanctions / site-wide broadcast / hardware-cmd
@@ -78,6 +82,7 @@ _READ_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
     "my_support": frozenset({"list", "detail", "prompt_feedback"}),
     "admin_moderate": frozenset({"detail"}),
     "admin_image_generation": frozenset({"options", "list", "detail"}),
+    "ops_memory": frozenset({"list"}),
 }
 
 

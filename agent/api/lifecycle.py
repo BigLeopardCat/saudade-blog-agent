@@ -17,6 +17,7 @@ from agent.v2.persistence import open_v2_persistence
 from agent.v2.router import ChatSlotPool, V2Runtime
 from agent.v2.runs.settler import HttpRunSettler
 from agent.v2.state import Role
+from agent.v2.steward.store import InMemoryStewardStore, PostgresStewardStore, StewardStore
 from config.settings import settings
 from mcp_servers.blog.server import BlogMcpServer
 from rag import search as rag_search
@@ -88,9 +89,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.v2_runtime = runtime
             app.state.runtime = runtime
             app.state.run_manager = runtime.run_manager
+            pool = getattr(run_store, "_pool", None)
+            steward_store: StewardStore = (
+                PostgresStewardStore(pool) if pool is not None else InMemoryStewardStore()
+            )
+            await steward_store.setup()
             mcp_client = BlogV1Client(timeout=30.0)
             mcp_extra = extensions.tools_for(Role.ADMIN, mcp_client)
-            mcp_server = BlogMcpServer(client=mcp_client, extra_tools=mcp_extra)
+            mcp_server = BlogMcpServer(
+                client=mcp_client, store=steward_store, extra_tools=mcp_extra
+            )
             app.state.mcp_blog_server = mcp_server
             warm_task = asyncio.create_task(_warm_rag_background())
             logger.info("Agent v2 ready (mcp_blog_tools=%d)", len(mcp_server.tool_names))

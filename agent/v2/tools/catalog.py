@@ -34,12 +34,16 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "admin_diagnostics": AutonomyLevel.OBSERVE,
     "admin_report": AutonomyLevel.OBSERVE,
     "admin_list": AutonomyLevel.OBSERVE,
+    "ops_daily_brief": AutonomyLevel.OBSERVE,
+    "ops_content_audit": AutonomyLevel.OBSERVE,
+    "ops_audit_log": AutonomyLevel.OBSERVE,
     "iot_list_devices": AutonomyLevel.OBSERVE,
     "iot_device_telemetry": AutonomyLevel.OBSERVE,
     # L1 Silent reversible housekeeping
     "admin_manage_taxonomy": AutonomyLevel.SILENT,
     "admin_manage_todo": AutonomyLevel.SILENT,
     "admin_manage_gallery": AutonomyLevel.SILENT,
+    "ops_memory": AutonomyLevel.SILENT,
     "iot_oled_display": AutonomyLevel.SILENT,
     # L2 Act & notify (reversible admin ops)
     "admin_moderate": AutonomyLevel.NOTIFY,
