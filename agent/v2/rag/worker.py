@@ -17,37 +17,25 @@ from config.settings import settings
 logger = logging.getLogger(__name__)
 
 
-async def embed_texts_openai_compatible(
-    texts: Sequence[str],
-    *,
-    base_url: str | None = None,
-    api_key: str | None = None,
-    model: str | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
+_MAX_EMBED_CHARS = 420
+_RETRY_EMBED_CHARS = 240
+
+
+async def _post_embed_batch(
+    client: httpx.AsyncClient,
+    endpoint: str,
+    headers: dict[str, str],
+    model: str,
+    batch: list[str],
 ) -> list[list[float]]:
-    """Call local or remote OpenAI-compatible `/v1/embeddings` endpoint."""
-    raw_base = base_url if base_url is not None else settings.embedding_base_url
-    url_base = raw_base.strip().rstrip("/")
-    mdl = (model if model is not None else settings.embedding_model).strip()
-    key = (api_key if api_key is not None else settings.embedding_api_key).strip()
-    if not url_base or not mdl or not texts:
-        return []
-    endpoint = url_base if url_base.endswith("/embeddings") else f"{url_base}/embeddings"
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(float(settings.embedding_timeout)),
-        transport=transport,
-        trust_env=False,
-    ) as client:
+    resp = await client.post(endpoint, json={"model": model, "input": batch}, headers=headers)
+    if resp.status_code >= 500:
+        shorter = [s[:_RETRY_EMBED_CHARS] for s in batch]
         resp = await client.post(
-            endpoint,
-            json={"model": mdl, "input": list(texts)},
-            headers=headers,
+            endpoint, json={"model": model, "input": shorter}, headers=headers
         )
-        resp.raise_for_status()
-        payload = resp.json()
+    resp.raise_for_status()
+    payload = resp.json()
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         return []
@@ -60,6 +48,42 @@ async def embed_texts_openai_compatible(
         for r in ordered
         if isinstance(r.get("embedding"), list)
     ]
+
+
+async def embed_texts_openai_compatible(
+    texts: Sequence[str],
+    *,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[list[float]]:
+    """Call local or remote OpenAI-compatible `/v1/embeddings` endpoint with safe batching."""
+    raw_base = base_url if base_url is not None else settings.embedding_base_url
+    url_base = raw_base.strip().rstrip("/")
+    mdl = (model if model is not None else settings.embedding_model).strip()
+    key = (api_key if api_key is not None else settings.embedding_api_key).strip()
+    if not url_base or not mdl or not texts:
+        return []
+    endpoint = url_base if url_base.endswith("/embeddings") else f"{url_base}/embeddings"
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    batch_size = max(1, int(settings.embedding_batch_size))
+    clipped = [t[:_MAX_EMBED_CHARS] for t in texts]
+    out: list[list[float]] = []
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(float(settings.embedding_timeout)),
+        transport=transport,
+        trust_env=False,
+    ) as client:
+        for i in range(0, len(clipped), batch_size):
+            out.extend(
+                await _post_embed_batch(
+                    client, endpoint, headers, mdl, clipped[i : i + batch_size]
+                )
+            )
+    return out
 
 
 class IncrementalRagWorker:
@@ -100,17 +124,18 @@ class IncrementalRagWorker:
         if self._owns_client:
             await self._client.aclose()
 
-    async def _chunk_count(self) -> int:
+    async def _indexed_article_ids(self) -> set[int]:
         async with self._pool.connection() as conn:
-            cur = await conn.execute("SELECT COUNT(*) AS cnt FROM article_chunk")
-            row = await cur.fetchone()
-        return int(row["cnt"]) if row else 0
+            cur = await conn.execute("SELECT DISTINCT article_id FROM article_chunk")
+            rows = await cur.fetchall()
+        return {int(r["article_id"]) for r in rows if r and r.get("article_id") is not None}
 
     async def backfill_if_empty(self, *, limit: int = 50) -> int:
-        """Populate `article_chunk` from public articles when cold-starting."""
-        if await self._chunk_count() > 0:
-            return 0
-        res = await self._client.get("/api/v1/public/articles", params={"page_size": limit})
+        """Backfill any missing public articles into `article_chunk`."""
+        existing = await self._indexed_article_ids()
+        res = await self._client.get(
+            "/api/v1/public/articles", params={"page": 1, "page_size": limit}
+        )
         if not res.ok or not isinstance(res.data, list):
             return 0
         indexed = 0
@@ -118,11 +143,15 @@ class IncrementalRagWorker:
             if not isinstance(item, dict):
                 continue
             aid = item.get("id")
-            if isinstance(aid, int) and aid > 0:
-                outcome = await self._indexer.reindex_article(aid, version=1)
-                if outcome == "upserted":
-                    indexed += 1
-        logger.info("[v2.rag.worker] initial backfill indexed %d public articles", indexed)
+            if isinstance(aid, int) and aid > 0 and aid not in existing:
+                try:
+                    outcome = await self._indexer.reindex_article(aid, version=1)
+                    if outcome == "upserted":
+                        indexed += 1
+                except Exception:  # noqa: BLE001
+                    logger.warning("[v2.rag.worker] backfill article=%d failed", aid, exc_info=True)
+        if indexed:
+            logger.info("[v2.rag.worker] backfill indexed %d public articles", indexed)
         return indexed
 
     async def sync_once(self) -> SyncSummary:
