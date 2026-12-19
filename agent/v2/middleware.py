@@ -13,6 +13,7 @@ from langchain.tools.tool_node import ToolCallRequest
 from langchain_core.messages import AnyMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
+from agent.v2.media import parse_weather_brief
 from agent.v2.state import RunContext
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -24,49 +25,103 @@ def current_tool_call_id() -> str:
     return _current_tool_call_id.get()
 
 
+def _clean_single_line(raw: Any, *, max_len: int) -> str:
+    if not isinstance(raw, str):
+        return ""
+    cleaned = "".join(ch for ch in raw.strip() if ord(ch) >= 32 and ord(ch) != 127)
+    return cleaned[:max_len]
+
+
+def _format_quota_part(chat_quota: Any) -> str:
+    if not isinstance(chat_quota, dict):
+        return ""
+    if chat_quota.get("unlimited") is True:
+        return "对话额度: 不限"
+    used = chat_quota.get("used")
+    limit = chat_quota.get("limit")
+    remaining = chat_quota.get("remaining")
+    if isinstance(used, int) and isinstance(limit, int) and limit > 0:
+        rem = remaining if isinstance(remaining, int) else max(0, limit - used)
+        return f"对话额度: 已用 {used}/{limit}（剩余 {rem}）"
+    return ""
+
+
+def _append_page_parts(page_context: Any, parts: list[str]) -> str:
+    if not isinstance(page_context, dict):
+        return ""
+    url = _clean_single_line(
+        page_context.get("url") or page_context.get("current_url") or page_context.get("path"),
+        max_len=200,
+    )
+    title = _clean_single_line(
+        page_context.get("title") or page_context.get("page_title"),
+        max_len=120,
+    )
+    article_id = page_context.get("article_id")
+    if url:
+        parts.append(f"当前页面: {url}")
+    if isinstance(article_id, int) and article_id > 0:
+        parts.append(f"当前文章ID: #{article_id}")
+    if title:
+        parts.append(f"页面标题: {title}")
+    dark_mode = str(page_context.get("dark_mode") or "").strip().lower()
+    if dark_mode in {"on", "off"}:
+        parts.append(f"深色模式: {'开' if dark_mode == 'on' else '关'}")
+    effects = _clean_single_line(page_context.get("effects"), max_len=120)
+    if effects:
+        parts.append(f"当前特效: {effects}")
+    weather_brief = parse_weather_brief(page_context.get("weather"))
+    if weather_brief:
+        parts.append(f"位置/天气(IP估算): {weather_brief}")
+    raw_excerpt = str(page_context.get("page_excerpt") or page_context.get("excerpt") or "").strip()
+    if not raw_excerpt:
+        return ""
+    lines = [line.strip() for line in raw_excerpt.splitlines() if line.strip()]
+    return "\n".join(lines)[:1200]
+
+
 def build_ephemeral_prefix(ctx: RunContext) -> str:
-    """Format compact per-turn runtime context (time, role, page) without mutating history."""
+    """Format compact per-turn runtime context (time, role, page, weather, UI, quota)."""
     current = (ctx.now or datetime.now(_SHANGHAI)).strftime("%Y-%m-%d %H:%M")
     parts = [f"时间: {current}", f"角色: {ctx.role.value}"]
     if ctx.uid > 0:
         parts.append(f"用户ID: {ctx.uid}")
-    page_excerpt = ""
-    page_context = ctx.page_context
-    if page_context:
-        url = str(
-            page_context.get("url")
-            or page_context.get("current_url")
-            or page_context.get("path")
-            or ""
-        ).strip()
-        title = str(page_context.get("title") or page_context.get("page_title") or "").strip()
-        article_id = page_context.get("article_id")
-        if url:
-            parts.append(f"当前页面: {url[:200]}")
-        if isinstance(article_id, int) and article_id > 0:
-            parts.append(f"当前文章ID: #{article_id}")
-        if title:
-            parts.append(f"页面标题: {title[:120]}")
-        raw_excerpt = str(
-            page_context.get("page_excerpt") or page_context.get("excerpt") or ""
-        ).strip()
-        if raw_excerpt:
-            lines = [line.strip() for line in raw_excerpt.splitlines() if line.strip()]
-            page_excerpt = "\n".join(lines)[:1200]
+    quota_part = _format_quota_part(dict(ctx.chat_quota) if ctx.chat_quota is not None else None)
+    if quota_part:
+        parts.append(quota_part)
+    page_excerpt = _append_page_parts(
+        dict(ctx.page_context) if ctx.page_context is not None else None,
+        parts,
+    )
     header = " | ".join(parts)
     if page_excerpt:
         return f"[上下文: {header}]\n[当前页面内容摘录]\n{page_excerpt}"
     return f"[上下文: {header}]"
 
 
+def _decorate_multimodal_content(
+    blocks: list[Any],
+    prefix: str,
+) -> list[Any]:
+    updated = list(blocks)
+    for idx, block in enumerate(updated):
+        if isinstance(block, dict) and block.get("type") == "text":
+            text = str(block.get("text") or "").strip()
+            if text.startswith("[上下文:"):
+                return updated
+            updated[idx] = {**block, "text": f"{prefix}\n\n{text}"}
+            return updated
+    return [{"type": "text", "text": prefix}, *updated]
+
+
 def inject_ephemeral_context(
     messages: Sequence[AnyMessage],
     ctx: RunContext | None,
 ) -> list[AnyMessage]:
-    """Attach ephemeral context only to the latest `HumanMessage` in a shallow copy.
+    """Attach ephemeral context only to the latest `HumanMessage` (str or multimodal list).
 
     Prior turns stay byte-identical (preserving KV Prompt Cache) and checkpoint state
-    never stores stale timestamps or outdated page excerpts.
+    never stores stale timestamps, weather, or outdated page excerpts.
     """
     out = list(messages)
     if ctx is None or not out:
@@ -79,14 +134,17 @@ def inject_ephemeral_context(
     if last_human_idx < 0:
         return out
     target = out[last_human_idx]
-    if not isinstance(target.content, str):
-        return out
-    if target.content.startswith("[上下文:"):
-        return out
     prefix = build_ephemeral_prefix(ctx)
-    out[last_human_idx] = target.model_copy(
-        update={"content": f"{prefix}\n\n{target.content.strip()}"}
-    )
+    if isinstance(target.content, str):
+        if target.content.startswith("[上下文:"):
+            return out
+        out[last_human_idx] = target.model_copy(
+            update={"content": f"{prefix}\n\n{target.content.strip()}"}
+        )
+        return out
+    if isinstance(target.content, list):
+        decorated = _decorate_multimodal_content(target.content, prefix)
+        out[last_human_idx] = target.model_copy(update={"content": decorated})
     return out
 
 

@@ -23,6 +23,7 @@ from agent.v2.graph import (
     find_dangling_tool_calls,
     format_interrupt_proposal,
 )
+from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
 from agent.v2.runs.models import (
     ActiveRunConflictError,
     ActorKind,
@@ -43,6 +44,7 @@ from agent.v2.runs.store import RunStore
 from agent.v2.state import CallerIdentity, RunContext
 from agent.v2.trace import TurnTrace, record_v2_trace
 from config.settings import settings
+from models.media import ModelMediaHandler
 from models.session import session_scope
 
 logger = logging.getLogger(__name__)
@@ -91,8 +93,11 @@ def _new_message_id() -> str:
     return f"msg_{uuid.uuid4().hex[:16]}"
 
 
-def _build_run_config(thread_id: str) -> RunnableConfig:
-    return {"configurable": {"thread_id": thread_id}, "recursion_limit": 20}
+def _build_run_config(thread_id: str, *, with_media_handler: bool = False) -> RunnableConfig:
+    cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}, "recursion_limit": 20}
+    if with_media_handler:
+        cfg["callbacks"] = [ModelMediaHandler()]
+    return cfg
 
 
 async def _close_iterator(aiter: Any) -> None:
@@ -409,6 +414,8 @@ class RunManager:
         slot_lease: Any,
         cancel_flag: asyncio.Event,
         page_context: dict[str, Any] | None = None,
+        chat_quota: dict[str, Any] | None = None,
+        has_images: bool = False,
     ) -> None:
         trace = TurnTrace(
             thread_id=run.thread_id,
@@ -438,12 +445,13 @@ class RunManager:
                 {"run_id": run.run_id, "thread_id": run.thread_id},
             )
             graph = self._graph_builder(caller)
-            config = _build_run_config(run.thread_id)
+            config = _build_run_config(run.thread_id, with_media_handler=has_images)
             effective_input = await _heal_dangling_if_needed(graph, config, graph_input)
             run_context = RunContext.from_caller(
                 caller,
                 actor_kind=run.actor_kind.value,
                 page_context=page_context,
+                chat_quota=chat_quota,
             )
             session_raw = f"saudade-v2:{caller.uid}:{caller.role.value}:{caller.conversation_id}"
             session_key = hashlib.sha256(session_raw.encode("utf-8")).hexdigest()
@@ -508,6 +516,8 @@ class RunManager:
         hitl_decision: str | None = None,
         slot_lease: Any = None,
         page_context: dict[str, Any] | None = None,
+        chat_quota: dict[str, Any] | None = None,
+        has_images: bool = False,
     ) -> None:
         cancel_flag = asyncio.Event()
         self._cancel_flags[run.run_id] = cancel_flag
@@ -521,6 +531,8 @@ class RunManager:
                 slot_lease=slot_lease,
                 cancel_flag=cancel_flag,
                 page_context=page_context,
+                chat_quota=chat_quota,
+                has_images=has_images,
             ),
             name=f"agent-run-{run.run_id}",
         )
@@ -534,6 +546,7 @@ class RunManager:
         actor_kind: ActorKind = ActorKind.USER,
         trigger: RunTrigger = RunTrigger.CHAT,
     ) -> tuple[RunRecord, bool]:
+        validated_images = validate_image_data_uris(req.images)
         await self._maybe_interrupt_active(caller.thread_id, req.multitask_strategy)
         candidate = RunRecord(
             run_id=_new_run_id(),
@@ -557,28 +570,27 @@ class RunManager:
             return stored, False
 
         user_msg_id = _new_message_id()
+        display_text = req.message.strip() or f"[图片 x{len(validated_images)}]"
         await self.store.append_message(
             ThreadMessage(
                 message_id=user_msg_id,
                 thread_id=caller.thread_id,
                 run_id=stored.run_id,
                 role="user",
-                parts=[MessagePart(type="text", text=req.message)],
+                parts=[MessagePart(type="text", text=display_text)],
             )
         )
-        user_text = req.message.strip()
-        if req.images:
-            user_text = (
-                f"{user_text}\n\n[系统提示: 当前对话模型暂不支持图片识别，请如实告知用户。]"
-            )
-        graph_input = {"messages": [HumanMessage(id=user_msg_id, content=user_text)]}
+        user_content = build_multimodal_user_content(req.message, validated_images)
+        graph_input = {"messages": [HumanMessage(id=user_msg_id, content=user_content)]}
         self._spawn_run_task(
             stored,
             caller,
             graph_input,
-            message_preview=req.message,
+            message_preview=display_text,
             slot_lease=slot_lease,
             page_context=req.page_context,
+            chat_quota=req.chat_quota,
+            has_images=bool(validated_images),
         )
         return stored, True
 

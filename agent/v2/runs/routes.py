@@ -112,6 +112,8 @@ async def create_thread_run(
     manager = _get_run_manager(request)
     try:
         run, created = await manager.create_chat_run(caller, body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     except ActiveRunConflictError as exc:
         if exc.thread_id == "global_slots":
             raise HTTPException(status_code=429, detail="当前并发对话已满，请稍后再试。") from None

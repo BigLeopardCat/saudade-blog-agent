@@ -96,6 +96,7 @@ class RunContext:
     conversation_id: int = 0
     actor_kind: Literal["user", "steward"] = "user"
     page_context: Mapping[str, Any] | None = None
+    chat_quota: Mapping[str, Any] | None = None
     now: datetime | None = None
 
     @classmethod
@@ -105,6 +106,7 @@ class RunContext:
         *,
         actor_kind: Literal["user", "steward"] = "user",
         page_context: Mapping[str, Any] | None = None,
+        chat_quota: Mapping[str, Any] | None = None,
         now: datetime | None = None,
     ) -> RunContext:
         return cls(
@@ -114,6 +116,7 @@ class RunContext:
             conversation_id=caller.conversation_id,
             actor_kind=actor_kind,
             page_context=page_context,
+            chat_quota=chat_quota,
             now=now,
         )
 

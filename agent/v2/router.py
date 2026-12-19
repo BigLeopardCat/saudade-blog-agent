@@ -20,7 +20,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command, StreamMode
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from agent.api.authentication import verify_assertion_claims, verify_checkpoint_claims
 from agent.scheduling.delegation_store import save_background_delegation
@@ -36,6 +36,7 @@ from agent.v2.graph import (
     find_dangling_tool_calls,
     format_interrupt_proposal,
 )
+from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
 from agent.v2.persistence import default_semantic_search
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.runs.manager import RunManager, RunSettler
@@ -44,6 +45,7 @@ from agent.v2.state import CallerIdentity, Role, RunContext
 from agent.v2.tools import build_tool_registry
 from agent.v2.trace import TurnTrace, record_v2_trace, write_trace_sync
 from config.settings import settings
+from models.media import ModelMediaHandler
 from models.session import current_session, session_scope
 
 logger = logging.getLogger(__name__)
@@ -53,9 +55,16 @@ router = APIRouter(tags=["v2"])
 
 class ChatStreamRequest(BaseModel):
     conversation_id: int = Field(..., gt=0)
-    message: str = Field(..., min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
     page_context: dict[str, Any] | None = None
+    chat_quota: dict[str, Any] | None = None
     images: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _require_text_or_images(self) -> ChatStreamRequest:
+        if not self.message.strip() and not self.images:
+            raise ValueError("消息内容和图片不能同时为空")
+        return self
 
 
 class ApprovalResumeRequest(BaseModel):
@@ -480,18 +489,25 @@ async def _prepare_graph_input(
     return graph_input, None
 
 
-def _build_run_config(caller: CallerIdentity) -> RunnableConfig:
+def _build_run_config(
+    caller: CallerIdentity,
+    *,
+    with_media_handler: bool = False,
+) -> RunnableConfig:
     """Build LangGraph RunnableConfig with zero credentials in `configurable`.
 
     LangGraph copies `configurable` scalars into persisted checkpoint metadata;
     credentials and caller claims therefore travel exclusively via `RunContext`.
     """
-    return {
+    cfg: RunnableConfig = {
         "configurable": {
             "thread_id": caller.thread_id,
         },
         "recursion_limit": 20,
     }
+    if with_media_handler:
+        cfg["callbacks"] = [ModelMediaHandler()]
+    return cfg
 
 
 async def _finish_normal_stream(aiter: Any, trace: TurnTrace) -> None:
@@ -543,10 +559,16 @@ async def _stream_graph(
     slot_lease: SlotLease | None = None,
     thread_lease: ThreadLease | None = None,
     page_context: dict[str, Any] | None = None,
+    chat_quota: dict[str, Any] | None = None,
+    has_images: bool = False,
 ) -> AsyncIterator[str]:
     graph = _build_turn_graph(runtime, caller)
-    config = _build_run_config(caller)
-    run_context = RunContext.from_caller(caller, page_context=page_context)
+    config = _build_run_config(caller, with_media_handler=has_images)
+    run_context = RunContext.from_caller(
+        caller,
+        page_context=page_context,
+        chat_quota=chat_quota,
+    )
     trace = _build_turn_trace(
         caller, kind=kind, message_preview=message_preview, hitl_decision=hitl_decision
     )
@@ -626,6 +648,8 @@ async def _start_sse_response(
     message_preview: str,
     hitl_decision: str | None = None,
     page_context: dict[str, Any] | None = None,
+    chat_quota: dict[str, Any] | None = None,
+    has_images: bool = False,
 ) -> StreamingResponse:
     thread_lease = runtime.thread_guard.try_acquire(caller.thread_id)
     if thread_lease is None:
@@ -648,6 +672,8 @@ async def _start_sse_response(
         slot_lease=lease,
         thread_lease=thread_lease,
         page_context=page_context,
+        chat_quota=chat_quota,
+        has_images=has_images,
     )
     try:
         first_frame = await anext(gen)
@@ -668,22 +694,22 @@ async def _start_sse_response(
 async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
     caller = _authenticate(request, body.conversation_id)
     runtime = get_runtime(request)
-    user_text = body.message.strip()
-    if body.images:
-        logger.info(
-            "[v2.stream] received %d image(s) for thread=%s; vision input not enabled",
-            len(body.images),
-            caller.thread_id,
-        )
-        user_text = f"{user_text}\n\n[系统提示: 当前对话模型暂不支持图片识别，请如实告知用户。]"
+    try:
+        validated_images = validate_image_data_uris(body.images)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    user_content = build_multimodal_user_content(body.message, validated_images)
+    preview = body.message.strip() or f"[图片 x{len(validated_images)}]"
     return await _start_sse_response(
         request,
         runtime,
         caller,
-        {"messages": [HumanMessage(content=user_text)]},
+        {"messages": [HumanMessage(content=user_content)]},
         kind="stream",
-        message_preview=body.message,
+        message_preview=preview,
         page_context=body.page_context,
+        chat_quota=body.chat_quota,
+        has_images=bool(validated_images),
     )
 
 

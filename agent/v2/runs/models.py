@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def utc_now_iso() -> str:
@@ -110,11 +110,18 @@ class RunEventRecord(BaseModel):
 class CreateRunRequest(BaseModel):
     """Body for `POST /v1/threads/{thread_id}/runs`."""
 
-    message: str = Field(..., min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
     page_context: dict[str, Any] | None = None
+    chat_quota: dict[str, Any] | None = None
     images: list[str] | None = None
     client_turn_id: str | None = Field(default=None, max_length=64)
     multitask_strategy: MultitaskStrategy = MultitaskStrategy.REJECT
+
+    @model_validator(mode="after")
+    def _require_text_or_images(self) -> CreateRunRequest:
+        if not self.message.strip() and not self.images:
+            raise ValueError("消息内容和图片不能同时为空")
+        return self
 
 
 class ResumeRunRequest(BaseModel):
