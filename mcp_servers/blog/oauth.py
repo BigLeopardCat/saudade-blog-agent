@@ -1,0 +1,470 @@
+"""Lightweight MCP OAuth 2.1 Authorization Server & Discovery (RFC 9728 / 8414 / 7591).
+
+Enables Gemini Web & Mobile App ("Connected Apps" -> "Add a custom app") and other
+OAuth-only MCP hosts to connect to `https://saudade.site/mcp` securely:
+- Authorization requires the owner's `MCP_BLOG_API_TOKEN` as the admin passkey.
+- Access & refresh tokens are HMAC-SHA256 signed with `MCP_BLOG_API_TOKEN`, so rotating
+  `MCP_BLOG_API_TOKEN` immediately revokes all static and OAuth credentials at once.
+- Supports PKCE `S256`, Dynamic Client Registration, and `refresh_token` rotation.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import html
+import json
+import secrets
+import time
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlencode, urlsplit
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from config.settings import settings
+
+mcp_oauth_router = APIRouter(tags=["mcp-oauth"])
+
+_ACCESS_TTL_S = 3600
+_REFRESH_TTL_S = 30 * 86400
+_CODE_TTL_S = 180
+_MAX_PENDING_CODES = 128
+
+
+@dataclass
+class _AuthCode:
+    client_id: str
+    redirect_uri: str
+    code_challenge: str
+    code_challenge_method: str
+    scope: str
+    expires_at: float
+
+
+_PENDING_CODES: dict[str, _AuthCode] = {}
+
+
+def _secret() -> str:
+    return (settings.mcp_blog_api_token or "").strip()
+
+
+def request_origin(request: Request) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[
+        0
+    ].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(
+        ","
+    )[0].strip()
+    if not host:
+        return "https://saudade.site"
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _b64u_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(text: str) -> bytes | None:
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    try:
+        return base64.urlsafe_b64decode(text + pad)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _sign_token(prefix: str, claims: dict[str, Any], secret: str) -> str:
+    payload = _b64u_encode(
+        json.dumps(claims, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    digest = hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+    sig = _b64u_encode(digest)
+    return f"{prefix}{payload}.{sig}"
+
+
+def _verify_signed_token(token: str, *, prefix: str, secret: str) -> dict[str, Any] | None:
+    if not secret or not token.startswith(prefix):
+        return None
+    rest = token[len(prefix) :]
+    payload, sep, given_sig = rest.partition(".")
+    if not sep or not payload or not given_sig:
+        return None
+    expected_sig = _b64u_encode(
+        hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+    )
+    if not hmac.compare_digest(given_sig, expected_sig):
+        return None
+    raw = _b64u_decode(payload)
+    if raw is None:
+        return None
+    try:
+        claims = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    exp = claims.get("exp")
+    if not isinstance(exp, int | float) or time.time() > float(exp):
+        return None
+    return claims
+
+
+def verify_oauth_access_token(token: str, *, secret: str | None = None) -> bool:
+    """Return True if `token` is a valid, unexpired OAuth access token for the Blog MCP API."""
+    key = (secret if secret is not None else _secret()).strip()
+    claims = _verify_signed_token(token, prefix="saudade_oa_", secret=key)
+    return claims is not None and claims.get("typ") == "access"
+
+
+def _is_valid_redirect_uri(uri: str) -> bool:
+    parts = urlsplit(uri.strip())
+    if parts.scheme == "https" and bool(parts.netloc):
+        return True
+    return parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1"}
+
+
+def _prune_codes() -> None:
+    now = time.monotonic()
+    expired = [k for k, v in _PENDING_CODES.items() if v.expires_at <= now]
+    for k in expired:
+        _PENDING_CODES.pop(k, None)
+    while len(_PENDING_CODES) >= _MAX_PENDING_CODES:
+        oldest = next(iter(_PENDING_CODES))
+        _PENDING_CODES.pop(oldest, None)
+
+
+def _issue_token_pair(client_id: str, scope: str, secret: str) -> dict[str, Any]:
+    now = int(time.time())
+    access = _sign_token(
+        "saudade_oa_",
+        {
+            "typ": "access",
+            "sub": "blog-admin",
+            "cid": client_id,
+            "scp": scope,
+            "exp": now + _ACCESS_TTL_S,
+        },
+        secret,
+    )
+    refresh = _sign_token(
+        "saudade_or_",
+        {
+            "typ": "refresh",
+            "sub": "blog-admin",
+            "cid": client_id,
+            "scp": scope,
+            "exp": now + _REFRESH_TTL_S,
+        },
+        secret,
+    )
+    return {
+        "access_token": access,
+        "token_type": "Bearer",
+        "expires_in": _ACCESS_TTL_S,
+        "refresh_token": refresh,
+        "scope": scope,
+    }
+
+
+def _verify_pkce(code_verifier: str, expected_challenge: str, method: str) -> bool:
+    if not expected_challenge:
+        return True
+    if not code_verifier:
+        return False
+    if method.upper() == "S256":
+        computed = _b64u_encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+        return hmac.compare_digest(computed, expected_challenge)
+    return False
+
+
+def _render_authorize_html(
+    *,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    scope: str,
+    code_challenge: str,
+    code_challenge_method: str,
+    error_message: str = "",
+) -> str:
+    host = html.escape(urlsplit(redirect_uri).netloc or redirect_uri)
+    err_html = (
+        f'<p style="color:#dc2626;font-size:14px;margin:0 0 12px">{html.escape(error_message)}</p>'
+        if error_message
+        else ""
+    )
+    hidden = "".join(
+        f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">'
+        for k, v in (
+            ("client_id", client_id),
+            ("redirect_uri", redirect_uri),
+            ("state", state),
+            ("scope", scope),
+            ("code_challenge", code_challenge),
+            ("code_challenge_method", code_challenge_method),
+        )
+    )
+    esc_cid = html.escape(client_id[:48])
+    esc_scope = html.escape(scope)
+    return (
+        "<!doctype html>\n"
+        '<html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>授权接入 Saudade Blog MCP</title>"
+        "<style>"
+        "body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc;"
+        "color:#0f172a;display:flex;justify-content:center;align-items:center;"
+        "min-height:100vh;margin:0;padding:16px}"
+        ".card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;"
+        "max-width:420px;width:100%;box-shadow:0 8px 30px rgba(15,23,42,.06)}"
+        "h1{font-size:20px;margin:0 0 8px}"
+        "p{font-size:14px;color:#475569;line-height:1.6}"
+        "input[type=password]{width:100%;box-sizing:border-box;padding:10px 12px;"
+        "border:1px solid #cbd5e1;border-radius:10px;font-size:14px;margin:8px 0 16px}"
+        "button{width:100%;padding:11px;border:0;border-radius:10px;background:#0f172a;"
+        "color:#fff;font-size:15px;font-weight:600;cursor:pointer}"
+        "code{background:#f1f5f9;padding:2px 6px;border-radius:6px;font-size:12px}"
+        "</style></head><body><div class=\"card\">"
+        "<h1>授权接入 Saudade 博客管理</h1>"
+        f"<p>客户端 <code>{esc_cid}</code> 请求接入博客管理 MCP API，"
+        f"授权完成后将跳转回 <code>{host}</code>。</p>"
+        f"<p>权限范围：<code>{esc_scope}</code>（纯 API 博客管理，不含代码/Shell 权限）。</p>"
+        f'{err_html}<form method="post" action="/mcp/oauth/authorize">{hidden}'
+        '<label style="font-size:13px;font-weight:600">'
+        "管理员授权口令（MCP_BLOG_API_TOKEN）</label>"
+        '<input type="password" name="passkey" required autocomplete="current-password" '
+        'placeholder="粘贴服务器 MCP_BLOG_API_TOKEN">'
+        '<button type="submit">确认批准接入</button></form></div></body></html>'
+    )
+
+
+@mcp_oauth_router.get("/.well-known/oauth-protected-resource")
+@mcp_oauth_router.get("/.well-known/oauth-protected-resource/mcp")
+async def oauth_protected_resource(request: Request) -> JSONResponse:
+    """RFC 9728 Protected Resource Metadata for MCP Streamable HTTP discovery."""
+    origin = request_origin(request)
+    return JSONResponse(
+        content={
+            "resource": f"{origin}/mcp",
+            "authorization_servers": [origin],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": ["blog:admin"],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp_oauth_router.get("/.well-known/oauth-authorization-server")
+@mcp_oauth_router.get("/.well-known/oauth-authorization-server/mcp")
+async def oauth_authorization_server(request: Request) -> JSONResponse:
+    """RFC 8414 Authorization Server Metadata for Gemini / MCP OAuth 2.1 clients."""
+    origin = request_origin(request)
+    return JSONResponse(
+        content={
+            "issuer": origin,
+            "authorization_endpoint": f"{origin}/mcp/oauth/authorize",
+            "token_endpoint": f"{origin}/mcp/oauth/token",
+            "registration_endpoint": f"{origin}/mcp/oauth/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": [
+                "none",
+                "client_secret_post",
+                "client_secret_basic",
+            ],
+            "scopes_supported": ["blog:admin"],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@mcp_oauth_router.post("/mcp/oauth/register")
+async def oauth_register(request: Request) -> JSONResponse:
+    """RFC 7591 Dynamic Client Registration for MCP OAuth clients."""
+    if not _secret():
+        return JSONResponse(status_code=503, content={"error": "server_error"})
+    try:
+        body: Any = await request.json()
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "invalid_client_metadata"})
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"error": "invalid_client_metadata"})
+
+    raw_uris = body.get("redirect_uris")
+    if not isinstance(raw_uris, list) or not raw_uris:
+        return JSONResponse(status_code=400, content={"error": "invalid_redirect_uri"})
+    uris = [str(u).strip() for u in raw_uris if isinstance(u, str) and _is_valid_redirect_uri(u)]
+    if len(uris) != len(raw_uris):
+        return JSONResponse(status_code=400, content={"error": "invalid_redirect_uri"})
+
+    client_name = str(body.get("client_name") or "mcp-client")[:80]
+    auth_method = str(body.get("token_endpoint_auth_method") or "none")
+    client_id = f"mcp_{secrets.token_hex(12)}"
+    resp: dict[str, Any] = {
+        "client_id": client_id,
+        "client_id_issued_at": int(time.time()),
+        "client_name": client_name,
+        "redirect_uris": uris,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": auth_method,
+    }
+    if auth_method != "none":
+        resp["client_secret"] = _b64u_encode(
+            hmac.new(_secret().encode("utf-8"), client_id.encode("ascii"), hashlib.sha256).digest()
+        )
+        resp["client_secret_expires_at"] = 0
+    return JSONResponse(status_code=201, content=resp, headers={"Cache-Control": "no-store"})
+
+
+@mcp_oauth_router.get("/mcp/oauth/authorize")
+async def oauth_authorize_get(request: Request) -> HTMLResponse:
+    """Render owner approval page for OAuth 2.1 authorization_code flow."""
+    if not _secret():
+        return HTMLResponse("Blog MCP OAuth is disabled.", status_code=503)
+    qp = request.query_params
+    response_type = (qp.get("response_type") or "").strip()
+    client_id = (qp.get("client_id") or "").strip()
+    redirect_uri = (qp.get("redirect_uri") or "").strip()
+    state = (qp.get("state") or "").strip()
+    scope = (qp.get("scope") or "blog:admin").strip() or "blog:admin"
+    code_challenge = (qp.get("code_challenge") or "").strip()
+    code_challenge_method = (qp.get("code_challenge_method") or "S256").strip()
+
+    if response_type != "code" or not client_id or not _is_valid_redirect_uri(redirect_uri):
+        return HTMLResponse("无效的 OAuth 授权参数。", status_code=400)
+    page = _render_authorize_html(
+        client_id=client_id,
+        redirect_uri=redirect_uri,
+        state=state,
+        scope=scope,
+        code_challenge=code_challenge,
+        code_challenge_method=code_challenge_method,
+    )
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@mcp_oauth_router.post("/mcp/oauth/authorize", response_model=None)
+async def oauth_authorize_post(request: Request) -> HTMLResponse | RedirectResponse:
+    """Verify owner passkey (`MCP_BLOG_API_TOKEN`) and redirect with a one-time code."""
+    secret = _secret()
+    if not secret:
+        return HTMLResponse("Blog MCP OAuth is disabled.", status_code=503)
+    raw_body = (await request.body()).decode("utf-8", errors="replace")
+    from urllib.parse import parse_qs
+
+    parsed = {k: v[0] for k, v in parse_qs(raw_body, keep_blank_values=True).items() if v}
+    client_id = parsed.get("client_id", "").strip()
+    redirect_uri = parsed.get("redirect_uri", "").strip()
+    state = parsed.get("state", "").strip()
+    scope = parsed.get("scope", "blog:admin").strip() or "blog:admin"
+    code_challenge = parsed.get("code_challenge", "").strip()
+    code_challenge_method = parsed.get("code_challenge_method", "S256").strip()
+    passkey = parsed.get("passkey", "").strip()
+
+    if not client_id or not _is_valid_redirect_uri(redirect_uri):
+        return HTMLResponse("无效的 OAuth 回调地址。", status_code=400)
+    if not passkey or not hmac.compare_digest(passkey, secret):
+        page = _render_authorize_html(
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            state=state,
+            scope=scope,
+            code_challenge=code_challenge,
+            code_challenge_method=code_challenge_method,
+            error_message=(
+                "口令不正确，请核对 /etc/saudade/agent-runtime.env 中的 MCP_BLOG_API_TOKEN。"
+            ),
+        )
+        return HTMLResponse(page, status_code=401, headers={"Cache-Control": "no-store"})
+
+    _prune_codes()
+    code = secrets.token_urlsafe(32)
+    _PENDING_CODES[code] = _AuthCode(
+        client_id=client_id,
+        redirect_uri=redirect_uri,
+        code_challenge=code_challenge,
+        code_challenge_method=code_challenge_method,
+        scope=scope,
+        expires_at=time.monotonic() + _CODE_TTL_S,
+    )
+    query: dict[str, str] = {"code": code}
+    if state:
+        query["state"] = state
+    sep = "&" if "?" in redirect_uri else "?"
+    return RedirectResponse(url=f"{redirect_uri}{sep}{urlencode(query)}", status_code=302)
+
+
+async def _parse_token_params(request: Request) -> dict[str, str]:
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            body = await request.json()
+        except ValueError:
+            return {}
+        return {str(k): str(v) for k, v in body.items()} if isinstance(body, dict) else {}
+    from urllib.parse import parse_qs
+
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    return {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items() if v}
+
+
+def _extract_basic_client_id(request: Request) -> str:
+    auth = (request.headers.get("authorization") or "").strip()
+    if not auth.lower().startswith("basic "):
+        return ""
+    raw = _b64u_decode(auth[6:].strip())
+    if raw is None:
+        try:
+            raw = base64.b64decode(auth[6:].strip())
+        except Exception:  # noqa: BLE001
+            return ""
+    text = raw.decode("utf-8", errors="replace")
+    cid, sep, _ = text.partition(":")
+    return cid.strip() if sep else ""
+
+
+@mcp_oauth_router.post("/mcp/oauth/token")
+async def oauth_token(request: Request) -> JSONResponse:
+    """Exchange authorization_code (+PKCE) or refresh_token for HMAC-signed Bearer tokens."""
+    secret = _secret()
+    if not secret:
+        return JSONResponse(status_code=503, content={"error": "server_error"})
+    params = await _parse_token_params(request)
+    grant_type = params.get("grant_type", "").strip()
+
+    if grant_type == "authorization_code":
+        code = params.get("code", "").strip()
+        redirect_uri = params.get("redirect_uri", "").strip()
+        code_verifier = params.get("code_verifier", "").strip()
+        client_id = params.get("client_id", "").strip() or _extract_basic_client_id(request)
+        entry = _PENDING_CODES.pop(code, None)
+        if entry is None or entry.expires_at <= time.monotonic():
+            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+        if redirect_uri and redirect_uri != entry.redirect_uri:
+            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+        if client_id and client_id != entry.client_id:
+            return JSONResponse(status_code=400, content={"error": "invalid_client"})
+        if not _verify_pkce(code_verifier, entry.code_challenge, entry.code_challenge_method):
+            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+        return JSONResponse(
+            content=_issue_token_pair(entry.client_id, entry.scope, secret),
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+
+    if grant_type == "refresh_token":
+        rt = params.get("refresh_token", "").strip()
+        claims = _verify_signed_token(rt, prefix="saudade_or_", secret=secret)
+        if claims is None or claims.get("typ") != "refresh":
+            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+        cid = str(claims.get("cid") or "mcp-client")
+        scope = str(claims.get("scp") or "blog:admin")
+        return JSONResponse(
+            content=_issue_token_pair(cid, scope, secret),
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+
+    return JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})

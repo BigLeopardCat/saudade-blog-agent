@@ -10,6 +10,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from config.settings import settings
+from mcp_servers.blog.oauth import request_origin, verify_oauth_access_token
 from mcp_servers.blog.server import BlogMcpServer
 
 mcp_blog_router = APIRouter(tags=["mcp-blog"])
@@ -26,18 +27,25 @@ def _verify_bearer(request: Request) -> JSONResponse | None:
             status_code=503,
             content={"error": "mcp_not_configured", "message": "Blog MCP API is disabled."},
         )
+    origin = request_origin(request)
+    www_auth = (
+        f'Bearer resource_metadata="{origin}/.well-known/oauth-protected-resource", '
+        'scope="blog:admin"'
+    )
     auth = (request.headers.get("authorization") or "").strip()
     if not auth.startswith("Bearer "):
         return JSONResponse(
             status_code=401,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={"WWW-Authenticate": www_auth},
             content={"error": "unauthorized", "message": "Missing Bearer token."},
         )
     provided = auth[len("Bearer ") :].strip()
-    if not provided or not hmac.compare_digest(provided, expected):
+    is_static = bool(provided) and hmac.compare_digest(provided, expected)
+    is_oauth = bool(provided) and verify_oauth_access_token(provided, secret=expected)
+    if not (is_static or is_oauth):
         return JSONResponse(
             status_code=401,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={"WWW-Authenticate": www_auth},
             content={"error": "unauthorized", "message": "Invalid Bearer token."},
         )
     return None

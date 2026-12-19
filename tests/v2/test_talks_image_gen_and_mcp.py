@@ -18,6 +18,7 @@ from agent.v2.state import RiskTier, Role
 from agent.v2.tools import tools_for_role
 from config.settings import settings
 from mcp_servers.blog.http_router import mcp_blog_router
+from mcp_servers.blog.oauth import mcp_oauth_router
 from mcp_servers.blog.server import BlogMcpServer, DelegationTokenProvider
 
 _TEST_SECRET = "mcp-test-internal-assertion-secret-0123456789"
@@ -352,3 +353,135 @@ def test_mcp_http_router_auth_and_streamable_http_contract(
 
     assert tc.get("/mcp", headers=auth).status_code == 405
     assert tc.delete("/mcp", headers=auth).status_code == 204
+
+
+def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, urlsplit
+
+    app = FastAPI()
+    app.include_router(mcp_oauth_router)
+    app.include_router(mcp_blog_router)
+    app.state.mcp_blog_server = BlogMcpServer(
+        token_provider=DelegationTokenProvider(static_token="static_tok"),
+        semantic_search=lambda _q, _k: [],
+    )
+    tc = TestClient(app)
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "owner_master_secret_123")
+
+    # 401 advertises RFC 9728 protected-resource metadata.
+    r401 = tc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r401.status_code == 401
+    assert "oauth-protected-resource" in (r401.headers.get("www-authenticate") or "")
+
+    # Discovery metadata endpoints.
+    prm = tc.get("/.well-known/oauth-protected-resource").json()
+    assert prm["resource"].endswith("/mcp")
+    asm = tc.get("/.well-known/oauth-authorization-server").json()
+    assert asm["authorization_endpoint"].endswith("/mcp/oauth/authorize")
+    assert "S256" in asm["code_challenge_methods_supported"]
+
+    # Dynamic Client Registration.
+    reg = tc.post(
+        "/mcp/oauth/register",
+        json={
+            "client_name": "Gemini",
+            "redirect_uris": ["https://vertexaisearch.cloud.google.com/oauth-redirect"],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    assert reg.status_code == 201
+    client_id = reg.json()["client_id"]
+
+    # PKCE authorize -> code -> token -> /mcp ping.
+    verifier = "test-pkce-verifier-string-0123456789abcdef"
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    redirect_uri = "https://vertexaisearch.cloud.google.com/oauth-redirect"
+    auth_page = tc.get(
+        "/mcp/oauth/authorize",
+        params={
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": "st_1",
+            "scope": "blog:admin",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        },
+    )
+    assert auth_page.status_code == 200 and "授权接入" in auth_page.text
+
+    # Wrong passkey rejected.
+    bad = tc.post(
+        "/mcp/oauth/authorize",
+        data={
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": "st_1",
+            "scope": "blog:admin",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "passkey": "wrong",
+        },
+        follow_redirects=False,
+    )
+    assert bad.status_code == 401
+
+    approved = tc.post(
+        "/mcp/oauth/authorize",
+        data={
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "state": "st_1",
+            "scope": "blog:admin",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "passkey": "owner_master_secret_123",
+        },
+        follow_redirects=False,
+    )
+    assert approved.status_code == 302
+    loc = urlsplit(approved.headers["location"])
+    code = parse_qs(loc.query)["code"][0]
+
+    tok = tc.post(
+        "/mcp/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "code_verifier": verifier,
+        },
+    )
+    assert tok.status_code == 200
+    access = tok.json()["access_token"]
+    refresh = tok.json()["refresh_token"]
+
+    ping = tc.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {access}"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+    )
+    assert ping.status_code == 200 and ping.json()["result"] == {}
+
+    # Refresh token works.
+    refreshed = tc.post(
+        "/mcp/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": refresh},
+    )
+    assert refreshed.status_code == 200 and refreshed.json()["access_token"]
+
+    # Rotating MCP_BLOG_API_TOKEN immediately revokes previously issued OAuth tokens.
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "rotated_secret_456")
+    revoked = tc.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {access}"},
+        json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    )
+    assert revoked.status_code == 401
