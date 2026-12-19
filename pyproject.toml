@@ -87,7 +87,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 # Application packages include the ASGI entry agent.main and its service modules.
-packages = ["agent", "config", "models", "rag", "tools", "utils"]
+packages = ["agent", "config", "mcp_servers", "models", "rag", "tools", "utils"]
 
 [tool.pytest.ini_options]
 # Offline tests use mocks or their own temporary loopback service.
@@ -119,7 +119,7 @@ ignore_missing_imports = true
 
 # 覆盖率用于报告，不设置未经校准的通过阈值。
 [tool.coverage.run]
-source = ["agent", "config", "models", "rag", "tools", "utils"]
+source = ["agent", "config", "mcp_servers", "models", "rag", "tools", "utils"]
 # 并发测试分别写入数据，之后 combine。
 parallel = true
 disable_warnings = ["no-data-collected"]

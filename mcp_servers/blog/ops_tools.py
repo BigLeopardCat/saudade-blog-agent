@@ -248,6 +248,48 @@ async def _run_ops_daily_brief(
     return "\n".join(sections)
 
 
+def _article_views(row: dict[str, Any]) -> int:
+    stats = row.get("stats")
+    if isinstance(stats, dict):
+        return int(stats.get("views") or 0)
+    return int(row.get("views") or 0)
+
+
+def _collect_audit_buckets(
+    rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str], dict[str, list[str]], bool]:
+    public_rows: list[dict[str, Any]] = []
+    drafts: list[str] = []
+    buckets: dict[str, list[str]] = {
+        "summary": [],
+        "cover": [],
+        "category": [],
+        "tags": [],
+    }
+    has_cover_field = False
+    for r in rows:
+        aid = r.get("id")
+        title = str(r.get("title") or f"文章 #{aid}")
+        label = f"#{aid}《{title}》"
+        status = str(r.get("status") or "").lower()
+        if not (bool(r.get("is_public")) or status == "public"):
+            drafts.append(f"{label}[{status or 'draft'}]")
+            continue
+        public_rows.append(r)
+        if not str(r.get("summary") or r.get("description") or "").strip():
+            buckets["summary"].append(label)
+        if "has_cover" in r:
+            has_cover_field = True
+            if not r.get("has_cover"):
+                buckets["cover"].append(label)
+        if not r.get("category"):
+            buckets["category"].append(label)
+        tags = r.get("tags")
+        if not isinstance(tags, list) or not tags:
+            buckets["tags"].append(label)
+    return public_rows, drafts, buckets, has_cover_field
+
+
 async def _run_ops_content_audit(
     client: BlogV1Client,
     *,
@@ -263,44 +305,15 @@ async def _run_ops_content_audit(
     if not rows:
         return "站点暂无文章可体检。"
 
-    drafts: list[str] = []
-    missing_summary: list[str] = []
-    missing_cover: list[str] = []
-    missing_category: list[str] = []
-    missing_tags: list[str] = []
-    has_cover_field = False
-    public_rows: list[dict[str, Any]] = []
-
-    for r in rows:
-        aid = r.get("id")
-        title = str(r.get("title") or f"文章 #{aid}")
-        status = str(r.get("status") or "").lower()
-        is_public = bool(r.get("is_public")) or status == "public"
-        if not is_public:
-            drafts.append(f"#{aid}《{title}》[{status or 'draft'}]")
-            continue
-        public_rows.append(r)
-        summary = str(r.get("summary") or r.get("description") or "").strip()
-        if not summary:
-            missing_summary.append(f"#{aid}《{title}》")
-        if "has_cover" in r:
-            has_cover_field = True
-            if not r.get("has_cover"):
-                missing_cover.append(f"#{aid}《{title}》")
-        if not r.get("category"):
-            missing_category.append(f"#{aid}《{title}》")
-        tags = r.get("tags")
-        if not isinstance(tags, list) or not tags:
-            missing_tags.append(f"#{aid}《{title}》")
+    public_rows, drafts, buckets, has_cover_field = _collect_audit_buckets(rows)
 
     def _join(items: list[str], empty: str) -> str:
         return "、".join(items[:8]) or empty
 
-    def _views(row: dict[str, Any]) -> int:
-        stats = row.get("stats")
-        if isinstance(stats, dict):
-            return int(stats.get("views") or 0)
-        return int(row.get("views") or 0)
+    summary_missing = buckets["summary"]
+    cover_missing = buckets["cover"]
+    category_missing = buckets["category"]
+    tags_missing = buckets["tags"]
 
     lines = [
         (
@@ -308,20 +321,20 @@ async def _run_ops_content_audit(
             f"公开 {len(public_rows)} / 非公开 {len(drafts)}）"
         ),
         f"- 未发布草稿/私密（{len(drafts)} 篇）：{_join(drafts, '无')}",
-        f"- 公开文章缺摘要（{len(missing_summary)} 篇）：{_join(missing_summary, '全部完整')}",
+        f"- 公开文章缺摘要（{len(summary_missing)} 篇）：{_join(summary_missing, '全部完整')}",
     ]
     if has_cover_field:
         lines.append(
-            f"- 公开文章缺封面（{len(missing_cover)} 篇）：{_join(missing_cover, '全部完整')}"
+            f"- 公开文章缺封面（{len(cover_missing)} 篇）：{_join(cover_missing, '全部完整')}"
         )
     lines.extend([
-        f"- 公开文章未分类（{len(missing_category)} 篇）：{_join(missing_category, '全部完整')}",
-        f"- 公开文章缺标签（{len(missing_tags)} 篇）：{_join(missing_tags, '全部完整')}",
+        f"- 公开文章未分类（{len(category_missing)} 篇）：{_join(category_missing, '全部完整')}",
+        f"- 公开文章缺标签（{len(tags_missing)} 篇）：{_join(tags_missing, '全部完整')}",
     ])
-    ranked = sorted(public_rows, key=_views, reverse=True)
+    ranked = sorted(public_rows, key=_article_views, reverse=True)
     if ranked:
         top3 = "、".join(
-            f"#{r.get('id')}《{r.get('title')}》({_views(r)}次)" for r in ranked[:3]
+            f"#{r.get('id')}《{r.get('title')}》({_article_views(r)}次)" for r in ranked[:3]
         )
         lines.append(f"- 热门公开文章 Top 3：{top3}")
     return "\n".join(lines)
