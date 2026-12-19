@@ -43,8 +43,8 @@ class _FakeSequenceModel:
         self._responses = list(responses)
         self.seen_prompts: list[list[AnyMessage]] = []
 
-    def bind_tools(self, tools: list[Any]) -> _FakeSequenceModel:
-        _ = tools
+    def bind_tools(self, tools: list[Any], **kwargs: Any) -> _FakeSequenceModel:
+        _ = (tools, kwargs)
         return self
 
     async def ainvoke(
@@ -81,8 +81,8 @@ async def test_abandoned_hitl_heals_before_new_turn_and_blocks_stale_approval() 
                 tool_calls=[
                     {
                         "id": "call_del_42",
-                        "name": "admin_manage_article",
-                        "args": {"action": "delete", "article_ids": [42]},
+                        "name": "admin_delete_records",
+                        "args": {"resource": "article", "ids": [42]},
                     }
                 ],
             ),
@@ -289,8 +289,8 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
                 tool_calls=[
                     {
                         "id": "call_del_99",
-                        "name": "admin_manage_article",
-                        "args": {"action": "delete", "article_ids": [99]},
+                        "name": "admin_delete_records",
+                        "args": {"resource": "article", "ids": [99]},
                     }
                 ],
             )

@@ -17,17 +17,21 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.types import Command, StreamMode
+from langgraph.types import StreamMode
 
 from agent.v2.client import BlogV1Client
-from agent.v2.graph import build_graph
+from agent.v2.graph import (
+    build_graph,
+    build_hitl_resume_command,
+    count_interrupt_actions,
+    format_interrupt_proposal,
+)
 from agent.v2.policy import TOOL_BASE_TIER
-from agent.v2.prompt import format_user_turn
-from agent.v2.state import CallerIdentity, RiskTier, Role
-from agent.v2.tools import tools_for_role
+from agent.v2.state import CallerIdentity, RiskTier, Role, RunContext
+from agent.v2.tools import build_tool_registry
 from eval.v2.mock_host import MockHostRecorder, mock_semantic_search
 
 DEFAULT_CASES_PATH = Path(__file__).with_name("cases.jsonl")
@@ -139,12 +143,15 @@ async def _consume_stream(
     graph_input: Any,
     config: RunnableConfig,
     t0: float,
+    *,
+    context: RunContext | None = None,
 ) -> _StreamTrace:
     trace = _StreamTrace()
     stream_modes: list[StreamMode] = ["messages", "updates"]
     async for item in graph.astream(
         graph_input,
         config=config,
+        context=context,
         stream_mode=stream_modes,
     ):
         if not isinstance(item, tuple) or len(item) != 2:
@@ -155,7 +162,7 @@ async def _consume_stream(
             if (
                 isinstance(chunk, AIMessage)
                 and isinstance(meta, dict)
-                and meta.get("langgraph_node") == "agent"
+                and meta.get("langgraph_node") in {"agent", "model"}
                 and isinstance(chunk.content, str)
                 and chunk.content
             ):
@@ -172,16 +179,32 @@ def _record_interrupt(trace: _StreamTrace, interrupts: Any, t0: float) -> None:
     for intr in interrupts or ():
         val = getattr(intr, "value", intr)
         if isinstance(val, dict):
-            trace.proposals.append(val)
+            trace.proposals.append(format_interrupt_proposal(val))
     if trace.first_event_s is None:
         trace.first_event_s = time.perf_counter() - t0
+
+
+def _record_tools_update(trace: _StreamTrace, tools_upd: dict[str, Any]) -> None:
+    actions: list[dict[str, Any]] = list(tools_upd.get("client_actions", []))
+    for msg in tools_upd.get("messages", []):
+        if isinstance(msg, ToolMessage) and isinstance(msg.artifact, dict):
+            act = msg.artifact.get("client_action")
+            if isinstance(act, dict):
+                actions.append(act)
+    for act in actions:
+        if not isinstance(act, dict):
+            continue
+        if kind := (act.get("action") or act.get("type")):
+            trace.client_actions.append(str(kind))
+        if path := act.get("path"):
+            trace.client_paths.append(str(path))
 
 
 def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None:
     if "__interrupt__" in data:
         _record_interrupt(trace, data["__interrupt__"], t0)
         return
-    agent_upd = data.get("agent")
+    agent_upd = data.get("agent") or data.get("model")
     if isinstance(agent_upd, dict):
         trace.llm_rounds += 1
         for msg in agent_upd.get("messages", []):
@@ -192,13 +215,7 @@ def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None
                     trace.tool_calls.append(name)
     tools_upd = data.get("tools")
     if isinstance(tools_upd, dict):
-        for act in tools_upd.get("client_actions", []):
-            if not isinstance(act, dict):
-                continue
-            if kind := (act.get("action") or act.get("type")):
-                trace.client_actions.append(str(kind))
-            if path := act.get("path"):
-                trace.client_paths.append(str(path))
+        _record_tools_update(trace, tools_upd)
 
 
 def _evaluate_proposals(proposals: Sequence[dict[str, Any]]) -> list[str]:
@@ -297,13 +314,20 @@ async def run_case(
     role = _role_from_str(case.role)
     recorder = MockHostRecorder(inject_error_path=case.inject_error_path)
     client = BlogV1Client(base_url="http://mock.local", transport=recorder.build_transport())
-    tools = tools_for_role(
-        role,
+    registry = build_tool_registry(
+        role=role,
         client=client,
         semantic_search=mock_semantic_search,
         iot_enabled=True,
     )
-    graph = build_graph(model=model, tools=tools, role=role, checkpointer=MemorySaver())
+    tools = registry.tools_for_role(role)
+    graph = build_graph(
+        model=model,
+        tools=tools,
+        role=role,
+        checkpointer=MemorySaver(),
+        registry=registry,
+    )
     caller = CallerIdentity(
         uid=1 if role is Role.ADMIN else (7 if role is Role.USER else 0),
         role=role,
@@ -311,31 +335,27 @@ async def run_case(
         conversation_id=10_000 + case_index,
     )
     config: RunnableConfig = {
-        "configurable": {
-            "thread_id": caller.thread_id,
-            "delegation_token": caller.delegation_token,
-            "uid": caller.uid,
-            "role": caller.role.value,
-        },
+        "configurable": {"thread_id": caller.thread_id},
         "recursion_limit": 16,
     }
-    user_text = format_user_turn(case.message, caller, page_context=case.page_context)
+    run_context = RunContext.from_caller(caller, page_context=case.page_context)
 
     t0 = time.perf_counter()
     trace = await _consume_stream(
         graph,
-        {"messages": [HumanMessage(content=user_text)]},
+        {"messages": [HumanMessage(content=case.message)]},
         config,
         t0,
+        context=run_context,
     )
     if trace.interrupted and case.resume_decision:
-        resume_cmd: Command[Any] = Command(
-            resume={
-                "decision": case.resume_decision,
-                "feedback": "评测自动取消" if case.resume_decision == "reject" else "",
-            }
+        action_count = count_interrupt_actions(trace.proposals[0]) if trace.proposals else 1
+        resume_cmd = build_hitl_resume_command(
+            case.resume_decision,
+            count=action_count,
+            feedback="评测自动取消" if case.resume_decision == "reject" else "",
         )
-        resumed = await _consume_stream(graph, resume_cmd, config, t0)
+        resumed = await _consume_stream(graph, resume_cmd, config, t0, context=run_context)
         trace.llm_rounds += resumed.llm_rounds
         trace.tool_calls.extend(resumed.tool_calls)
         trace.client_actions.extend(resumed.client_actions)

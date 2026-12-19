@@ -1,41 +1,45 @@
-"""Textbook 3-node LangGraph StateGraph for Saudade Agent v2.
+"""Official LangChain 1.x `create_agent` runtime for Saudade Agent v2.1 (ADR-0041).
 
-Topology:
-    START -> agent
-    agent -> tools      (Tier 0 reads / Tier 1 low-risk writes, native parallel execution)
-    agent -> approval   (Tier 2 high-risk writes, native `interrupt()` HITL)
-    agent -> END        (plain assistant response, streamed end-to-end)
-    tools -> agent
-    approval -> tools   (on user approval via `Command(resume={"decision": "approve"})`)
-    approval -> agent   (on user rejection/feedback via `Command(resume={"decision": "reject"})`)
+Replaces hand-rolled graph nodes and message slicing with standard middleware:
+- `EphemeralContextMiddleware`: per-turn time/page injection without mutating checkpoints.
+- `ToolCallIdMiddleware`: exposes active `tool_call_id` for deterministic Idempotency-Keys.
+- `SummarizationMiddleware`: token-triggered history summarization (24k tokens, keep 12 msgs).
+- `ToolCallLimitMiddleware`: graceful per-run tool budget instead of recursion crashes.
+- `HumanInTheLoopMiddleware`: static tool-name HITL supporting approve / edit / reject.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import Any
 
+from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    HumanInTheLoopMiddleware,
+    InterruptOnConfig,
+    SummarizationMiddleware,
+    ToolCallLimitMiddleware,
+)
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
-from langchain_core.runnables import RunnableConfig
+from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.graph import END, START, StateGraph
-from langgraph.graph.state import CompiledStateGraph
-from langgraph.prebuilt import ToolNode
-from langgraph.types import Command, interrupt
+from langgraph.types import Command
 
-from agent.v2.middleware import inject_ephemeral_context
+from agent.v2.middleware import EphemeralContextMiddleware, ToolCallIdMiddleware
 from agent.v2.policy import build_proposal, classify_risk
 from agent.v2.prompt import build_system_prompt
-from agent.v2.state import AgentState, RiskTier, Role, RunContext, current_run_context
+from agent.v2.registry import ToolRegistry
+from agent.v2.state import RiskTier, Role, RunContext
 
-# Deterministic stride-based hysteresis window: keep prompt prefix 100% static for
-# `HISTORY_STRIDE` consecutive messages before advancing, preserving KV Prompt Cache hits.
 HISTORY_LOW_WATER = 24
 HISTORY_STRIDE = 16
 HISTORY_HIGH_WATER = HISTORY_LOW_WATER + HISTORY_STRIDE
 ABANDONED_HITL_NOTE = "用户未确认该操作，已转向新话题。"
+SUMMARY_TRIGGER_TOKENS = 24_000
+SUMMARY_KEEP_MESSAGES = 12
+DEFAULT_TOOL_RUN_LIMIT = 8
 
 
 def find_dangling_tool_calls(messages: Sequence[AnyMessage]) -> list[dict[str, Any]]:
@@ -115,71 +119,114 @@ def _window_messages(
     return _sanitize_tool_sequence(messages[start:])
 
 
-def _extract_client_actions(messages: Sequence[AnyMessage]) -> list[dict[str, Any]]:
-    actions: list[dict[str, Any]] = []
-    for msg in messages:
-        if isinstance(msg, ToolMessage) and isinstance(msg.artifact, dict):
-            action = msg.artifact.get("client_action")
-            if isinstance(action, dict):
-                actions.append(action)
-    return actions
+def _find_call_id(
+    messages: Sequence[AnyMessage] | None,
+    name: str,
+    args: dict[str, Any],
+    used: set[str],
+) -> str:
+    if not messages:
+        return ""
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and msg.tool_calls:
+            for call in msg.tool_calls:
+                cid = str(call.get("id") or "")
+                if (
+                    cid
+                    and cid not in used
+                    and call.get("name") == name
+                    and dict(call.get("args") or {}) == args
+                ):
+                    used.add(cid)
+                    return cid
+            break
+    return ""
 
 
-def _split_tool_calls(
-    tool_calls: Sequence[Any],
+def format_interrupt_proposal(
+    raw_value: Any,
+    *,
+    registry: ToolRegistry | None = None,
+    messages: Sequence[AnyMessage] | None = None,
+) -> dict[str, Any]:
+    """Translate official `HumanInTheLoopMiddleware` interrupt payload into `ApprovalProposal`."""
+    if not isinstance(raw_value, dict):
+        return {}
+    if raw_value.get("kind") == "hitl_approval":
+        return dict(raw_value)
+    action_requests = raw_value.get("action_requests")
+    if isinstance(action_requests, list):
+        used_ids: set[str] = set()
+        calls: list[dict[str, Any]] = []
+        for idx, req in enumerate(action_requests):
+            if not isinstance(req, dict):
+                continue
+            name = str(req.get("name") or "")
+            args = dict(req.get("args") or {})
+            cid = str(req.get("id") or "") or _find_call_id(messages, name, args, used_ids)
+            calls.append({"id": cid or f"hitl_{idx}", "name": name, "args": args})
+        proposal = (
+            registry.build_proposal(calls)
+            if registry is not None
+            else build_proposal(calls)
+        )
+        return proposal.to_dict()
+    return dict(raw_value)
+
+
+def count_interrupt_actions(raw_value: Any) -> int:
+    """Count pending HITL action requests in an interrupt payload (minimum 1)."""
+    if isinstance(raw_value, dict):
+        action_requests = raw_value.get("action_requests")
+        if isinstance(action_requests, list) and action_requests:
+            return len(action_requests)
+        items = raw_value.get("items")
+        if isinstance(items, list) and items:
+            return len(items)
+    return 1
+
+
+def build_hitl_resume_command(
+    decision: str,
+    *,
+    count: int = 1,
+    feedback: str = "",
+    edited_action: dict[str, Any] | None = None,
+) -> Command[Any]:
+    """Build an official `HumanInTheLoopMiddleware` resume `Command`."""
+    normalized = decision.strip().lower()
+    n = max(1, count)
+    if normalized == "approve":
+        decisions: list[dict[str, Any]] = [{"type": "approve"} for _ in range(n)]
+    elif normalized == "edit" and isinstance(edited_action, dict):
+        decisions = [{"type": "edit", "edited_action": edited_action}] + [
+            {"type": "approve"} for _ in range(n - 1)
+        ]
+    else:
+        reason = (
+            f"用户取消了本次操作，并补充说明：{feedback.strip()}"
+            if feedback.strip()
+            else "用户取消了本次操作，未执行任何写入。"
+        )
+        decisions = [{"type": "reject", "message": reason} for _ in range(n)]
+    return Command(resume={"decisions": decisions})
+
+
+def _resolve_interrupt_map(
+    tools: Sequence[BaseTool],
+    role: Role,
     *,
     strict_approval: bool,
-) -> tuple[list[Any], list[Any]]:
-    """Partition an AIMessage's tool calls into `(safe_calls, high_risk_calls)`."""
-    safe: list[Any] = []
-    high_risk: list[Any] = []
-    for call in tool_calls:
-        tier = classify_risk(call["name"], call.get("args"), strict_mode=strict_approval)
+    registry: ToolRegistry | None,
+) -> dict[str, bool | InterruptOnConfig]:
+    if registry is not None:
+        return dict(registry.interrupt_map(role, strict_mode=strict_approval))
+    interrupt_on: dict[str, bool | InterruptOnConfig] = {}
+    for tool in tools:
+        tier = classify_risk(tool.name, strict_mode=strict_approval)
         if tier is RiskTier.TIER_2_HIGH_WRITE:
-            high_risk.append(call)
-        else:
-            safe.append(call)
-    return safe, high_risk
-
-
-def _cancel_reason(decision: Any) -> str:
-    feedback = ""
-    if isinstance(decision, dict) and isinstance(decision.get("feedback"), str):
-        feedback = decision["feedback"].strip()
-    if feedback:
-        return f"用户取消了本次操作，并补充说明：{feedback}"
-    return "用户取消了本次操作，未执行任何写入。"
-
-
-async def _reject_update(
-    *,
-    tool_node: ToolNode | None,
-    safe_calls: list[Any],
-    high_risk_calls: list[Any],
-    decision: Any,
-    config: RunnableConfig,
-) -> dict[str, Any]:
-    reason = _cancel_reason(decision)
-    safe_messages: list[AnyMessage] = []
-    if safe_calls and tool_node is not None:
-        safe_result = await tool_node.ainvoke(
-            {"messages": [AIMessage(content="", tool_calls=safe_calls)]},
-            config=config,
-        )
-        safe_messages = list(safe_result.get("messages", []))
-    cancelled_messages = [
-        ToolMessage(
-            content=reason,
-            name=call["name"],
-            tool_call_id=call["id"],
-            status="error",
-        )
-        for call in high_risk_calls
-    ]
-    return {
-        "messages": safe_messages + cancelled_messages,
-        "client_actions": _extract_client_actions(safe_messages),
-    }
+            interrupt_on[tool.name] = True
+    return interrupt_on
 
 
 def build_graph(
@@ -189,85 +236,39 @@ def build_graph(
     role: Role,
     checkpointer: BaseCheckpointSaver[Any] | None = None,
     strict_approval: bool = False,
-) -> CompiledStateGraph[Any, Any, Any, Any]:
-    """Compile the canonical 3-node v2 LangGraph agent for a fixed caller role."""
-    system_message = SystemMessage(content=build_system_prompt(role))
+    registry: ToolRegistry | None = None,
+    max_tool_calls: int = DEFAULT_TOOL_RUN_LIMIT,
+) -> Any:
+    """Compile the official LangChain 1.x `create_agent` graph for a fixed caller role."""
     tool_list = list(tools)
-    bound_model = model.bind_tools(tool_list) if tool_list else model
-    tool_node = ToolNode(tool_list) if tool_list else None
-
-    async def agent_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
-        history = _window_messages(state.get("messages", []))
-        prompt_history = inject_ephemeral_context(history, current_run_context())
-        prompt_messages: list[AnyMessage] = [system_message, *prompt_history]
-        response = await bound_model.ainvoke(prompt_messages, config=config)
-        return {"messages": [response], "client_actions": []}
-
-    def route_after_agent(state: AgentState) -> Literal["tools", "approval", "__end__"]:
-        messages = state.get("messages", [])
-        if not messages:
-            return "__end__"
-        last = messages[-1]
-        if not isinstance(last, AIMessage) or not last.tool_calls:
-            return "__end__"
-        _, high_risk = _split_tool_calls(last.tool_calls, strict_approval=strict_approval)
-        return "approval" if high_risk else "tools"
-
-    async def tools_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
-        if tool_node is None:
-            return {"messages": []}
-        result = await tool_node.ainvoke(state, config=config)
-        new_messages: list[AnyMessage] = list(result.get("messages", []))
-        return {
-            "messages": new_messages,
-            "client_actions": _extract_client_actions(new_messages),
-        }
-
-    async def approval_node(
-        state: AgentState,
-        config: RunnableConfig,
-    ) -> Command[Literal["tools", "agent"]]:
-        messages = state.get("messages", [])
-        last = messages[-1]
-        tool_calls = list(last.tool_calls) if isinstance(last, AIMessage) else []
-        safe_calls, high_risk_calls = _split_tool_calls(
-            tool_calls, strict_approval=strict_approval
+    interrupt_on = _resolve_interrupt_map(
+        tool_list,
+        role,
+        strict_approval=strict_approval,
+        registry=registry,
+    )
+    middleware: list[AgentMiddleware[Any, Any]] = [
+        EphemeralContextMiddleware(),
+        ToolCallIdMiddleware(),
+        ToolCallLimitMiddleware(run_limit=max_tool_calls),
+    ]
+    if hasattr(model, "with_retry"):
+        middleware.insert(
+            2,
+            SummarizationMiddleware(
+                model=model,
+                trigger=("tokens", SUMMARY_TRIGGER_TOKENS),
+                keep=("messages", SUMMARY_KEEP_MESSAGES),
+            ),
         )
-        if not high_risk_calls:
-            return Command(goto="tools")
+    if interrupt_on:
+        middleware.append(HumanInTheLoopMiddleware(interrupt_on=interrupt_on))
 
-        # Only Tier 2 calls ever enter the confirmation card; Tier 0/1 reads never require approval.
-        proposal = build_proposal(high_risk_calls)
-        decision = interrupt(proposal.to_dict())
-
-        approved = (
-            isinstance(decision, dict)
-            and str(decision.get("decision", "")).strip().lower() == "approve"
-        )
-        if approved:
-            return Command(goto="tools")
-
-        update = await _reject_update(
-            tool_node=tool_node,
-            safe_calls=safe_calls,
-            high_risk_calls=high_risk_calls,
-            decision=decision,
-            config=config,
-        )
-        return Command(goto="agent", update=update)
-
-    builder: StateGraph[AgentState, RunContext, AgentState, AgentState] = StateGraph(
-        AgentState,
+    return create_agent(
+        model=model,
+        tools=tool_list,
+        system_prompt=build_system_prompt(role),
         context_schema=RunContext,
+        middleware=middleware,
+        checkpointer=checkpointer,
     )
-    builder.add_node("agent", agent_node)
-    builder.add_node("tools", tools_node)
-    builder.add_node("approval", approval_node)
-    builder.add_edge(START, "agent")
-    builder.add_conditional_edges(
-        "agent",
-        route_after_agent,
-        {"tools": "tools", "approval": "approval", END: END},
-    )
-    builder.add_edge("tools", "agent")
-    return builder.compile(checkpointer=checkpointer)

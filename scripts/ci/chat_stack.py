@@ -234,9 +234,8 @@ class _ProviderHandler(BaseHTTPRequestHandler):
                 self._send_stream_chunks(
                     self._tool_call_frames(
                         "call_ann_1",
-                        "admin_manage_announcement",
+                        "admin_publish_announcement",
                         {
-                            "action": "create",
                             "title": "CI HITL 公告",
                             "content": "审批通过后写入全站公告。",
                         },
@@ -253,8 +252,8 @@ class _ProviderHandler(BaseHTTPRequestHandler):
                 self._send_stream_chunks(
                     self._tool_call_frames(
                         "call_del_1",
-                        "admin_manage_article",
-                        {"action": "delete", "article_ids": [self.server.draft_article_id]},
+                        "admin_delete_records",
+                        {"resource": "article", "ids": [self.server.draft_article_id]},
                     )
                 )
             else:
@@ -808,7 +807,7 @@ def _verify_backpressure_and_traces(
         r["kind"] == "approval"
         and r["hitl_decision"] == "approve"
         and any(
-            tc["name"] == "admin_manage_announcement" and tc["status"] == "success"
+            tc["name"] == "admin_publish_announcement" and tc["status"] == "success"
             for tc in r["tool_calls"]
         )
         for r in rows
@@ -817,7 +816,7 @@ def _verify_backpressure_and_traces(
         r["kind"] == "approval"
         and r["hitl_decision"] == "reject"
         and any(
-            tc["name"] == "admin_manage_article" and tc["status"] == "rejected"
+            tc["name"] == "admin_delete_records" and tc["status"] == "rejected"
             for tc in r["tool_calls"]
         )
         for r in rows

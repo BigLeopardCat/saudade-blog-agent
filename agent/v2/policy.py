@@ -36,8 +36,7 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_list": RiskTier.TIER_0_READ,
     "iot_list_devices": RiskTier.TIER_0_READ,
     "iot_device_telemetry": RiskTier.TIER_0_READ,
-    # Tier 1 default (direct execution with Idempotency-Key; only destructive/sanction actions
-    # dynamically escalate to Tier 2)
+    # Tier 1 default (direct execution with Idempotency-Key)
     "my_action": RiskTier.TIER_1_LOW_WRITE,
     "my_support": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_article": RiskTier.TIER_1_LOW_WRITE,
@@ -49,8 +48,13 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_manage_gallery": RiskTier.TIER_1_LOW_WRITE,
     "manage_schedule": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
-    # Tier 2 always: site-wide public broadcast / image-gen / hardware-cmd
+    # Tier 2 always: destructive deletions / sanctions / site-wide broadcast / hardware-cmd
+    "my_delete_notifications": RiskTier.TIER_2_HIGH_WRITE,
+    "admin_delete_records": RiskTier.TIER_2_HIGH_WRITE,
+    "admin_sanction_account": RiskTier.TIER_2_HIGH_WRITE,
+    "admin_publish_announcement": RiskTier.TIER_2_HIGH_WRITE,
     "admin_manage_announcement": RiskTier.TIER_2_HIGH_WRITE,
+    "cancel_schedule": RiskTier.TIER_2_HIGH_WRITE,
     "generate_image": RiskTier.TIER_2_HIGH_WRITE,
     "iot_send_command": RiskTier.TIER_2_HIGH_WRITE,
 }
@@ -153,12 +157,17 @@ _TOOL_TITLES: dict[str, str] = {
     "admin_moderate": "内容审核",
     "admin_manage_taxonomy": "分类标签管理",
     "admin_manage_announcement": "公告管理",
+    "admin_publish_announcement": "发布全站公告",
+    "admin_delete_records": "永久删除记录",
+    "admin_sanction_account": "账号风控与角色调整",
     "admin_manage_todo": "待办事项管理",
     "admin_manage_account": "账号权限管理",
     "admin_manage_gallery": "图库相册管理",
     "my_action": "个人操作",
+    "my_delete_notifications": "删除本人通知",
     "my_support": "客服与工单",
     "manage_schedule": "定时任务",
+    "cancel_schedule": "永久取消定时任务",
     "generate_image": "AI 绘图",
     "iot_oled_display": "更新设备 OLED 屏幕",
     "iot_send_command": "下发设备硬件指令",
@@ -199,6 +208,13 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("admin_manage_gallery", "update_metadata"): "更新图片信息",
     ("admin_manage_gallery", "set_article_cover"): "设置文章封面",
     ("admin_manage_gallery", "delete_images"): "删除图库图片",
+    ("admin_sanction_account", "freeze"): "冻结账号",
+    ("admin_sanction_account", "mute"): "禁言账号",
+    ("admin_sanction_account", "set_role"): "调整账号角色",
+    ("admin_publish_announcement", ""): "发布全站公告",
+    ("admin_delete_records", ""): "永久删除",
+    ("my_delete_notifications", ""): "删除本人通知",
+    ("cancel_schedule", ""): "永久取消定时任务",
     ("my_action", "delete_notification"): "删除通知",
     ("manage_schedule", "create"): "新建定时任务",
     ("manage_schedule", "pause"): "暂停定时任务",
@@ -209,12 +225,17 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
 }
 
 _RESOURCE_LABELS: dict[str, str] = {
+    "article": "文章",
     "comment": "评论",
     "guestbook": "河灯留言",
     "quota_request": "额度申请",
     "support_case": "客服工单",
     "category": "分类",
     "tag": "标签",
+    "todo": "待办",
+    "announcement": "公告",
+    "gallery_folder": "相册目录",
+    "gallery_image": "图库图片",
 }
 
 _ROLE_LABELS: dict[str, str] = {
@@ -244,6 +265,13 @@ _RISK_HINTS: dict[tuple[str, str], str] = {
         "若图片正被文章、评论或头像引用将自动拦截；未引用图片将从图库与存储中永久移除"
     ),
     ("admin_manage_gallery", "move"): "将批量调整所选图片所属相册目录，URL 与文章引用保持不变",
+    ("admin_publish_announcement", ""): "将在全站展示该公告",
+    ("admin_delete_records", ""): "目标记录将被永久删除且不可恢复",
+    ("admin_sanction_account", "freeze"): "冻结后该账号无法登录与交互",
+    ("admin_sanction_account", "mute"): "禁言期间无法发表评论或留言",
+    ("admin_sanction_account", "set_role"): "将即时变更该账号的后台访问权限",
+    ("my_delete_notifications", ""): "将永久删除所选本人通知副本",
+    ("cancel_schedule", ""): "取消后该定时任务将被永久移除，不再触发",
     ("generate_image", ""): "将消耗绘图配额生成图片",
     ("manage_schedule", "create"): "将按 Cron 周期持久化执行，并通过站内通知推送提醒或只读简报",
     ("manage_schedule", "cancel"): "取消后该定时任务将被永久移除，不再触发",
@@ -361,7 +389,11 @@ def _build_item_presentation(
     op_label = _ACTION_LABELS.get((tool_name, action)) or (
         _TOOL_TITLES.get(tool_name) or f"外部工具（{tool_name}）"
     )
-    if resource and tool_name in {"admin_moderate", "admin_manage_taxonomy"}:
+    if resource and tool_name in {
+        "admin_moderate",
+        "admin_manage_taxonomy",
+        "admin_delete_records",
+    }:
         verb = op_label.removesuffix("记录").removesuffix("分类或标签")
         op_label = f"{verb}{resource}"
 

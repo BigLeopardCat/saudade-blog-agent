@@ -199,3 +199,116 @@ def test_tool_registry_drives_roles_hitl_steward_and_cards() -> None:
     assert proposal.title == "请确认：永久删除"
     assert proposal.items[0].fields == ({"label": "目标", "value": "#42"},)
     assert reg.estimate_schema_tokens(Role.ADMIN) > 0
+
+
+def test_builtin_schema_token_budget_and_static_risk_separation() -> None:
+    from agent.v2.prompt import build_system_prompt
+    from agent.v2.tools import build_tool_registry
+
+    visitor_reg = build_tool_registry(role=Role.VISITOR)
+    visitor_tokens = (
+        visitor_reg.estimate_schema_tokens(Role.VISITOR)
+        + (len(build_system_prompt(Role.VISITOR)) + 2) // 3
+    )
+    assert visitor_tokens <= 2_500
+
+    admin_reg = build_tool_registry(role=Role.ADMIN)
+    admin_tokens = (
+        admin_reg.estimate_schema_tokens(Role.ADMIN)
+        + (len(build_system_prompt(Role.ADMIN)) + 2) // 3
+    )
+    assert admin_tokens <= 7_000
+    hitl = admin_reg.interrupt_map(Role.ADMIN)
+    assert set(hitl) == {
+        "my_delete_notifications",
+        "admin_delete_records",
+        "admin_sanction_account",
+        "admin_publish_announcement",
+    }
+    # Every Tier 2 built-in tool must be hard-blocked for autonomous Steward execution.
+    for tool_name in hitl:
+        spec = admin_reg.spec_for(tool_name)
+        assert spec is not None and spec.autonomy is AutonomyLevel.NEVER
+
+
+@pytest.mark.anyio
+async def test_tool_call_id_idempotency_and_hitl_edit_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "agent_assertion_secret", _SECRET)
+    seen_writes: list[tuple[str, str | None, bytes]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_writes.append(
+            (request.url.path, request.headers.get("Idempotency-Key"), request.content)
+        )
+        return httpx.Response(200, json={"ok": True, "data": {"affected": 1}})
+
+    model = _RecordingModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_ann_edit_1",
+                        "name": "admin_publish_announcement",
+                        "args": {"title": "原草稿标题", "content": "原正文"},
+                    }
+                ],
+            ),
+            AIMessage(content="已按修改后的标题发布公告。"),
+        ]
+    )
+    saver = MemorySaver()
+    store = InMemoryRunStore()
+    slots = ChatSlotPool(4)
+    client = BlogV1Client(base_url="http://mock.local", transport=httpx.MockTransport(_handler))
+    runtime = V2Runtime(
+        model_factory=lambda: model,
+        checkpointer=saver,
+        client=client,
+        semantic_search=lambda _q, _lim: [],
+        run_store=store,
+        slot_pool=slots,
+    )
+    app = create_app()
+    app.state.chat_slots = slots
+    app.state.v2_runtime = runtime
+    app.state.runtime = runtime
+    app.state.run_manager = runtime.run_manager
+    headers = {"X-Agent-Assertion": _sign(uid=1, role="admin")}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        r1 = await http.post(
+            "/v1/threads/u1:c88/runs",
+            json={"message": "发一条公告"},
+            headers=headers,
+        )
+        run1_id = r1.json()["run"]["run_id"]
+        interrupted = await _wait_terminal(http, run1_id, headers)
+        assert interrupted["status"] == "interrupted"
+        proposal_id = interrupted["proposal_id"]
+
+        r2 = await http.post(
+            f"/v1/runs/{run1_id}/resume",
+            json={
+                "proposal_id": proposal_id,
+                "decision": "edit",
+                "edited_action": {
+                    "name": "admin_publish_announcement",
+                    "args": {"title": "修正后的正式标题", "content": "修正正文"},
+                },
+            },
+            headers=headers,
+        )
+        assert r2.status_code == 202
+        done = await _wait_terminal(http, r2.json()["run"]["run_id"], headers)
+        assert done["status"] == "succeeded"
+
+    await runtime.aclose()
+    assert len(seen_writes) == 1
+    path, idem_key, body = seen_writes[0]
+    assert path == "/api/v1/admin/announcements"
+    assert idem_key is not None and "call_ann_edit_1" in idem_key
+    assert "修正后的正式标题".encode() in body

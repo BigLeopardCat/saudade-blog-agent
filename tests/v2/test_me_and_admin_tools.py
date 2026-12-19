@@ -16,9 +16,9 @@ from agent.v2.tools.me import build_me_tools
 def test_static_tool_counts_per_role() -> None:
     assert len(tools_for_role(Role.ZAKO)) == 0
     assert len(tools_for_role(Role.VISITOR)) == 4
-    assert len(tools_for_role(Role.USER)) == 8
-    assert len(tools_for_role(Role.ADMIN)) == 20
-    assert len(tools_for_role(Role.SUPERADMIN)) == 20
+    assert len(tools_for_role(Role.USER)) == 9
+    assert len(tools_for_role(Role.ADMIN)) == 23
+    assert len(tools_for_role(Role.SUPERADMIN)) == 23
     # Verify zero dynamic `load_*` fake tools exist in any role.
     for role in (Role.VISITOR, Role.USER, Role.ADMIN):
         names = [t.name for t in tools_for_role(role)]
@@ -217,7 +217,7 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
     )
     assert "影响 1 篇文章" in pin
 
-    mute = await tools["admin_manage_account"].ainvoke(
+    mute = await tools["admin_sanction_account"].ainvoke(
         {"user_id": 9, "action": "mute", "duration_hours": 24}, config=cfg
     )
     assert "用户 #9" in mute
@@ -459,14 +459,14 @@ async def test_admin_gallery_tools_and_hitl_policy() -> None:
     )
     assert "文章 #42" in cover and "图片 #15" in cover
 
-    deleted = await admin_tools["admin_manage_gallery"].ainvoke(
-        {"action": "delete_images", "image_ids": [15]}, config=cfg
+    deleted = await admin_tools["admin_delete_records"].ainvoke(
+        {"resource": "gallery_image", "ids": [15]}, config=cfg
     )
     assert "清理队列" in deleted
     assert all(idem is not None for m, _, idem in seen if m == "POST")
     await client.aclose()
 
-    # Policy: non-destructive gallery ops stay Tier 1; deletions escalate to Tier 2.
+    # Policy: non-destructive gallery ops stay Tier 1; deletions use Tier 2 admin_delete_records.
     assert (
         classify_risk("admin_manage_gallery", {"action": "create_folder", "name": "旅行"})
         is RiskTier.TIER_1_LOW_WRITE
@@ -482,11 +482,11 @@ async def test_admin_gallery_tools_and_hitl_policy() -> None:
         is RiskTier.TIER_1_LOW_WRITE
     )
     assert (
-        classify_risk("admin_manage_gallery", {"action": "delete_images", "image_ids": [15]})
+        classify_risk("admin_delete_records", {"resource": "gallery_image", "ids": [15]})
         is RiskTier.TIER_2_HIGH_WRITE
     )
     assert (
-        classify_risk("admin_manage_gallery", {"action": "delete_folder", "folder_id": 7})
+        classify_risk("admin_delete_records", {"resource": "gallery_folder", "ids": [7]})
         is RiskTier.TIER_2_HIGH_WRITE
     )
     proposal = build_proposal(

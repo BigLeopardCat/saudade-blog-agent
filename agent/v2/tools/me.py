@@ -12,6 +12,12 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
+from agent.v2.middleware import current_tool_call_id
+
+
+def _sanitize_key_part(raw: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch in "-_:" else "_" for ch in raw.strip())
+    return cleaned[:64]
 
 
 def make_idempotency_key(
@@ -20,7 +26,14 @@ def make_idempotency_key(
     *,
     payload: Any = None,
 ) -> str:
-    """Create a deterministic ASCII Idempotency-Key (8..128 chars) per LangGraph step."""
+    """Create a deterministic ASCII Idempotency-Key (8..128 chars).
+
+    Prefers the active LangGraph `tool_call_id` (stable across HITL resume and retries),
+    falling back to checkpoint/step hashing for direct unit-test calls outside a graph.
+    """
+    call_id = current_tool_call_id()
+    if call_id:
+        return f"v2-{_sanitize_key_part(action)}-{_sanitize_key_part(call_id)}"[:120]
     cfg = config or {}
     configurable = cfg.get("configurable") or {}
     metadata = cfg.get("metadata") or {}
@@ -64,25 +77,21 @@ class MyActionArgs(BaseModel):
         "unfavorite",
         "mark_notifications_read",
         "mark_messages_read",
-        "delete_notification",
         "apply_quota",
     ] = Field(
         ...,
         description=(
-            "个人操作：favorite/unfavorite（收藏/取消收藏文章，ids 传文章编号）、"
-            "mark_notifications_read/mark_messages_read（标记已读，ids 留空表示全部已读）、"
-            "apply_quota（申请重置对话额度，可用 reason 说明理由）、"
-            "delete_notification（永久删除本人通知副本，高危操作将自动弹出确认卡）。"
+            "个人低风险操作：favorite/unfavorite（收藏文章）、"
+            "mark_notifications_read/mark_messages_read（标已读，ids 留空为全读）、"
+            "apply_quota（申请重置对话额度，可选填 reason）。"
         ),
     )
-    ids: list[int] = Field(
-        default_factory=list,
-        description="目标编号列表（收藏填文章 ID，通知/私信填消息 ID）。",
-    )
-    reason: str = Field(
-        default="",
-        description="apply_quota 时的申请理由（可选，最多 500 字）。",
-    )
+    ids: list[int] = Field(default_factory=list, description="目标编号列表（文章或消息 ID）。")
+    reason: str = Field(default="", description="apply_quota 时的申请理由（可选）。")
+
+
+class MyDeleteNotificationsArgs(BaseModel):
+    ids: list[int] = Field(..., min_length=1, description="要永久删除的本人通知编号列表。")
 
 
 class MySupportArgs(BaseModel):
@@ -596,7 +605,6 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
             "unfavorite",
             "mark_notifications_read",
             "mark_messages_read",
-            "delete_notification",
             "apply_quota",
         ],
         config: RunnableConfig,
@@ -605,6 +613,14 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
     ) -> str:
         return await _run_my_action(
             client, action=action, ids=ids or [], reason=reason, config=config
+        )
+
+    async def my_delete_notifications(
+        ids: list[int],
+        config: RunnableConfig,
+    ) -> str:
+        return await _run_my_action(
+            client, action="delete_notification", ids=ids, reason="", config=config
         )
 
     async def my_support(
@@ -655,8 +671,14 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=my_action,
             name="my_action",
-            description="执行个人操作：收藏/取消收藏文章、标通知/私信已读、申请重置对话额度，或删除本人通知。",
+            description="执行个人常规操作：收藏/取消收藏文章、标通知/私信已读、申请重置对话额度。",
             args_schema=MyActionArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine=my_delete_notifications,
+            name="my_delete_notifications",
+            description="永久删除本人的站内通知副本（高危操作，自动弹确认卡）。",
+            args_schema=MyDeleteNotificationsArgs,
         ),
         StructuredTool.from_function(
             coroutine=my_support,

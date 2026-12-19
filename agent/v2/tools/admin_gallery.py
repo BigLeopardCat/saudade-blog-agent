@@ -15,61 +15,31 @@ from agent.v2.tools.me import make_idempotency_key
 class AdminManageGalleryArgs(BaseModel):
     action: Literal[
         "create_folder",
-        "delete_folder",
         "move",
         "favorite",
         "update_metadata",
         "set_article_cover",
-        "delete_images",
     ] = Field(
         ...,
         description=(
-            "图库管理动作：create_folder（新建相册目录）、delete_folder（删除空目录，需确认）、"
-            "move（移动图片到目录，folder_id=0 表示未分类）、favorite（收藏/取消收藏）、"
-            "update_metadata（修改单张图片名称/简介/目录/收藏）、set_article_cover（设为文章封面）、"
-            "delete_images（删除未被文章/评论/头像引用的图片，需确认）。"
+            "图库常规整理：create_folder（建目录）、move（移图片，folder_id=0 为未分类）、"
+            "favorite（收藏）、update_metadata（改名/简介）、set_article_cover（设封面）。"
         ),
     )
     image_ids: list[int] = Field(
-        default_factory=list,
-        description="批量或单张图片编号列表（move/favorite/delete_images 时使用）。",
+        default_factory=list, description="批量图片编号（move/favorite）。"
     )
-    image_id: int | None = Field(
-        default=None,
-        gt=0,
-        description="单张图片编号（update_metadata/set_article_cover 时使用）。",
-    )
-    folder_id: int | None = Field(
-        default=None,
-        ge=0,
-        description=(
-            "目标相册目录编号（move/update_metadata 时 0 表示未分类；delete_folder 时必填 >0）。"
-        ),
-    )
-    parent_id: int = Field(
-        default=0,
-        ge=0,
-        description="create_folder 时的父目录编号（0 表示顶层目录）。",
-    )
-    name: str = Field(default="", description="create_folder 时必填的相册目录名称。")
-    display_name: str = Field(default="", description="update_metadata 时的新显示名称。")
-    description: str | None = Field(
-        default=None,
-        description="update_metadata 时的图片简介/备注（传空字符串可清空）。",
-    )
-    is_favorite: bool | None = Field(
-        default=None,
-        description="favorite 或 update_metadata 时是否收藏（true/false）。",
-    )
+    image_id: int | None = Field(default=None, gt=0, description="单张图片编号。")
+    folder_id: int | None = Field(default=None, ge=0, description="目标目录 ID（0=未分类）。")
+    parent_id: int = Field(default=0, ge=0, description="父目录 ID（0=顶层）。")
+    name: str = Field(default="", description="新建目录名称。")
+    display_name: str = Field(default="", description="图片显示名称。")
+    description: str | None = Field(default=None, description="图片简介（空串清空）。")
+    is_favorite: bool | None = Field(default=None, description="是否收藏。")
     article_id: int | None = Field(
-        default=None,
-        gt=0,
-        description="set_article_cover 时必填的目标文章编号。",
+        default=None, gt=0, description="文章编号（set_article_cover）。"
     )
-    fit: Literal["cover", "contain"] = Field(
-        default="cover",
-        description="set_article_cover 时的封面裁切模式（cover 或 contain）。",
-    )
+    fit: Literal["cover", "contain"] = Field(default="cover", description="封面裁切模式。")
 
 
 def _parse_gallery_status(status: str) -> dict[str, Any]:
@@ -298,12 +268,10 @@ def build_admin_gallery_tools(client: BlogV1Client) -> list[BaseTool]:
     async def admin_manage_gallery(
         action: Literal[
             "create_folder",
-            "delete_folder",
             "move",
             "favorite",
             "update_metadata",
             "set_article_cover",
-            "delete_images",
         ],
         config: RunnableConfig,
         image_ids: list[int] | None = None,
@@ -338,8 +306,8 @@ def build_admin_gallery_tools(client: BlogV1Client) -> list[BaseTool]:
             coroutine=admin_manage_gallery,
             name="admin_manage_gallery",
             description=(
-                "管理图床与相册：新建目录、移动图片、收藏、改名写简介、设为文章封面均直接执行；"
-                "删除图片（自动校验不被文章/评论/头像引用）与删除空目录将弹出确认卡。"
+                "常规图库整理：建相册目录、移动图片、收藏、改名写简介、设文章封面"
+                "（删除请用 admin_delete_records）。"
             ),
             args_schema=AdminManageGalleryArgs,
         ),

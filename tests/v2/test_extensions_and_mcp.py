@@ -47,7 +47,7 @@ def test_extension_registry_toggle_and_role_isolation() -> None:
     assert enabled.tools_for(Role.VISITOR, client) == []
     assert enabled.tools_for(Role.ZAKO, client) == []
     admin_ext = enabled.tools_for(Role.ADMIN, client)
-    assert [t.name for t in admin_ext] == ["manage_schedule"]
+    assert [t.name for t in admin_ext] == ["manage_schedule", "cancel_schedule"]
     assert classify_risk("manage_schedule", {"action": "list"}) is RiskTier.TIER_0_READ
     assert classify_risk("manage_schedule", {"action": "create"}) is RiskTier.TIER_1_LOW_WRITE
     assert classify_risk("manage_schedule", {"action": "cancel"}) is RiskTier.TIER_2_HIGH_WRITE

@@ -19,8 +19,8 @@ from agent.v2.client import BlogV1Client
 from agent.v2.state import Role, resolve_caller_uid
 from config.settings import settings
 
-ScheduleAction = Literal["list", "create", "pause", "resume", "cancel", "trigger"]
-ScheduleDispatcher = Callable[[ScheduleAction, str, str, str, str], Awaitable[str]]
+ScheduleAction = Literal["list", "create", "pause", "resume", "trigger"]
+ScheduleDispatcher = Callable[[str, str, str, str, str], Awaitable[str]]
 
 _KIND_LABELS: dict[str, str] = {
     "reminder": "定时提醒",
@@ -33,31 +33,27 @@ class ManageScheduleArgs(BaseModel):
     action: ScheduleAction = Field(
         ...,
         description=(
-            "定时任务操作：list（查看列表）、create（新建定时任务）、pause（暂停）、"
-            "resume（恢复）、cancel（取消删除）、trigger（立即试跑一次）。"
+            "定时任务常规操作：list/create/pause/resume/trigger"
+            "（取消请用 cancel_schedule）。"
         ),
     )
     name: str = Field(default="", description="create 时的任务名称（不超过 60 字）。")
     cron: str = Field(
-        default="",
-        description=(
-            "create 时的 5 段 Cron 表达式（Asia/Shanghai，最小间隔 5 分钟，如 `0 9 * * *`）。"
-        ),
+        default="", description="5 段 Cron 表达式（Asia/Shanghai，最小间隔 5 分钟）。"
     )
     kind: ScheduleKind = Field(
         default="reminder",
-        description=(
-            "create 时的任务类型：reminder（准点站内提醒）、site_digest（站点运营与健康巡检简报）、"
-            "custom_brief（带自定义巡检说明的站点简报）。"
-        ),
+        description="任务类型：reminder/site_digest/custom_brief。",
     )
-    task_prompt: str = Field(
-        default="",
-        description="create 时的提醒正文或后台巡检关注点说明。",
-    )
+    task_prompt: str = Field(default="", description="提醒正文或巡检关注点。")
     schedule_id: str = Field(
-        default="",
-        description="pause/resume/cancel/trigger 时的任务编号（以 `sc_` 开头）。",
+        default="", description="pause/resume/trigger 时的任务编号（sc_ 开头）。"
+    )
+
+
+class CancelScheduleArgs(BaseModel):
+    schedule_id: str = Field(
+        ..., min_length=3, description="要永久取消的定时任务编号（sc_ 开头）。"
     )
 
 
@@ -85,7 +81,7 @@ async def _dispatch_via_service(
     service: DbosSchedulerService,
     *,
     owner_id: int,
-    action: ScheduleAction,
+    action: str,
     name: str,
     cron: str,
     kind: ScheduleKind,
@@ -174,16 +170,41 @@ class SchedulerExtension:
                 return "定时任务服务未就绪。"
             return await dispatcher(action, name, cron, task_prompt, schedule_id)
 
+        async def cancel_schedule(
+            schedule_id: str,
+            config: RunnableConfig,
+        ) -> str:
+            if service is not None:
+                return await _dispatch_via_service(
+                    service,
+                    owner_id=_caller_uid(config),
+                    action="cancel",
+                    name="",
+                    cron="",
+                    kind="reminder",
+                    task_prompt="",
+                    schedule_id=schedule_id,
+                )
+            if dispatcher is None:
+                return "定时任务服务未就绪。"
+            return await dispatcher("cancel", "", "", "", schedule_id)
+
         return [
             StructuredTool.from_function(
                 coroutine=manage_schedule,
                 name="manage_schedule",
                 description=(
-                    "管理管理员的 DBOS 后台定时提醒与巡检简报（查看/新建/暂停/恢复/试跑直接执行，"
-                    "取消删除将弹确认卡；仅推送站内通知，不自动执行破坏性写操作）。"
+                    "管理 DBOS 定时提醒与巡检简报（查看/新建/暂停/恢复/试跑；"
+                    "取消请用 cancel_schedule）。"
                 ),
                 args_schema=ManageScheduleArgs,
-            )
+            ),
+            StructuredTool.from_function(
+                coroutine=cancel_schedule,
+                name="cancel_schedule",
+                description="永久取消并删除指定的 DBOS 后台定时任务（高危，弹确认卡）。",
+                args_schema=CancelScheduleArgs,
+            ),
         ]
 
 

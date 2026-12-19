@@ -89,8 +89,8 @@ def test_eval_runner_executes_tier1_and_tier2_hitl_offline() -> None:
                 tool_calls=[
                     {
                         "id": "call_del",
-                        "name": "admin_manage_article",
-                        "args": {"action": "delete", "article_ids": [103]},
+                        "name": "admin_delete_records",
+                        "args": {"resource": "article", "ids": [103]},
                     }
                 ],
             ),

@@ -182,9 +182,9 @@ class ToolRegistry:
         )
 
     def estimate_schema_tokens(self, role: Role) -> int:
-        """Conservative token estimate (~2 chars/token for mixed Chinese+JSON schemas)."""
+        """Estimate tool schema tokens (~3 chars/token for mixed ASCII JSON + Chinese)."""
         tools = self.tools_for_role(role)
         if not tools:
             return 0
         raw = json.dumps([convert_to_openai_tool(t) for t in tools], ensure_ascii=False)
-        return (len(raw) + 1) // 2
+        return (len(raw) + 2) // 3

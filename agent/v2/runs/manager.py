@@ -14,9 +14,15 @@ from typing import Any, Literal, Protocol
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.types import Command, StreamMode
+from langgraph.types import StreamMode
 
-from agent.v2.graph import build_abandoned_tool_messages, find_dangling_tool_calls
+from agent.v2.graph import (
+    build_abandoned_tool_messages,
+    build_hitl_resume_command,
+    count_interrupt_actions,
+    find_dangling_tool_calls,
+    format_interrupt_proposal,
+)
 from agent.v2.runs.models import (
     ActiveRunConflictError,
     ActorKind,
@@ -139,6 +145,28 @@ async def _heal_dangling_if_needed(
     return {**graph_input, "messages": [*repair, *graph_input["messages"]]}
 
 
+def _extract_tool_node_events(
+    node_update: dict[str, Any],
+    exec_state: _RunExecutionState,
+) -> list[tuple[str, dict[str, Any]]]:
+    events: list[tuple[str, dict[str, Any]]] = []
+    for msg in node_update.get("messages", []):
+        if not isinstance(msg, ToolMessage):
+            continue
+        events.append(
+            ("tool_end", {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status})
+        )
+        action = msg.artifact.get("client_action") if isinstance(msg.artifact, dict) else None
+        if isinstance(action, dict):
+            exec_state.client_actions.append(action)
+            events.append(("client_action", action))
+    for action in node_update.get("client_actions", []):
+        if isinstance(action, dict):
+            exec_state.client_actions.append(action)
+            events.append(("client_action", action))
+    return events
+
+
 def _extract_update_events(
     data: dict[str, Any],
     exec_state: _RunExecutionState,
@@ -146,7 +174,7 @@ def _extract_update_events(
     if "__interrupt__" in data:
         interrupts = data["__interrupt__"]
         raw = interrupts[0].value if interrupts else {}
-        proposal = dict(raw) if isinstance(raw, dict) else {}
+        proposal = format_interrupt_proposal(raw)
         if not proposal.get("proposal_id"):
             proposal["proposal_id"] = f"prop_{uuid.uuid4().hex[:16]}"
         exec_state.proposal = proposal
@@ -154,29 +182,17 @@ def _extract_update_events(
         return [("approval_request", proposal)]
 
     events: list[tuple[str, dict[str, Any]]] = []
-    agent_update = data.get("agent")
+    agent_update = data.get("agent") or data.get("model")
     if isinstance(agent_update, dict):
         for msg in agent_update.get("messages", []):
             for call in getattr(msg, "tool_calls", []) or []:
                 events.append(
                     ("tool_start", {"call_id": call.get("id"), "tool": call.get("name")})
                 )
-    for node_name in ("tools", "approval"):
+    for node_name in ("tools", "approval", "HumanInTheLoopMiddleware.after_model"):
         node_update = data.get(node_name)
-        if not isinstance(node_update, dict):
-            continue
-        for msg in node_update.get("messages", []):
-            if isinstance(msg, ToolMessage):
-                events.append(
-                    (
-                        "tool_end",
-                        {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status},
-                    )
-                )
-        for action in node_update.get("client_actions", []):
-            if isinstance(action, dict):
-                exec_state.client_actions.append(action)
-                events.append(("client_action", action))
+        if isinstance(node_update, dict):
+            events.extend(_extract_tool_node_events(node_update, exec_state))
     return events
 
 
@@ -271,7 +287,7 @@ class RunManager:
             if (
                 isinstance(chunk, AIMessage)
                 and isinstance(metadata, dict)
-                and metadata.get("langgraph_node") == "agent"
+                and metadata.get("langgraph_node") in {"agent", "model"}
                 and isinstance(chunk.content, str)
                 and chunk.content
             ):
@@ -594,8 +610,26 @@ class RunManager:
             if slot_lease is not None:
                 slot_lease.release()
             raise
-        resume_cmd: Command[Any] = Command(
-            resume={"decision": req.decision, "feedback": req.feedback or ""}
+        action_count = 1
+        graph = self._graph_builder(caller)
+        aget_state = getattr(graph, "aget_state", None)
+        if callable(aget_state):
+            try:
+                snapshot = await aget_state(_build_run_config(parent.thread_id))
+                tasks = getattr(snapshot, "tasks", None) or ()
+                for task in tasks:
+                    interrupts = getattr(task, "interrupts", None) or ()
+                    if interrupts:
+                        raw_val = getattr(interrupts[0], "value", None)
+                        action_count = count_interrupt_actions(raw_val)
+                        break
+            except Exception:  # noqa: BLE001
+                action_count = 1
+        resume_cmd = build_hitl_resume_command(
+            req.decision,
+            count=action_count,
+            feedback=req.feedback or "",
+            edited_action=req.edited_action,
         )
         self._spawn_run_task(
             stored,

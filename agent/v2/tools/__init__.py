@@ -1,13 +1,10 @@
-"""Static, role-scoped tool registry for Saudade Agent v2.
+"""Static, role-scoped tool registry for Saudade Agent v2.1 (ADR-0041).
 
-Total built-in tools:
+Total built-in tools (split cleanly by static risk boundary):
 - Zako:    0
 - Visitor: 4 (search_articles, read_article, browse_site, page_action)
-- User:    8 (+ my_inbox, my_activity, my_action, my_support)
-- Admin:  20 (+ 12 consolidated admin tools)
-
-No `load_*_info_tools` dynamic loaders: every role receives a fixed, stable prefix
-to maximize KV Prompt Cache reuse on deepseek-v4.1-flash.
+- User:    9 (+ my_inbox, my_activity, my_action, my_delete_notifications, my_support)
+- Admin:  23 (+ 14 consolidated admin tools: 4 reads, 7 Tier 1 writes, 3 Tier 2 high-impact)
 """
 
 from __future__ import annotations
@@ -18,10 +15,9 @@ from typing import Any
 from langchain_core.tools import BaseTool
 
 from agent.v2.client import BlogV1Client
+from agent.v2.registry import ToolRegistry
 from agent.v2.state import Role
-from agent.v2.tools.admin import build_admin_tools
-from agent.v2.tools.me import build_me_tools
-from agent.v2.tools.public import build_public_tools
+from agent.v2.tools.catalog import build_tool_registry
 
 
 def tools_for_role(
@@ -33,18 +29,14 @@ def tools_for_role(
     iot_enabled: bool | None = None,
 ) -> list[BaseTool]:
     """Return the fixed tool menu authorized for `role`."""
-    if role is Role.ZAKO:
-        return []
-    http_client = client or BlogV1Client()
-    tools: list[BaseTool] = build_public_tools(
-        http_client,
+    registry = build_tool_registry(
         role=role,
-        iot_enabled=iot_enabled,
+        client=client,
         semantic_search=semantic_search,
+        extra_tools=extra_tools,
+        iot_enabled=iot_enabled,
     )
-    if role.is_authenticated:
-        tools.extend(build_me_tools(http_client))
-    if role.is_admin:
-        tools.extend(build_admin_tools(http_client))
-    tools.extend(extra_tools)
-    return tools
+    return registry.tools_for_role(role)
+
+
+__all__ = ["ToolRegistry", "build_tool_registry", "tools_for_role"]

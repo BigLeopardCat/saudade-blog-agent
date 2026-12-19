@@ -107,10 +107,10 @@ class TurnTrace:
         if "__interrupt__" in data:
             self._record_interrupt(data["__interrupt__"])
             return
-        agent_update = data.get("agent")
+        agent_update = data.get("agent") or data.get("model")
         if isinstance(agent_update, dict):
             self._record_agent_update(agent_update)
-        for node_name in ("tools", "approval"):
+        for node_name in ("tools", "approval", "HumanInTheLoopMiddleware.after_model"):
             node_update = data.get(node_name)
             if isinstance(node_update, dict):
                 self._record_tool_update(node_name, node_update)
@@ -120,11 +120,18 @@ class TurnTrace:
         self.status = "interrupted"
         proposal = interrupts[0].value if interrupts else {}
         if isinstance(proposal, dict):
-            self.hitl_tools.extend(
-                str(item.get("tool") or "")
-                for item in proposal.get("items", [])
-                if isinstance(item, dict)
-            )
+            if isinstance(proposal.get("items"), list):
+                self.hitl_tools.extend(
+                    str(item.get("tool") or "")
+                    for item in proposal["items"]
+                    if isinstance(item, dict)
+                )
+            elif isinstance(proposal.get("action_requests"), list):
+                self.hitl_tools.extend(
+                    str(req.get("name") or "")
+                    for req in proposal["action_requests"]
+                    if isinstance(req, dict)
+                )
 
     def _accumulate_billing(self, msg: AIMessage) -> None:
         billing = _extract_billing(msg)
@@ -167,9 +174,8 @@ class TurnTrace:
     def _resolve_tool_status(self, node_name: str, msg: ToolMessage) -> str:
         raw = str(msg.status or "success")
         if (
-            node_name == "approval"
+            node_name in {"approval", "HumanInTheLoopMiddleware.after_model"}
             and self.hitl_decision == "reject"
-            and raw == "error"
             and isinstance(msg.content, str)
             and msg.content.startswith(_REJECT_PREFIX)
         ):

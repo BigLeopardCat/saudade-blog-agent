@@ -121,8 +121,9 @@ class ResumeRunRequest(BaseModel):
     """Body for `POST /v1/runs/{run_id}/resume`."""
 
     proposal_id: str = Field(..., min_length=1, max_length=64)
-    decision: Literal["approve", "reject"]
+    decision: Literal["approve", "edit", "reject"]
     feedback: str | None = Field(default=None, max_length=2000)
+    edited_action: dict[str, Any] | None = None
 
 
 class RewindThreadRequest(BaseModel):

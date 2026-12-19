@@ -177,9 +177,7 @@ async def test_scheduler_service_owner_isolation_and_tool_dispatch() -> None:
 
     # Owner 2 cannot see or mutate owner 1's schedule.
     assert await service.list_for_owner(2) == []
-    denied = await tools["manage_schedule"].ainvoke(
-        {"action": "cancel", "schedule_id": sid}, config=cfg_owner2
-    )
+    denied = await tools["cancel_schedule"].ainvoke({"schedule_id": sid}, config=cfg_owner2)
     assert "未找到" in denied
 
     listed = await tools["manage_schedule"].ainvoke({"action": "list"}, config=cfg_owner1)
@@ -200,18 +198,16 @@ async def test_scheduler_service_owner_isolation_and_tool_dispatch() -> None:
     )
     assert "立即触发" in triggered and backend.triggered == [sid]
 
-    cancelled = await tools["manage_schedule"].ainvoke(
-        {"action": "cancel", "schedule_id": sid}, config=cfg_owner1
-    )
+    cancelled = await tools["cancel_schedule"].ainvoke({"schedule_id": sid}, config=cfg_owner1)
     assert "已取消" in cancelled
     assert await service.list_for_owner(1) == []
 
     # Policy check: list is Tier 0, create/pause/resume/trigger execute directly (Tier 1),
-    # and permanent cancel requires Tier 2 HITL.
+    # and permanent cancel (`cancel_schedule`) requires Tier 2 HITL.
     assert classify_risk("manage_schedule", {"action": "list"}) is RiskTier.TIER_0_READ
     for act in ("create", "pause", "resume", "trigger"):
         assert classify_risk("manage_schedule", {"action": act}) is RiskTier.TIER_1_LOW_WRITE
-    assert classify_risk("manage_schedule", {"action": "cancel"}) is RiskTier.TIER_2_HIGH_WRITE
+    assert classify_risk("cancel_schedule", {"schedule_id": sid}) is RiskTier.TIER_2_HIGH_WRITE
 
     proposal = build_proposal(
         [

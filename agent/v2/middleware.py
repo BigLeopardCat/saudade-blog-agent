@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
-from langchain_core.messages import AnyMessage, HumanMessage
+from langchain.tools.tool_node import ToolCallRequest
+from langchain_core.messages import AnyMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
 
 from agent.v2.state import RunContext
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
+_current_tool_call_id: ContextVar[str] = ContextVar("v2_tool_call_id", default="")
+
+
+def current_tool_call_id() -> str:
+    """Return the active LangGraph `tool_call_id` inside a tool invocation, or empty string."""
+    return _current_tool_call_id.get()
 
 
 def build_ephemeral_prefix(ctx: RunContext) -> str:
@@ -105,3 +114,31 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
             updated = inject_ephemeral_context(request.messages, ctx)
             request = request.override(messages=updated)
         return await handler(request)
+
+
+class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
+    """Exposes the active `tool_call_id` via ContextVar for deterministic Idempotency-Keys."""
+
+    def wrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
+    ) -> ToolMessage | Command[Any]:
+        call_id = str(request.tool_call.get("id") or "").strip()
+        token = _current_tool_call_id.set(call_id)
+        try:
+            return handler(request)
+        finally:
+            _current_tool_call_id.reset(token)
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        call_id = str(request.tool_call.get("id") or "").strip()
+        token = _current_tool_call_id.set(call_id)
+        try:
+            return await handler(request)
+        finally:
+            _current_tool_call_id.reset(token)

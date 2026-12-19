@@ -9,6 +9,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
+from agent.v2.tools.admin_destructive import build_admin_destructive_tools
 from agent.v2.tools.admin_gallery import build_admin_gallery_tools, fetch_admin_gallery
 from agent.v2.tools.admin_reports import build_admin_report_tools
 from agent.v2.tools.me import make_idempotency_key
@@ -49,91 +50,64 @@ class AdminListArgs(BaseModel):
 
 
 class AdminManageArticleArgs(BaseModel):
-    action: Literal["publish", "unpublish", "pin", "unpin", "set_tags", "delete"] = Field(
-        ..., description="文章管理动作。"
+    action: Literal["publish", "unpublish", "pin", "unpin", "set_tags"] = Field(
+        ..., description="文章状态动作（删除请用 admin_delete_records）。"
     )
     article_ids: list[int] = Field(..., min_length=1, description="目标文章编号列表。")
-    tags: list[str] | None = Field(default=None, description="set_tags 时传入标签名称列表。")
-    category_id: int | None = Field(default=None, description="可选同时更新的分类 ID。")
+    tags: list[str] | None = Field(default=None, description="set_tags 时的标签名称列表。")
+    category_id: int | None = Field(default=None, description="可选分类 ID。")
 
 
 class AdminEditArticleArgs(BaseModel):
     action: Literal["create_draft", "update_article"] = Field(
-        ...,
-        description=(
-            "文章编辑动作：create_draft（新建非公开草稿）或 update_article（更新已有文章内容）。"
-        ),
+        ..., description="create_draft（新建非公开草稿）或 update_article（更新文章）。"
     )
-    article_id: int | None = Field(
-        default=None,
-        gt=0,
-        description="update_article 时必填的文章编号。",
-    )
-    title: str = Field(
-        default="", description="文章标题（create_draft 必填，update_article 可选）。"
-    )
-    description: str = Field(default="", description="文章摘要/简介（可选）。")
-    content: str = Field(
-        default="",
-        description="Markdown 正文（create_draft 必填，update_article 传修改后的完整正文）。",
-    )
+    article_id: int | None = Field(default=None, gt=0, description="update_article 必填文章编号。")
+    title: str = Field(default="", description="文章标题。")
+    description: str = Field(default="", description="文章摘要（可选）。")
+    content: str = Field(default="", description="Markdown 正文。")
     category_id: int | None = Field(default=None, gt=0, description="可选分类 ID。")
     tags: list[str] | None = Field(default=None, description="可选已有标签名称列表。")
 
 
 class AdminModerateArgs(BaseModel):
     resource: Literal["comment", "guestbook", "quota_request", "support_case"] = Field(
-        ...,
-        description="处理对象类型：comment（评论）、guestbook（河灯留言）、quota_request（额度申请）、support_case（客服工单）。",
+        ..., description="处理对象：comment/guestbook/quota_request/support_case。"
     )
-    action: Literal["approve", "reject", "delete", "reply", "resolve", "reopen", "detail"] = Field(
+    action: Literal["approve", "reject", "reply", "resolve", "reopen", "detail"] = Field(
         ...,
-        description=(
-            "操作动作：评论/留言用 approve/reject/delete；额度申请用 approve/reject；"
-            "客服工单用 detail/reply/resolve/reopen。"
-        ),
+        description="动作：评论/留言/额度用 approve/reject；工单用 detail/reply/resolve/reopen。",
     )
     ids: list[int] = Field(..., min_length=1, description="记录编号列表。")
-    reason: str = Field(default="", description="reject 时的驳回理由，或工单 reply 的回复内容。")
-    reply_text: str = Field(default="", description="support_case 执行 reply 时的回复正文。")
+    reason: str = Field(default="", description="驳回理由或工单回复正文。")
+    reply_text: str = Field(default="", description="support_case 回复正文。")
 
 
 class AdminManageTaxonomyArgs(BaseModel):
     resource: Literal["category", "tag"] = Field(..., description="分类或标签。")
-    action: Literal["create", "delete"] = Field(..., description="创建或删除。")
-    name: str = Field(default="", description="create 时必填的名称。")
-    target_id: int | None = Field(default=None, description="delete 时必填的编号。")
-    parent_id: int | None = Field(default=None, description="创建二级标签时可选父标签 ID。")
+    name: str = Field(..., min_length=1, description="新建的分类或标签名称。")
+    parent_id: int | None = Field(default=None, description="二级标签可选父标签 ID。")
     color: str = Field(default="", description="可选显示颜色。")
 
 
-class AdminManageAnnouncementArgs(BaseModel):
-    action: Literal["create", "delete"] = Field(..., description="发布或删除公告。")
-    title: str = Field(default="", description="create 时的公告标题。")
-    content: str = Field(default="", description="create 时的公告正文。")
-    ids: list[int] = Field(default_factory=list, description="delete 时的公告编号列表。")
-
-
 class AdminManageTodoArgs(BaseModel):
-    action: Literal["create", "complete", "reopen", "reschedule", "delete"] = Field(
-        ..., description="待办操作：新建、完成、重开、改期或删除。"
+    action: Literal["create", "complete", "reopen", "reschedule"] = Field(
+        ..., description="待办常规操作（删除请用 admin_delete_records）。"
     )
     text: str = Field(default="", description="create 时的待办内容。")
     todo_id: int | None = Field(default=None, description="单条操作时的待办编号。")
-    ids: list[int] = Field(default_factory=list, description="delete 时的待办编号列表。")
-    due_date: str = Field(default="", description="截止日期 YYYY-MM-DD（空串清除日期）。")
+    due_date: str = Field(default="", description="截止日期 YYYY-MM-DD（空串清除）。")
 
 
 class AdminManageAccountArgs(BaseModel):
     user_id: int = Field(..., gt=0, description="目标用户编号。")
-    action: Literal[
-        "freeze", "unfreeze", "mute", "unmute", "set_role", "notify", "reset_quota"
-    ] = Field(
+    action: Literal["unfreeze", "unmute", "notify", "reset_quota"] = Field(
         ...,
-        description="账号管理动作（reset_quota 直接重置该用户的对话额度为上限，无需审批卡）。",
+        description=(
+            "账号常规操作：reset_quota/unfreeze/unmute/notify"
+            "（风控请用 admin_sanction_account）。"
+        ),
     )
-    role: str = Field(default="", description="set_role 时的目标角色（user/zako/admin）。")
-    duration_hours: int | None = Field(default=None, ge=1, description="mute 时的禁言小时数。")
     title: str = Field(default="", description="notify 时的通知标题。")
     content: str = Field(default="", description="notify 时的通知正文。")
 
@@ -715,7 +689,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         )
 
     async def admin_manage_article(
-        action: Literal["publish", "unpublish", "pin", "unpin", "set_tags", "delete"],
+        action: Literal["publish", "unpublish", "pin", "unpin", "set_tags"],
         article_ids: list[int],
         config: RunnableConfig,
         tags: list[str] | None = None,
@@ -754,7 +728,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_moderate(
         resource: Literal["comment", "guestbook", "quota_request", "support_case"],
-        action: Literal["approve", "reject", "delete", "reply", "resolve", "reopen", "detail"],
+        action: Literal["approve", "reject", "reply", "resolve", "reopen", "detail"],
         ids: list[int],
         config: RunnableConfig,
         reason: str = "",
@@ -772,41 +746,27 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_manage_taxonomy(
         resource: Literal["category", "tag"],
-        action: Literal["create", "delete"],
+        name: str,
         config: RunnableConfig,
-        name: str = "",
-        target_id: int | None = None,
         parent_id: int | None = None,
         color: str = "",
     ) -> str:
         return await _run_admin_taxonomy(
             client,
             resource=resource,
-            action=action,
+            action="create",
             name=name,
-            target_id=target_id,
+            target_id=None,
             parent_id=parent_id,
             color=color,
             config=config,
         )
 
-    async def admin_manage_announcement(
-        action: Literal["create", "delete"],
-        config: RunnableConfig,
-        title: str = "",
-        content: str = "",
-        ids: list[int] | None = None,
-    ) -> str:
-        return await _run_admin_announcement(
-            client, action=action, title=title, content=content, ids=ids, config=config
-        )
-
     async def admin_manage_todo(
-        action: Literal["create", "complete", "reopen", "reschedule", "delete"],
+        action: Literal["create", "complete", "reopen", "reschedule"],
         config: RunnableConfig,
         text: str = "",
         todo_id: int | None = None,
-        ids: list[int] | None = None,
         due_date: str = "",
     ) -> str:
         return await _run_admin_todo(
@@ -814,19 +774,15 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             action=action,
             text=text,
             todo_id=todo_id,
-            ids=ids,
+            ids=None,
             due_date=due_date,
             config=config,
         )
 
     async def admin_manage_account(
         user_id: int,
-        action: Literal[
-            "freeze", "unfreeze", "mute", "unmute", "set_role", "notify", "reset_quota"
-        ],
+        action: Literal["unfreeze", "unmute", "notify", "reset_quota"],
         config: RunnableConfig,
-        role: str = "",
-        duration_hours: int | None = None,
         title: str = "",
         content: str = "",
     ) -> str:
@@ -834,8 +790,8 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             client,
             user_id=user_id,
             action=action,
-            role=role,
-            duration_hours=duration_hours,
+            role="",
+            duration_hours=None,
             title=title,
             content=content,
             config=config,
@@ -845,57 +801,61 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_overview,
             name="admin_overview",
-            description="查看站点后台运营总览（文章统计、近期阅读量、待审评论/留言/额度申请、待回复工单与评分、账号数、待办数）。",
+            description="查看站点后台运营总览（文章、阅读量、待审队列、工单与评分、账号、待办）。",
             args_schema=AdminOverviewArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_list,
             name="admin_list",
-            description="查看后台文章、评论、留言、额度申请、客服工单、账号、待办、公告或图库相册列表。",
+            description="查看后台文章、评论、留言、额度申请、工单、账号、待办、公告或图库列表。",
             args_schema=AdminListArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_manage_article,
             name="admin_manage_article",
-            description="管理文章：发布/下架/置顶/取消置顶/改标签直接执行，永久删除将弹出确认卡。",
+            description=(
+                "文章常规管理：发布、设私、置顶、取消置顶、改标签"
+                "（删除请用 admin_delete_records）。"
+            ),
             args_schema=AdminManageArticleArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_edit_article,
             name="admin_edit_article",
-            description="文章创作与润色落盘：新建草稿（不自动发布）或更新已有文章的标题、摘要与正文（直接执行）。",
+            description="文章创作与润色落盘：新建草稿或更新已有文章的标题、摘要与正文。",
             args_schema=AdminEditArticleArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_moderate,
             name="admin_moderate",
-            description="处理评论/河灯审核、额度重置申请审批与客服工单查看/回复/解决（审批与工单回复直接执行，删除需确认）。",
+            description=(
+                "审核评论/留言/额度申请，以及查看/回复/解决/重开客服工单"
+                "（删除请用 admin_delete_records）。"
+            ),
             args_schema=AdminModerateArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_manage_taxonomy,
             name="admin_manage_taxonomy",
-            description="创建（直接执行）或删除（需确认）博客分类与标签。",
+            description="创建博客分类或标签（删除请用 admin_delete_records）。",
             args_schema=AdminManageTaxonomyArgs,
-        ),
-        StructuredTool.from_function(
-            coroutine=admin_manage_announcement,
-            name="admin_manage_announcement",
-            description="发布或删除全站公告（高影响操作，需人工确认）。",
-            args_schema=AdminManageAnnouncementArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_manage_todo,
             name="admin_manage_todo",
-            description="管理博主待办：新建/完成/重开/改期直接执行，删除需确认。",
+            description="管理博主待办：新建、完成、重开、改期（删除请用 admin_delete_records）。",
             args_schema=AdminManageTodoArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_manage_account,
             name="admin_manage_account",
-            description="管理用户账号：重置额度、解冻、解除禁言、发送站内通知直接执行；冻结、禁言、变更角色需确认。",
+            description=(
+                "账号常规操作：重置额度、解冻、解除禁言、发站内通知"
+                "（风控请用 admin_sanction_account）。"
+            ),
             args_schema=AdminManageAccountArgs,
         ),
+        *build_admin_destructive_tools(client),
         *build_admin_gallery_tools(client),
         *build_admin_report_tools(client),
     ]

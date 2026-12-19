@@ -31,14 +31,17 @@ from agent.v2.extensions.scheduler import extract_schedule_items
 from agent.v2.graph import (
     build_abandoned_tool_messages,
     build_graph,
+    build_hitl_resume_command,
+    count_interrupt_actions,
     find_dangling_tool_calls,
+    format_interrupt_proposal,
 )
 from agent.v2.persistence import default_semantic_search
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.runs.manager import RunManager, RunSettler
 from agent.v2.runs.store import InMemoryRunStore, RunStore
 from agent.v2.state import CallerIdentity, Role, RunContext
-from agent.v2.tools import tools_for_role
+from agent.v2.tools import build_tool_registry
 from agent.v2.trace import TurnTrace, record_v2_trace, write_trace_sync
 from config.settings import settings
 from models.session import current_session, session_scope
@@ -298,6 +301,10 @@ def _tool_update_frames(node_update: dict[str, Any]) -> list[str]:
                     {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status},
                 )
             )
+            if isinstance(msg.artifact, dict):
+                action = msg.artifact.get("client_action")
+                if isinstance(action, dict):
+                    frames.append(_sse("client_action", action))
     for action in node_update.get("client_actions", []):
         frames.append(_sse("client_action", action))
     return frames
@@ -307,12 +314,13 @@ def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
     """Translate a LangGraph `updates` chunk into SSE frames and an interrupted flag."""
     if "__interrupt__" in data:
         interrupts = data["__interrupt__"]
-        proposal = interrupts[0].value if interrupts else {}
-        frame = _sse("approval_request", proposal if isinstance(proposal, dict) else {})
+        raw = interrupts[0].value if interrupts else {}
+        proposal = format_interrupt_proposal(raw)
+        frame = _sse("approval_request", proposal)
         return [frame], True
 
     frames: list[str] = []
-    agent_update = data.get("agent")
+    agent_update = data.get("agent") or data.get("model")
     if isinstance(agent_update, dict):
         for msg in agent_update.get("messages", []):
             for call in getattr(msg, "tool_calls", []) or []:
@@ -320,7 +328,7 @@ def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
                     _sse("tool_start", {"call_id": call.get("id"), "tool": call.get("name")})
                 )
 
-    for node_name in ("tools", "approval"):
+    for node_name in ("tools", "approval", "HumanInTheLoopMiddleware.after_model"):
         node_update = data.get(node_name)
         if isinstance(node_update, dict):
             frames.extend(_tool_update_frames(node_update))
@@ -340,12 +348,13 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
         if cached is not None:
             return cached
     extra = runtime.extensions.tools_for(caller.role, runtime.client)
-    tools = tools_for_role(
-        caller.role,
+    registry = build_tool_registry(
+        role=caller.role,
         client=runtime.client,
         semantic_search=runtime.semantic_search,
         extra_tools=extra,
     )
+    tools = registry.tools_for_role(caller.role)
     with session_scope(_provider_session_key(caller)):
         model = runtime.get_model()
     compiled = build_graph(
@@ -353,6 +362,7 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
         tools=tools,
         role=caller.role,
         checkpointer=runtime.checkpointer,
+        registry=registry,
     )
     if runtime._model_factory is None:
         runtime._compiled_graphs[caller.role] = compiled
@@ -372,7 +382,7 @@ def _translate_stream_item(
         if (
             isinstance(chunk, AIMessage)
             and isinstance(metadata, dict)
-            and metadata.get("langgraph_node") == "agent"
+            and metadata.get("langgraph_node") in {"agent", "model"}
             and isinstance(chunk.content, str)
             and chunk.content
         ):
@@ -442,6 +452,18 @@ async def _prepare_graph_input(
     if kind == "approval":
         if not getattr(snapshot, "next", None):
             return None, "该确认请求已处理或已过期，无需重复操作。"
+        raw_interrupt = _extract_raw_interrupt(snapshot)
+        if isinstance(graph_input, Command) and isinstance(graph_input.resume, dict):
+            resume_val = graph_input.resume
+            if "decisions" not in resume_val and "decision" in resume_val:
+                return (
+                    build_hitl_resume_command(
+                        str(resume_val.get("decision") or "reject"),
+                        count=count_interrupt_actions(raw_interrupt),
+                        feedback=str(resume_val.get("feedback") or ""),
+                    ),
+                    None,
+                )
         return graph_input, None
 
     if isinstance(graph_input, dict) and isinstance(graph_input.get("messages"), list):
@@ -729,7 +751,7 @@ def _format_pending_confirmation(proposal: dict[str, Any]) -> tuple[str, dict[st
     return task_id, card
 
 
-def _extract_interrupt_proposal(snapshot: Any) -> dict[str, Any] | None:
+def _extract_raw_interrupt(snapshot: Any) -> dict[str, Any] | None:
     tasks = getattr(snapshot, "tasks", None) or ()
     for task in tasks:
         interrupts = getattr(task, "interrupts", None) or ()
@@ -738,6 +760,15 @@ def _extract_interrupt_proposal(snapshot: Any) -> dict[str, Any] | None:
             if isinstance(val, dict):
                 return val
     return None
+
+
+def _extract_interrupt_proposal(snapshot: Any) -> dict[str, Any] | None:
+    raw = _extract_raw_interrupt(snapshot)
+    if raw is None:
+        return None
+    values = getattr(snapshot, "values", None)
+    msgs = values.get("messages", []) if isinstance(values, dict) else None
+    return format_interrupt_proposal(raw, messages=msgs)
 
 
 @router.post("/tasks/confirmation")

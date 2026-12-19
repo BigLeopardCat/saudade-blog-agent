@@ -426,8 +426,8 @@ async def test_s1_hitl_proposal_id_binding_and_resume(
                 tool_calls=[
                     {
                         "id": "del_42",
-                        "name": "admin_manage_article",
-                        "args": {"action": "delete", "article_ids": [42]},
+                        "name": "admin_delete_records",
+                        "args": {"resource": "article", "ids": [42]},
                     }
                 ],
             ),
