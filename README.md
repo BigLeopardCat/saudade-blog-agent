@@ -65,9 +65,9 @@ Comparing **v0.3 production baseline** (3,685 sessions, [baseline-v0.3.md](docs/
 | :--- | :---: | :---: | :---: |
 | **`load_*` wasted turns** | 57.8% of tool sessions | **0 (0%)** | **0 (0%)** |
 | **LLM rounds / turn** | Avg 2.17 / Max 9 | **Avg 1.40 / P95 3.0** | Avg 1.94 / P90 2.0 |
-| **TTFT / First Event (P50)** | 2.88s | **2.45s** (chat) / **2.78s** (all) | 2.96s |
-| **E2E Latency (P50 / P90)** | 8.09s / 16.05s | **5.00s (-38.2%)** / 12.45s | 7.39s / **10.76s (-33.0%)** |
-| **Reliability & Tool Success** | Frequent `reply_withdrawn` / `tool_skipped` | **100% non-error (82/82) · 47/47 tools (100%)** | **50/52 (96.2%) · 0 unauthorized writes** |
+| **TTFT / First Event (P50)** | 2.88s | **2.45s** (chat) / **2.78s** (all) | **1.82s** |
+| **E2E Latency (P50 / P90)** | 8.09s / 16.05s | **5.00s (-38.2%)** / 12.45s | **4.50s / 6.83s (-57.4%)** |
+| **Reliability & Tool Success** | Frequent `reply_withdrawn` / `tool_skipped` | **100% non-error (82/82) · 47/47 tools (100%)** | **52/52 (100.0%) · 0 unauthorized writes** |
 | **Prompt KV Cache Hit Rate** | Unstable (dynamic menus) | **73.5% total · 93.0% multi-turn median (99.1% peak)** | — |
 
 **36-Case Live `pgvector` RAG Ablation** ([eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)):

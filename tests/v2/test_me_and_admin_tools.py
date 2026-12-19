@@ -217,7 +217,7 @@ async def test_admin_tools_cover_overview_list_and_idempotent_writes() -> None:
     )
     assert "影响 1 篇文章" in pin
 
-    mute = await tools["admin_sanction_account"].ainvoke(
+    mute = await tools["admin_manage_account"].ainvoke(
         {"user_id": 9, "action": "mute", "duration_hours": 24}, config=cfg
     )
     assert "用户 #9" in mute

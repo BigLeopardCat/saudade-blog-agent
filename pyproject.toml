@@ -1,6 +1,6 @@
 [project]
 name = "saudade-agent"
-version = "0.3.2"
+version = "1.0.0"
 description = "Saudade Blog Agent v2: native LangGraph state graph, 3-tier HITL, Hybrid RAG, and MCP extensions"
 readme = "README.md"
 # Runtime, tooling and CI target Python 3.12.

@@ -116,13 +116,14 @@ class AdminManageTodoArgs(BaseModel):
 
 class AdminManageAccountArgs(BaseModel):
     user_id: int = Field(..., gt=0, description="目标用户编号。")
-    action: Literal["unfreeze", "unmute", "notify", "reset_quota"] = Field(
+    action: Literal["freeze", "unfreeze", "mute", "unmute", "notify", "reset_quota"] = Field(
         ...,
         description=(
-            "账号常规操作：reset_quota/unfreeze/unmute/notify"
-            "（风控请用 admin_sanction_account）。"
+            "账号管理操作：freeze/unfreeze/mute/unmute/notify/reset_quota"
+            "（修改角色请用 admin_sanction_account）。"
         ),
     )
+    duration_hours: int | None = Field(default=None, ge=1, description="mute 时的禁言小时数。")
     title: str = Field(default="", description="notify 时的通知标题。")
     content: str = Field(default="", description="notify 时的通知正文。")
 
@@ -951,8 +952,9 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_manage_account(
         user_id: int,
-        action: Literal["unfreeze", "unmute", "notify", "reset_quota"],
+        action: Literal["freeze", "unfreeze", "mute", "unmute", "notify", "reset_quota"],
         config: RunnableConfig,
+        duration_hours: int | None = None,
         title: str = "",
         content: str = "",
     ) -> str:
@@ -961,7 +963,7 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             user_id=user_id,
             action=action,
             role="",
-            duration_hours=None,
+            duration_hours=duration_hours,
             title=title,
             content=content,
             config=config,
@@ -1042,8 +1044,8 @@ def build_admin_tools(client: BlogV1Client) -> list[BaseTool]:
             coroutine=admin_manage_account,
             name="admin_manage_account",
             description=(
-                "账号常规操作：重置额度、解冻、解除禁言、发站内通知"
-                "（风控请用 admin_sanction_account）。"
+                "账号常规与风控操作：冻结、解冻、禁言、解除禁言、重置额度、发站内通知"
+                "（修改角色请用 admin_sanction_account）。"
             ),
             args_schema=AdminManageAccountArgs,
         ),

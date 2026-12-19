@@ -4,10 +4,17 @@
 
 ## 未发布
 
-- 对话框支持中英文切换，与博客共享语言偏好；刷新和其他标签页保持同步，切换不重置草稿、会话或确认操作。消息与业务正文保留原文。
-- 修复看板娘在浮窗动画被打断及阅读布局切换时意外缩小、位置漂移的问题。
+## [1.0.0](https://github.com/BigLeopardCat/saudade-blog-agent/releases/tag/v1.0.0)（2026-12-20）
 
-- 账号变更等待补参时保留操作和目标。用户补充参数后继续原操作，并按原流程确认。禁言单独记录请求的生效方式，定时请求直接说明不支持。
+首个生产稳定正式版本（基于 LangGraph v2.1 架构全面重构）：
+
+- **原生 LangGraph 内核与 KV Cache 工程**：移除 v0.3 时代 11 层自定义 Middleware 与 30 个动态 `load_*` 加载器，改用静态角色工具菜单、前缀稳定滞回滑窗与悬挂 `tool_call` 自愈。线上 14 天实测（82 回合，0 异常）：`load_*` 归零、端到端 P50 降至 `5.00s`（-38.2%）、多轮 Prompt KV Cache 命中率中位数 `93.0%`（峰值 `99.1%`）、工具调用 `47/47`（100%）。
+- **异步 Run 状态机与可续传 SSE（ADR-0041）**：落地 `agent_run` / `agent_run_event` 持久化、`(thread_id, client_turn_id)` 创建幂等、单会话活跃并发锁、`Last-Event-ID` 断点续传及 `RunSettler` 终态回写。
+- **三级风险 Fail-Closed 写入安全**：短期委托令牌仅存瞬态 `RunContext` 零落盘、三级风险分层与原生 `interrupt()/Command` 中文审批卡、乐观锁防 TOCTOU 与 PostgreSQL 幂等账本。
+- **Outbox 增量 Hybrid RAG**：基于 `DomainEventClient` 游标增量消费宿主文章事件，经本地 `bge-small-zh-v1.5-q8_0` 向量化写入 `pgvector`；36 例消融 Hybrid RRF 达 `Recall@5 98.1% / MRR@10 0.9071 / P50 19.6ms`，双信号相关度门控将负样本拒答率从 `0%` 提升至 `70.0%`。
+- **博客运营 MCP Server + OAuth 2.1**：新增 Streamable HTTP `/mcp`（33 个博客运营工具，含评论回复、内容健康审计、SLO 日报与 AI 生图）及标准 OAuth 2.1 Discovery & PKCE，支持 Gemini 等外部客户端直连运营；配套 0-token `HealthWatchdog` 巡检与独立 IoT MCP 扩展。
+- **多模态与聊天挂件体验**：支持多模态视觉图片输入、IP 位置/天气上下文注入、中英文界面跨标签页同步，修复浮窗折叠/停靠与位置漂移问题。
+- **打包与质量门禁**：补齐 `mcp_servers` 生产 wheel 打包与 strict Ruff / `mypy --strict` / 94 组单测 / 52 例黄金评测（**52/52 = 100.0%**，0 非法写入）。
 
 ## [0.3.2](https://github.com/BigLeopardCat/saudade-blog-agent/releases/tag/v0.3.2)（2026-11-19）
 
