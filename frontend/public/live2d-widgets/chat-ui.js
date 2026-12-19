@@ -40,7 +40,7 @@
     };
     const headerObserver = new ResizeObserver(alignHeader);
     [header, heading, scheduled, paused].forEach(element => headerObserver.observe(element));
-    const windowUI = initWindow(panel);
+    const windowUI = initWindow(panel, alignHeader);
     initReaderLayout(panel, windowUI);
     ctx.ui.expandChat = () => windowUI?.setMode('expanded');
     g.__waifuTaskUI?.init(ctx, engine);
@@ -288,7 +288,7 @@
     sync();
   }
   // Keep the conversation mounted: minimizing must preserve drafts and live replies.
-  function initWindow(panel) {
+  function initWindow(panel, onLayoutChange) {
     const minimize = panel.querySelector('#chat-minimize');
     const restore = panel.querySelector('#chat-restore');
     const header = panel.querySelector('.chat-header');
@@ -345,6 +345,20 @@
         dockStyle = panel.style.cssText;
         document.body.appendChild(panel);
       }
+      // Prepare transition before updating height so collapsing/expanding animates smoothly without a 1-frame snap.
+      const animateHeight = next !== 'docked' && previous !== 'docked';
+      if (animateHeight) {
+        panel.dataset.windowTransition = 'true';
+        void panel.offsetHeight;
+      }
+      if (previous === 'collapsed' && next === 'expanded' && expandedSize > 0) {
+        const curTop = panel.getBoundingClientRect().top;
+        if (curTop + expandedSize > innerHeight - 8) {
+          const clampedTop = Math.max(8, innerHeight - expandedSize - 8);
+          panel.style.top = panel.offsetTop + (clampedTop - curTop) + 'px';
+          panel.style.bottom = 'auto';
+        }
+      }
       panel.dataset.windowMode = next;
       const collapsed = next !== 'expanded';
       Array.from(panel.children).forEach(child => {
@@ -369,12 +383,14 @@
       }
       // CSS transitions only during a state change, never while following a pointer.
       panel.dataset.windowTransition = 'true';
+      if (onLayoutChange) requestAnimationFrame(onLayoutChange);
       transitionTimer = setTimeout(() => {
         windowAnimation?.cancel();
         windowAnimation = null;
         delete panel.dataset.windowTransition;
         if (mode() === 'expanded') panel.style.height = expandedHeight;
         fit();
+        if (onLayoutChange) onLayoutChange();
       }, 380);
       if (returnFocus) restore.focus({ preventScroll: true });
     };

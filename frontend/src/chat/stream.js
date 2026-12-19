@@ -755,7 +755,8 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                     const detail = /** @type {any} */ (ev)?.detail || {};
                     chatPanel.classList.add('active');
                     if (chatPanel.dataset.windowMode === 'collapsed' || chatPanel.dataset.windowMode === 'docked') {
-                        chatPanel.dataset.windowMode = 'normal';
+                        if (ctx.ui.expandChat) ctx.ui.expandChat();
+                        else chatPanel.dataset.windowMode = 'expanded';
                     }
                     const text = String(detail.message || '').trim();
                     if (text) {

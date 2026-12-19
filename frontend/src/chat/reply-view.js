@@ -69,7 +69,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
     const refreshCount = () => {
         const cnt = processBox && processBox.querySelector('.agent-process-count');
         if (cnt)
-            cnt.textContent = '';
+            cnt.textContent = state.steps.length ? `· ${state.steps.length} 步` : '';
     };
     const addStep = (cls, text) => {
         const line = document.createElement('div');

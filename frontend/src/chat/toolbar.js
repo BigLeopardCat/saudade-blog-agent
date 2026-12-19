@@ -22,8 +22,17 @@ export function bindToolbar(ctx, engine) {
         hitokotoBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             e.preventDefault();
+            const isFolded = chatPanel.dataset.windowMode === 'collapsed' || chatPanel.dataset.windowMode === 'docked';
+            if (chatPanel.classList.contains('active') && isFolded) {
+                ctx.ui.expandChat?.();
+                pullHistory();
+                input.focus();
+                setTimeout(() => scrollToBottom(messages, true), 50);
+                return;
+            }
             chatPanel.classList.toggle('active');
             if (chatPanel.classList.contains('active')) {
+                if (isFolded) ctx.ui.expandChat?.();
                 pullHistory();
                 input.focus();
                 setTimeout(() => scrollToBottom(messages, true), 50);
