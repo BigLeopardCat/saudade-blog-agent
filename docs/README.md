@@ -8,6 +8,8 @@
 | --- | --- |
 | [PRD v2](v2/prd.md) | 产品定位、角色场景、非目标清单与量化验收指标 |
 | [ADR-0040](adr/adr-0040-v2-architecture.md) | 原生 3 节点 LangGraph、三级风险 HITL、粗粒度工具与双端架构 |
+| [ADR-0041](adr/adr-0041-v2.1-runtime-convergence.md) | v2.1 运行时收敛提案：Agent 侧 Run 模型、单一状态真源、官方 `create_agent`、工具按风险拆分与事件驱动 RAG |
+| [ADR-0042](adr/adr-0042-autonomous-steward.md) | 管理员常驻管家（Autonomous Steward）提案：离线感知、四级自主权、台账与记忆、注意力预算主动汇报 |
 | [v2 工程规范](v2/engineering-standards.md) | 极简准则、严格 CI 门禁（Ruff `C901<=12` / `mypy --strict` / Clippy）与评测规范 |
 | [v0.3 基准快照](v2/baseline-v0.3.md) | 3,685 份线上真实 trace 的延迟、轮数与体量基线 |
 | [v2 黄金评测与对比报告](v2/eval-report-v2.md) | 同模型 `deepseek-v4.1-flash` 黄金评测与 v0.3 量化对照（现已扩充至 52 用例 + 36 题 RAG 消融） |

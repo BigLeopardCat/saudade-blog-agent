@@ -5,6 +5,8 @@
 | [ADR-0038：通用 Agent 长期架构与正式版优先级](adr-0038-general-agent-and-release-priorities.md) | 已采纳范围取舍；通用任务协调暂不实施 |
 | [ADR-0039：条件任务的预授权与后台执行](adr-0039-conditional-task-authorization.md) | 采纳设计；通用委托授权尚未实现，当前调度范围以 scheduling 为准 |
 | [ADR-0040：Saudade v2 双端联动极简架构决策](adr-0040-v2-architecture.md) | **已采纳（v2 主线）**；取代 v0.3 叠层 Middleware、30 领域动态加载与平行后端路由 |
+| [ADR-0041：v2.1 运行时收敛——Run 模型、单一状态真源与工具契约](adr-0041-v2.1-runtime-convergence.md) | **提议中（下一阶段）**；Run 归属 Agent、Agent Protocol 子集、预编译 `create_agent`、工具按风险拆分、事件驱动 RAG |
+| [ADR-0042：管理员常驻管家（Autonomous Steward）架构设计](adr-0042-autonomous-steward.md) | **提议中（叠加在 ADR-0041 之上）**；离线感知、四级自主权矩阵、工作台账与运营记忆、注意力预算主动汇报 |
 
 当前 v2 架构与实现契约见 [ADR-0040](adr-0040-v2-architecture.md)、[代码导读](../code-reading.md)、
 [身份与写入](../identity-and-permissions.md)、[RAG](../rag-design.md)和[后台计划](../scheduling.md)。
