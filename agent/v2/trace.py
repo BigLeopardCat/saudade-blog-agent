@@ -264,5 +264,11 @@ def write_trace_sync(record: dict[str, Any], *, base_dir: Path | None = None) ->
 
 
 async def record_v2_trace(trace: TurnTrace, *, base_dir: Path | None = None) -> None:
-    """Persist a completed turn trace on a worker thread without blocking SSE."""
-    await asyncio.to_thread(write_trace_sync, trace.to_record(), base_dir=base_dir)
+    """Persist a completed turn trace to JSONL and export OTLP/Langfuse spans when configured."""
+    record = trace.to_record()
+    await asyncio.to_thread(write_trace_sync, record, base_dir=base_dir)
+    from agent.v2.observability import export_turn_otlp, resolve_otlp_config
+
+    cfg = resolve_otlp_config()
+    if cfg is not None:
+        await export_turn_otlp(record, config=cfg)
