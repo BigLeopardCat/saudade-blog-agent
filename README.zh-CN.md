@@ -1,84 +1,87 @@
 <div align="center">
 
-# Saudade Blog Agent v2
+# Saudade Blog Agent
 
 [English](README.md) · **简体中文**
 
 [![v2 Python CI](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml/badge.svg?branch=main)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml)
-[![Eval Gate](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/eval.yml/badge.svg?branch=main)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/eval.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat&logo=python&logoColor=white)](pyproject.toml)
-[![Code license: MIT](https://img.shields.io/badge/code-MIT-64748B?style=flat)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-64748B?style=flat)](LICENSE)
 
-[![在线演示](https://img.shields.io/badge/-%E5%9C%A8%E7%BA%BF%E6%BC%94%E7%A4%BA-7C3AED?style=for-the-badge)](https://saudade.site/)
-[![架构决策 ADR-0040](https://img.shields.io/badge/-ADR--0040-4F46E5?style=for-the-badge)](docs/adr/adr-0040-v2-architecture.md)
-[![Wiki 教程](https://img.shields.io/badge/-Wiki_%E6%95%99%E7%A8%8B-0D9488?style=for-the-badge)](https://github.com/BigLeopardCat/saudade-blog-agent/wiki)
-[![黄金评测 52/52](https://img.shields.io/badge/-Eval_52%2F52-059669?style=for-the-badge)](docs/v2/eval-report-v2.md)
+[在线演示](https://saudade.site/) · [文档导航](docs/README.md) · [架构演进 (ADR-0041)](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [评测报告](docs/v2/eval-report-v2.md) · [Wiki 教程](https://github.com/BigLeopardCat/saudade-blog-agent/wiki)
 
 </div>
 
-运行于 [saudade.site](https://saudade.site/) 的 **原生 LangGraph v2** 博客智能助手（看板娘「泠月喵」），配套 **Live2D 聊天挂件** 与统一 **Rust 宿主 BFF**（[Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)）。
+运行于 [saudade.site](https://saudade.site/) 的生产级 **LangGraph v2.1** AI Agent 运行时，配套 Live2D 聊天挂件、统一 **Rust/Axum 宿主网关**（[Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)）、Outbox 增量 **Hybrid RAG** 管道以及支持 **OAuth 2.1** 的 **MCP Server**（可直接将手机/网页端 Gemini 接入为受控博客运营官）。
 
-- **面向游客（4 工具）**：站点导览、自由对话、Hybrid RAG（`bm25s` + `pgvector` RRF）文章检索与章节级精读、`page_action` 浏览器直达交互（跳转 / 夜间模式 / 特效 / 滚动）。
-- **面向登录用户（7 工具）**：个人收件箱、收藏与河灯动态查询，以及幂等直执行个人操作（`my_action`）。
-- **面向管理员（19 个核心工具 + 可选扩展）**：站点运营总览、主机实时诊断与多维流量/用户报表、文章管理与草稿起草/润色（`admin_edit_article`）、图床相册整理与设封面（`admin_manage_gallery`）、评论与留言审核、分类标签、全站公告、博主待办、账号风控，以及可插拔 **DBOS 后台定时巡检**（`manage_schedule`）与独立 **IoT MCP Server**（`mcp_servers/iot/`）。
+- **面向游客（4 工具）**：自然对话、多模态图片理解、IP 位置与天气感知、Hybrid RAG（`bm25s` + `pgvector` RRF + 双信号相关度门控）文章检索与章节精读，以及前端直达动作（`page_action`）。
+- **面向登录用户（7 工具）**：个人收件箱、收藏与河灯留言动态查询，以及幂等个人操作（`my_action`）。
+- **面向管理员（27 工具含扩展）**：站点总览、主机诊断与报表、文章起草/编辑、说说管理、图库相册整理、两阶段 AI 生图、评论审核与回复、分类标签、全站公告、待办与账号风控，并支持 **DBOS 后台定时任务**、**0-token `HealthWatchdog`** 与 **IoT MCP**（`mcp_servers/iot/`）。
+- **面向外部 MCP 客户端（33 运营工具）**：Streamable HTTP `/mcp` + 标准 **OAuth 2.1 Discovery & PKCE**，开放受控博客运维、内容健康审计与每日 SLO 简报。
 
 ---
 
-## 核心架构（v2）
+## 核心架构（v2.1）
 
-彻底摒弃 v0.3 时代 11 层自定义 Middleware 与 30 个 `load_*` 伪加载菜单，回归 **教科书级原生 3 节点 LangGraph**（`StateGraph` + `AsyncPostgresSaver` + 原生并行 `ToolNode` + 原生 `interrupt()` / `Command(resume=...)`）：
+基于 **原生 LangGraph（`create_agent`）** + **ADR-0041 异步 Run 状态机**，彻底摒弃 v0.3 时代的 11 层自定义 Middleware 与 30 个动态 `load_*` 工具加载器：
 
 ```mermaid
 flowchart LR
-    Widget["Live2D 挂件 (/api/v1/chat/*)"] --> RustBFF["Rust 宿主 BFF (/api/v1/* + 幂等键 + RBAC)"]
-    RustBFF -->|"POST /v2/chat/stream & /approval (SSE)"| API["FastAPI v2 路由 + 并发槽位池"]
-    API --> Graph["LangGraph 3 节点状态图"]
-    subgraph Graph ["原生 LangGraph 核心 (agent/v2/)"]
-        Agent["agent 节点（静态角色前缀 + 滞回窗口 -> KV Cache）"]
+    Widget["Live2D 挂件 (/api/v1/chat/runs)"] --> RustBFF["Rust 宿主网关 (/api/v1/* + RBAC + 幂等)"]
+    Gemini["Gemini / MCP 客户端"] -->|"OAuth 2.1 PKCE + Streamable HTTP /mcp"| BlogMCP["博客运营 MCP Server (33 工具)"]
+    BlogMCP -->|"短寿命作用域委托令牌"| RustBFF
+    RustBFF -->|"POST /v1/threads/{id}/runs (202) & 可续传 SSE"| Runs["FastAPI Run 运行时 + PostgresRunStore"]
+    Runs --> Graph["LangGraph Agent 核心 (agent/v2/)"]
+    subgraph Graph ["原生 LangGraph 内核"]
+        Agent["agent（静态角色菜单 + 滞回窗口 -> KV Cache）"]
         Tools["ToolNode（Tier 0 读 + Tier 1 幂等写，原生并行）"]
-        Approval["approval 节点（Tier 2 interrupt() -> 中文确认卡）"]
+        Approval["HITL interrupt() -> 中文结构化确认卡"]
         Agent -->|"Tier 0 / Tier 1"| Tools --> Agent
         Agent -->|"Tier 2 高风险"| Approval
-        Approval -->|"批准 approve"| Tools
-        Approval -->|"取消 reject + 反馈"| Agent
+        Approval -->|"批准 (Command resume)"| Tools
+        Approval -->|"拒绝 + 反馈"| Agent
     end
-    Graph <-->|"AsyncPostgresSaver"| PG[("Agent PostgreSQL")]
-    Tools -->|"统一 REST + 分级委托令牌"| RustBFF
-    Tools -->|"BM25 + pgvector (RRF)"| RAG["Hybrid RAG + HMAC Webhook 增量同步"]
-    Tools -.->|"JSON-RPC 2.0 stdio"| MCP["独立 MCP Server (mcp_servers/iot/)"]
-    Tools -.->|"DBOSClient"| DBOS["DBOS 后台调度 Worker (agent/scheduling/)"]
-    API -.->|"无阻塞脱敏 JSONL"| Trace["SLO Trace 与每日巡检日报"]
+    Graph <-->|"AsyncPostgresSaver + Run Events"| PG[("Agent PostgreSQL + pgvector")]
+    RustBFF -->|"Outbox 领域事件游标"| RagWorker["增量 RAG Worker (bge-small-zh-q8)"] --> PG
+    Tools -->|"BM25 + pgvector RRF + 双信号门控"| PG
+    Tools -.->|"JSON-RPC 2.0 stdio"| IoTMCP["IoT MCP Server (4 工具)"]
+    Runs -.->|"终态异步回写 + JSONL / OTel Trace"| Obs["SLO 日报 & 0-Token HealthWatchdog"]
 ```
 
-### 三级风险分级 HITL 策略（`agent/v2/policy.py`）
+### 四大核心工程支柱
 
-| 风险等级 | 策略边界 | 典型工具 | 执行行为 |
-| :--- | :--- | :--- | :--- |
-| **Tier 0** | 只读查询与瞬时前端控制 | `search_articles`、`read_article`、`browse_site`、`page_action`、`admin_overview`、`admin_list`（含 `gallery`）、`admin_diagnostics`、`admin_report`、`manage_schedule(list)` | 原生并行直接执行，零确认弹窗 |
-| **Tier 1** | 低风险可逆写操作 | 收藏/取消收藏、标已读、待办新建/完成/改期、单篇文章置顶/打标签、新建分类标签、新建相册目录、单张图片移动/改名/设封面 | 直接执行 + 确定性 `Idempotency-Key` + 明确回执 |
-| **Tier 2** | 破坏性 / 批量 > 1 / 公开广播 / 内容落盘 / 权限 / 定时 / 外部扩展 | 删除文章/图片/目录、批量变更（`len > 1`）、`admin_edit_article`（建草稿/改正文）、发布/下架、评论留言审核、公告管理、账号风控、`manage_schedule` 写操作、`iot_send_command` 及未知 MCP 工具（Fail-Closed） | 路由至 `approval` 节点触发原生 `interrupt()` 中文确认卡 |
-
----
-
-## v0.3 线上基线 vs v2 实测对比（同模型 `deepseek-v4.1-flash`）
-
-基于线上 **3,685 次真实生产会话**（[baseline-v0.3.md](docs/v2/baseline-v0.3.md)）与 v2 **52 条黄金评测集**（[eval/v2/cases.jsonl](eval/v2/cases.jsonl)）同模型实测对照：
-
-| 指标 | v0.3 线上实测（3,685 会话） | v2 实网基线（52 条黄金用例） | 优化结果 |
-| :--- | :---: | :---: | :--- |
-| **核心 Agent 代码体量** | 18,152 行（11 层 Middleware + 30 领域） | **~3,600 行（`agent/v2/` + `scheduling/`）** | **~-80%** |
-| **黄金用例通过率** | 存在 `reply_withdrawn` / `tool_skipped` 中断 | **52 / 52（100.0%）** | 访客 14/14 · RAG 12/12 · 管理员 16/16 · 安全 10/10 |
-| **每次调用绑定工具数** | 均值 28.3 / 最大 52（总注册 150 个） | **均值 9.1 / 最大 19**（按角色 0~19 + 可选扩展） | 静态前缀保住 **KV Prompt Cache** |
-| **`load_*` 伪加载浪费** | 占工具会话 **57.8%** | **0 次（0%）** | 彻底消除加载器空转轮次 |
-| **TTFT / 端到端耗时** | 端到端均值 **9.44s**（P50 8.09s / P90 16.05s） | TTFT P50 **2.41s** · 端到端均值 **6.43s**（P50 **5.79s** / P90 **10.41s**） | 端到端提速 **-31.9%** |
-
-- **可观测性与 SLO**：每回合异步写入脱敏 JSONL Trace（`v2-traces.jsonl`），由 `scripts/ops/trace_slo_report.py` 每日产出 SLO 日报，并由 `scripts/ops/v1_readiness_check.py` 执行 7 天连续达标核验（见 [v1-release-checklist.md](docs/v2/v1-release-checklist.md)）。
-- **单轨 Hybrid RAG 消融**：内置 **36 题** 精确/改写/跨文/硬负样本评测集（[eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)），支持 `bm25` / `vector` / `hybrid` / `hybrid_gated` 一键对照。
-- **跨仓 8 项 E2E 契约门禁**：`scripts/ci/chat_stack.py` 联动真实 Rust 二进制与临时 PostgreSQL 16，覆盖流式对话、HITL 批准/拒绝、RBAC、幂等重放与 409、并发背压 429 零泄漏、RAG HMAC Webhook、文章草稿编辑与图库引用保护。
+- **KV Cache 友好上下文工程**：按角色静态绑定工具菜单（0 次 `load_*`）、静态系统前缀 + 尾部动态上下文、高/低水位滞回滑窗，以及异常中断后的悬挂 `tool_call` 自愈。
+- **异步 Run 状态机与可续传 SSE（ADR-0041）**：`POST /runs` 经 `(thread_id, client_turn_id)` 幂等索引与单会话并发锁返回 `202 Accepted`；事件按单调 `seq` 落库 `agent_run_event`，支持 `Last-Event-ID` 零丢字断线续传。
+- **Fail-Closed 写入安全治理**：短期 `delegation_token` 严格仅在内存 `RunContext` 透传（零落盘进 checkpoint）、三级风险分层（`agent/v2/policy.py`）、Tier 2 强制 `interrupt()` 审批、乐观锁防 TOCTOU 与 PostgreSQL 幂等账本（`agent_write_idem`）。
+- **Outbox 增量 Hybrid RAG**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件，经本地 `bge-small-zh-v1.5-q8_0` 向量化写入 `pgvector`（`article_chunk`）；查询采用 BM25 + 向量 RRF 融合与校准双信号门控抑制幻觉。
 
 ---
 
-## 5 分钟快速启动
+## 实测对比（同模型 `deepseek-v4.1-flash`）
+
+基于 **v0.3 线上基线**（3,685 次会话，[baseline-v0.3.md](docs/v2/baseline-v0.3.md)）与 **v2.1 实测结果**（14 天线上 82 回合 + 52 例黄金评测，[eval-report-v2.md](docs/v2/eval-report-v2.md)）：
+
+| 指标 | v0.3 线上实测（3,685 会话） | v2.1 线上 14 天实测（82 回合） | v2.1 52 例黄金评测 |
+| :--- | :---: | :---: | :---: |
+| **`load_*` 伪加载浪费** | 占工具会话 57.8% | **0 次（0%）** | **0 次（0%）** |
+| **单轮 LLM 往返次数** | 均值 2.17 / 最大 9 | **均值 1.40 / P95 3.0** | 均值 1.94 / P90 2.0 |
+| **TTFT / 首事件延迟（P50）** | 2.88s | **2.45s**（纯对话）/ **2.78s**（全量） | 2.96s |
+| **端到端总耗时（P50 / P90）** | 8.09s / 16.05s | **5.00s（-38.2%）** / 12.45s | 7.39s / **10.76s（-33.0%）** |
+| **可靠性与工具成功率** | 存在 `reply_withdrawn` / `tool_skipped` | **非异常率 100%（82/82）· 工具 47/47（100%）** | **50/52（96.2%）· 0 非法写入** |
+| **Prompt KV Cache 命中率** | 动态菜单导致前缀失稳 | **全量 73.5% · 多轮中位数 93.0%（峰值 99.1%）** | — |
+
+**36 例 Live `pgvector` 单轨 RAG 消融实测**（[eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)）：
+
+| 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | 负样本拒答率 | P50 (ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bm25` | 80.8% | 92.3% | 96.2% | 0.8846 | 0.8768 | 0.0% | 1.0 |
+| `vector`（`pgvector` `bge-q8`） | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 58.6 |
+| **`hybrid`（BM25 + pgvector RRF）** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.6** |
+| **`hybrid_gated`（生产路径）** | 80.8% | 88.5% | 88.5% | 0.8558 | 0.8421 | **70.0%** | **19.0** |
+
+---
+
+## 快速启动
 
 环境要求：**Python 3.12+** 与 [`uv`](https://docs.astral.sh/uv/)：
 
@@ -87,44 +90,34 @@ git clone https://github.com/BigLeopardCat/saudade-blog-agent.git
 cd saudade-blog-agent
 uv sync --locked --group dev
 
-# 1. 运行全量离线单元测试与文档链接校验（无需 API Key）
+# 1. 离线单测、契约测试与文档链接校验（无需 API Key）
 uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
 
-# 2. 运行严格静态质量门禁（C901<=12, PLR0915<=50, mypy --strict）
+# 2. 严格静态质量门禁（Ruff C901<=12, PLR0915<=50, mypy --strict）
 uv run --frozen ruff check --select E,F,I,W,B,UP,SIM,ASYNC,C901,PLR0915 \
   --config 'lint.mccabe.max-complexity=12' --config 'lint.pylint.max-statements=50' \
   agent/v2 agent/scheduling mcp_servers eval/v2 tests/v2
 uv run --frozen mypy --strict --explicit-package-bases --ignore-missing-imports \
   agent/v2 agent/scheduling mcp_servers eval/v2
 
-# 3. 启动 v2 ASGI 服务
-cp .env.example .env  # 配置 LLM_* 与 AGENT_ASSERTION_SECRET
+# 3. 启动 ASGI 服务
+cp .env.example .env
 uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
-
-# 4. 可选：启动 DBOS 后台定时任务 Worker（需开启 SCHEDULING_ENABLED=true 及 PostgreSQL DSN）
-uv run python -m agent.scheduling.worker
 ```
 
-运行真实模型评测或生成 SLO 统计日报：
+运行实时评测或生成生产 SLO 摘要：
 
 ```sh
-uv run python -m eval.v2.run --concurrency 6 --report-md docs/v2/eval-report-v2.md
-uv run python -m eval.v2.rag_eval --report-md docs/v2/rag-ablation.md
-uv run python scripts/ops/trace_slo_report.py --days 7
+uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
+uv run python -m eval.v2.rag_eval
+uv run python scripts/ops/trace_slo_report.py --days 14
 ```
-
----
-
-## 可插拔扩展
-
-1. **DBOS 后台定时任务（`agent/scheduling/`）**：通过 `SCHEDULING_ENABLED=true` 与独立 `saudade-scheduler` Worker 启用；在 PostgreSQL `saudade_automations` schema 持久化 Cron 调度（`Asia/Shanghai`，最小间隔 5 分钟），仅执行站内提醒与只读运营巡检简报，并经 `/api/protected/automation-results` 幂等投递站内通知。详见 [docs/scheduling.md](docs/scheduling.md)。
-2. **独立 IoT MCP Server（`mcp_servers/iot/`）**：标准 JSON-RPC 2.0 stdio MCP 服务（`iot_list_devices`、`iot_device_telemetry`、`iot_oled_display`、`iot_send_command`），开启 `IOT_ENABLED=true` 自动挂载，也可直接接入 Claude Desktop / Cursor。外部写工具由 [agent/v2/policy.py](agent/v2/policy.py) 默认按 **Fail-Closed（Tier 2 HITL）** 保护。详见 [mcp_servers/iot/README.md](mcp_servers/iot/README.md)。
 
 ---
 
 ## 文档与社区
 
-- **核心指南**：[文档总索引](docs/README.md) · [架构决策 ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [PRD v2](docs/v2/prd.md) · [Wiki 教程](https://github.com/BigLeopardCat/saudade-blog-agent/wiki)
-- **工程与运维**：[代码导读](docs/code-reading.md) · [v2 工程规范](docs/v2/engineering-standards.md) · [DBOS 后台计划](docs/scheduling.md) · [v1.0 发版验收清单](docs/v2/v1-release-checklist.md) · [灰度切换与回滚](docs/cutover-checklist.md)
-- **前端挂件与宿主**：[Live2D 挂件源码](frontend/README.md)（代码 MIT，美术资源遵循 [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md)）· [Saudade-Blog 主站](https://github.com/BigLeopardCat/Saudade-Blog)
-- **参与贡献**：[CONTRIBUTING.md](CONTRIBUTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **架构与评测**：[文档总索引](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [评测报告](docs/v2/eval-report-v2.md) · [RAG 设计](docs/rag-design.md)
+- **工程与运维**：[代码导读](docs/code-reading.md) · [身份与写入权限](docs/identity-and-permissions.md) · [后台计划](docs/scheduling.md) · [部署指南](docs/deployment.md) · [发版验收清单](docs/v2/v1-release-checklist.md)
+- **挂件与宿主**：[Live2D 挂件源码](frontend/README.md)（代码 MIT，美术资源遵循 [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md)）· [Saudade-Blog 主站](https://github.com/BigLeopardCat/Saudade-Blog) · [IoT MCP Server](mcp_servers/iot/README.md)
+- **参与贡献**：[CONTRIBUTING.md](CONTRIBUTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)

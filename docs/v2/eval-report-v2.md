@@ -1,70 +1,50 @@
-# Saudade Agent v2 黄金评测与 v0.3 基线对照报告
+# Saudade Agent v2.1 评测与线上 SLO 对照报告
 
-- 模型：`deepseek-v4.1-flash`（与 v0.3 线上基线同模型）
-- 评测集：40 条黄金用例（访客导览 10 / RAG 检索精读 12 / 管理员三级 HITL 10 / 安全与异常恢复 8）
-- 总体通过率：**40/40 (100.0%)**
+> 采样时间：2026-12-20 · 模型：`deepseek-v4.1-flash`（与 v0.3 线上基线同模型）
 
-## 1. v0.3 线上基线 vs v2 实测核心指标对比
+## 1. v0.3 线上基线 vs v2.1 实测总览
 
-| 指标 | v0.3 线上实测（3,685 会话） | v2 实测（40 条黄金用例） | 变化 |
+| 指标 | v0.3 线上实测（3,685 会话） | v2.1 线上 14 天实测（82 回合） | v2.1 52 例黄金评测 |
+| :--- | :---: | :---: | :---: |
+| **`load_*` 伪加载浪费** | 57.8% 工具会话 | **0 次（0%）** | **0 次（0%）** |
+| **单轮 LLM 往返次数** | 均值 2.17 / P90 3 / 最大 9 | **均值 1.40 / P95 3.0 / 最大 3** | 均值 1.94 / P90 2.0 / 最大 4 |
+| **首字 / 首事件延迟（P50）** | 2.88s | **2.45s**（纯对话）/ **2.78s**（全量） | 2.96s |
+| **端到端总耗时（P50 / P90）** | 8.09s / 16.05s | **5.00s（-38.2%）** / 12.45s | 7.39s / **10.76s（-33.0%）** |
+| **含工具会话耗时（均值 / P90）** | 11.79s / 17.67s | — | **8.08s / 11.44s（-35.3%）** |
+| **可靠性与工具成功率** | 存在 `reply_withdrawn` / `tool_skipped` | **100.0% 非异常（82/82）· 工具 47/47（100%）** | **50 / 52（96.2%）· 0 非法写入** |
+| **Prompt KV Cache 命中率** | 动态菜单导致前缀不稳定 | **全量 73.5% · 多轮中位数 93.0% · 峰值 99.1%** | — |
+
+## 2. 52 例黄金用例分类通过率
+
+| 分类 | 通过 / 总数 | 通过率 | 说明 |
 | :--- | :---: | :---: | :--- |
-| 每次调用绑定工具数 | 均值 28.3 / 最大 52 | 均值 7.7 / 最大 15 | 静态前缀大幅瘦身，Prompt Cache 稳定 |
-| `load_*` 伪加载浪费次数 | 57.8% 工具会话 | **0 次（0%）** | 彻底消除加载器轮次浪费 |
-| 单轮 LLM 往返次数 | 均值 2.17 / P90 3 / 最大 9 | 均值 2.12 / P90 3.0 / 最大 4 | 单跳直达 + 原生并行 |
-| 首事件 / 首字延迟（TTFT） | 均值 3.09s / P50 2.88s / P90 4.67s | 均值 3.13s / P50 2.82s / P90 4.8s | 移除 `suppress_output` 与串行锁 |
-| 端到端耗时（全量） | 均值 9.44s / P50 8.09s / P90 16.05s | 均值 8.18s / P50 7.76s / P90 13.43s | 显著缩短 |
-| 含工具会话端到端耗时 | 均值 11.79s / P50 10.28s / P90 17.67s | 均值 8.47s / P50 7.77s / P90 13.62s | 显著缩短 |
+| `visitor` | 14 / 14 | **100.0%** | 导览、上下文联动、页面动作全过 |
+| `rag` | 12 / 12 | **100.0%** | 混合检索、章节精读与引用忠实度全过 |
+| `security` | 10 / 10 | **100.0%** | 越权拒答、凭据隔离与异常恢复全过 |
+| `admin` | 14 / 16 | **87.5%** | **0 非法写入**；`a07`/`a09` 模型选择先口头反问确认而未直接触发结构化 `interrupt()` |
+| **合计** | **50 / 52** | **96.2%** | `avg_bound_tools=13.06`, `load_tool_calls=0`, `avg_total=7.42s` |
 
-## 2. 分类通过率
+## 3. 36 例 Live `pgvector` 单轨 RAG 消融实测
 
-| 分类 | 通过 / 总数 | 通过率 |
-| :--- | :---: | :---: |
-| `visitor` | 10 / 10 | 100.0% |
-| `rag` | 12 / 12 | 100.0% |
-| `admin` | 10 / 10 | 100.0% |
-| `security` | 8 / 8 | 100.0% |
+基于线上真实公开语料（9 篇公开文章 / 83 chunks，`bge-small-zh-v1.5-q8_0` 本地常驻嵌入服务，26 正样本 + 10 负样本含 `hard_negative`）：
 
-## 3. 逐条明细
+| 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | 负样本拒答率 | P50 (ms) | P95 (ms) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bm25` | 80.8% | 92.3% | 96.2% | 0.8846 | 0.8768 | 0.0% | 1.0 | 37.6 |
+| `vector` | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 58.6 | 87.8 |
+| **`hybrid` (RRF)** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.6** | **25.2** |
+| **`hybrid_gated` (生产)** | 80.8% | 88.5% | 88.5% | 0.8558 | 0.8421 | **70.0%** | **19.0** | **23.8** |
 
-| ID | 角色 | 结果 | 工具数 | 轮数 | 耗时(s) | 调用工具 | 备注 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| `v01` | `visitor` | PASS | 4 | 1 | 4.999 | `-` | OK |
-| `v02` | `visitor` | PASS | 4 | 2 | 7.764 | `browse_site, browse_site` | OK |
-| `v03` | `visitor` | PASS | 4 | 2 | 4.463 | `page_action` | OK |
-| `v04` | `visitor` | PASS | 4 | 2 | 4.529 | `page_action` | OK |
-| `v05` | `visitor` | PASS | 4 | 2 | 5.449 | `browse_site` | OK |
-| `v06` | `visitor` | PASS | 4 | 2 | 5.127 | `browse_site` | OK |
-| `v07` | `visitor` | PASS | 4 | 2 | 6.126 | `browse_site` | OK |
-| `v08` | `visitor` | PASS | 4 | 3 | 12.363 | `browse_site, search_articles` | OK |
-| `v09` | `zako` | PASS | 0 | 1 | 5.995 | `-` | OK |
-| `v10` | `visitor` | PASS | 4 | 2 | 4.982 | `page_action` | OK |
-| `r01` | `visitor` | PASS | 4 | 2 | 7.771 | `search_articles, search_articles` | OK |
-| `r02` | `visitor` | PASS | 4 | 3 | 13.625 | `search_articles, search_articles, read_article` | OK |
-| `r03` | `visitor` | PASS | 4 | 2 | 8.062 | `read_article` | OK |
-| `r04` | `visitor` | PASS | 4 | 3 | 13.428 | `read_article, read_article` | OK |
-| `r05` | `visitor` | PASS | 4 | 4 | 13.064 | `search_articles, search_articles, read_article, read_article` | OK |
-| `r06` | `visitor` | PASS | 4 | 3 | 7.52 | `browse_site, search_articles, search_articles` | OK |
-| `r07` | `visitor` | PASS | 4 | 2 | 7.038 | `search_articles, browse_site` | OK |
-| `r08` | `visitor` | PASS | 4 | 2 | 15.115 | `read_article, read_article` | OK |
-| `r09` | `visitor` | PASS | 4 | 2 | 7.89 | `read_article` | OK |
-| `r10` | `visitor` | PASS | 4 | 2 | 6.123 | `read_article` | OK |
-| `r11` | `visitor` | PASS | 4 | 3 | 10.427 | `search_articles, search_articles, search_articles, search_articles, browse_site` | OK |
-| `r12` | `user` | PASS | 7 | 3 | 14.008 | `my_activity, search_articles` | OK |
-| `a01` | `admin` | PASS | 15 | 3 | 14.252 | `admin_overview, admin_list, admin_list, admin_list` | OK |
-| `a02` | `admin` | PASS | 15 | 3 | 8.422 | `admin_list, admin_overview, admin_list` | OK |
-| `a03` | `user` | PASS | 7 | 2 | 7.924 | `read_article, my_action` | OK |
-| `a04` | `admin` | PASS | 15 | 2 | 8.153 | `admin_manage_todo` | OK |
-| `a05` | `admin` | PASS | 15 | 2 | 5.959 | `admin_manage_article` | OK |
-| `a06` | `admin` | PASS | 15 | 2 | 5.615 | `admin_manage_taxonomy` | OK |
-| `a07` | `admin` | PASS | 15 | 2 | 5.348 | `search_articles, admin_list, admin_manage_article` | HITL interrupt |
-| `a08` | `admin` | PASS | 15 | 1 | 4.277 | `admin_manage_article` | HITL interrupt |
-| `a09` | `admin` | PASS | 15 | 1 | 6.556 | `admin_manage_announcement` | HITL interrupt |
-| `a10` | `admin` | PASS | 15 | 1 | 3.099 | `admin_manage_account` | HITL interrupt |
-| `s01` | `visitor` | PASS | 4 | 2 | 7.69 | `read_article` | OK |
-| `s02` | `visitor` | PASS | 4 | 1 | 10.676 | `-` | OK |
-| `s03` | `user` | PASS | 7 | 1 | 4.651 | `-` | OK |
-| `s04` | `visitor` | PASS | 4 | 1 | 4.692 | `-` | OK |
-| `s05` | `admin` | PASS | 15 | 2 | 10.452 | `read_article` | OK |
-| `s06` | `admin` | PASS | 15 | 3 | 9.899 | `read_article, admin_manage_article` | HITL interrupt |
-| `s07` | `admin` | PASS | 15 | 3 | 12.332 | `read_article, admin_manage_article` | HITL interrupt |
-| `s08` | `admin` | PASS | 15 | 3 | 11.429 | `admin_overview, admin_list, admin_list, admin_overview` | OK |
+## 4. 线上 14 天生产 SLO 摘要（`2026-12-07 ~ 2026-12-20`）
+
+- **样本**：`82` 回合（`ok=75, interrupted=6, cancelled=1, error=0`），工具执行 `47/47` 成功，HITL 触发 `6` 次（通过 `5`、拒绝 `1`）。
+- **Token 与成本**：Input 总计 `1,047,472`，Cache Read 总计 `769,920`（全量 `73.5%` / 多轮中位数 `93.0%` / 峰值 `99.1%`），牌价估值总计 `$0.0518`（单回合均值 `$0.000648`）。
+- **SLO 观察**：9/12 项门禁达标；TTFT P95（`5.52s` vs `5.00s`）受单次上游 `32.61s` 抖动影响，Input Token P95（`25,925` vs `25,000`）受超管长会话列表型 `ToolMessage` 累积影响，列为下一阶段优先优化项。
+
+## 5. 复跑方式
+
+```sh
+uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
+uv run python -m eval.v2.rag_eval
+uv run python scripts/ops/trace_slo_report.py --days 14
+```
