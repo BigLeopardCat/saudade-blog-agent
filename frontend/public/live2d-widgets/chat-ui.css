@@ -878,16 +878,63 @@
   line-height: 1.5;
 }
 #waifu-chat .chat-feedback-note:focus { outline: none; border-color: var(--chat-accent); }
+#waifu-chat .chat-feedback-shots { display: flex; flex-direction: column; gap: 8px; }
+#waifu-chat .chat-feedback-shot-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#waifu-chat .chat-feedback-add-shot {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--chat-line);
+  background: var(--chat-soft);
+  color: var(--chat-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+#waifu-chat .chat-feedback-add-shot:hover:not(:disabled) { border-color: var(--chat-accent); color: var(--chat-accent); }
+#waifu-chat .chat-feedback-add-shot:disabled { opacity: .55; cursor: not-allowed; }
+#waifu-chat .chat-feedback-shot-hint { font-size: 11px; color: var(--chat-muted); }
+#waifu-chat .chat-feedback-thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+#waifu-chat .chat-feedback-thumbs:empty { display: none; }
+#waifu-chat .chat-feedback-thumb {
+  position: relative;
+  width: 68px;
+  height: 52px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--chat-line);
+  background: var(--chat-soft);
+}
+#waifu-chat .chat-feedback-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#waifu-chat .chat-feedback-thumb-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+  cursor: pointer;
+}
 #waifu-chat .chat-feedback-status { min-height: 16px; font-size: 12px; color: var(--chat-muted); }
 #waifu-chat .chat-feedback-status.is-ok { color: var(--chat-success); }
 #waifu-chat .chat-feedback-status.is-err { color: var(--chat-danger); }
 #waifu-chat .chat-feedback-foot { display: flex; justify-content: flex-end; gap: 8px; }
 #waifu-chat .chat-feedback-submit {
   background: var(--chat-accent);
-  border-color: var(--chat-accent);
-  color: var(--chat-accent-ink, #fff);
+  border-color: transparent;
+  color: var(--chat-button-ink, #fff);
+  font-weight: 600;
 }
-#waifu-chat .chat-feedback-submit:hover { opacity: .92; color: var(--chat-accent-ink, #fff); }
+#waifu-chat .chat-feedback-submit:hover:not(:disabled) {
+  background: var(--chat-accent-hover);
+  border-color: transparent;
+  color: var(--chat-button-ink, #fff);
+}
 #waifu-chat #chat-ask-text { white-space: normal; }
 #waifu-chat .chat-confirmation-question { white-space: pre-wrap; }
 #waifu-chat .chat-confirmation-fields { margin: 12px 0; }
