@@ -145,7 +145,9 @@ def _format_pending_block(
         subj = wrap_untrusted_content(
             str(item.get("subject") or ""), source=f"support_case#{item.get('id')}", max_chars=140
         )
-        lines.append(f"- 待回复工单 #{item.get('id')}:\n{subj}")
+        cat = str(item.get("category") or "").strip()
+        cat_suffix = f" [category: {cat}]" if cat else ""
+        lines.append(f"- 待回复工单 #{item.get('id')}{cat_suffix}:\n{subj}")
     return lines
 
 

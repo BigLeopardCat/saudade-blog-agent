@@ -43,6 +43,7 @@ from agent.v2.runs.manager import RunManager, RunSettler
 from agent.v2.runs.store import InMemoryRunStore, RunStore
 from agent.v2.state import CallerIdentity, Role, RunContext
 from agent.v2.tools import build_tool_registry
+from agent.v2.tools.public import format_extension_catalog
 from agent.v2.trace import TurnTrace, record_v2_trace, write_trace_sync
 from config.settings import settings
 from models.media import ModelMediaHandler
@@ -201,6 +202,9 @@ class V2Runtime:
         self._llm_http_client: httpx.AsyncClient | None = None
         self._llm_http_loop: asyncio.AbstractEventLoop | None = None
         self._compiled_graphs: dict[Role, Any] = {}
+        self._support_extension_catalog: str = ""
+        self._support_ext_refreshed_at: float = 0.0
+        self._support_ext_refresh_task: asyncio.Task[None] | None = None
         self.thread_guard = ThreadRunGuard()
         self.run_store: RunStore = run_store or InMemoryRunStore()
         self.run_manager = RunManager(
@@ -249,7 +253,60 @@ class V2Runtime:
             return get_llm(http_async_client=http_client)
         return get_llm()
 
+    @property
+    def support_extension_catalog(self) -> str:
+        """Compact L1 directory of active support extension categories."""
+        return self._support_extension_catalog
+
+    async def refresh_support_extensions(self, *, force: bool = False) -> str:
+        """Refresh the L1 extension catalog from `/api/v1/public/support/topics` (300s TTL)."""
+        now = time.monotonic()
+        fresh = self._support_ext_refreshed_at > 0 and (now - self._support_ext_refreshed_at) < 300
+        if not force and fresh:
+            return self._support_extension_catalog
+        self._support_ext_refreshed_at = now
+        try:
+            res = await self.client.get("/api/v1/public/support/topics")
+        except Exception:  # noqa: BLE001
+            logger.warning("[v2.extensions] support topics catalog refresh failed", exc_info=True)
+            return self._support_extension_catalog
+        if not res.ok or not isinstance(res.data, list):
+            return self._support_extension_catalog
+        rows = [item for item in res.data if isinstance(item, dict)]
+        catalog = format_extension_catalog(rows)
+        if catalog != self._support_extension_catalog:
+            self._support_extension_catalog = catalog
+            self._compiled_graphs.clear()
+            logger.info(
+                "[v2.extensions] updated support extension catalog: %s",
+                catalog or "(empty)",
+            )
+        return self._support_extension_catalog
+
+    def schedule_support_extensions_refresh(self) -> None:
+        """Non-blocking background TTL refresh so turns never wait on catalog IO."""
+        if self._model_factory is not None:
+            return
+        if time.monotonic() - self._support_ext_refreshed_at < 300.0:
+            return
+        task = self._support_ext_refresh_task
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _bg() -> None:
+            await self.refresh_support_extensions(force=True)
+
+        self._support_ext_refresh_task = loop.create_task(_bg())
+
     async def aclose(self) -> None:
+        if self._support_ext_refresh_task is not None and not self._support_ext_refresh_task.done():
+            self._support_ext_refresh_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._support_ext_refresh_task
         await self.run_manager.aclose()
         if self._llm_http_client is not None and not self._llm_http_client.is_closed:
             await self._llm_http_client.aclose()
@@ -352,6 +409,7 @@ def _provider_session_key(caller: CallerIdentity) -> str:
 
 def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
     """Return a per-role precompiled graph in production, or build per-turn for test factories."""
+    runtime.schedule_support_extensions_refresh()
     if runtime._model_factory is None:
         cached = runtime._compiled_graphs.get(caller.role)
         if cached is not None:
@@ -362,6 +420,7 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
         client=runtime.client,
         semantic_search=runtime.semantic_search,
         extra_tools=extra,
+        extension_catalog=runtime.support_extension_catalog,
     )
     tools = registry.tools_for_role(caller.role)
     with session_scope(_provider_session_key(caller)):

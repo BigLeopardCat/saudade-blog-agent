@@ -11,9 +11,13 @@ from langchain_core.messages import ToolMessage
 from agent.v2.client import ApiResult
 from agent.v2.middleware import ToolCallIdMiddleware
 from agent.v2.redaction import REDACTED, redact_secrets
+from agent.v2.router import V2Runtime
+from agent.v2.state import Role
 from agent.v2.tools.admin import _format_support_cases, _run_admin_moderate_support
+from agent.v2.tools.catalog import build_tool_registry
 from agent.v2.tools.me import _format_inbox, _run_my_support
-from agent.v2.tools.public import _format_faq_topics
+from agent.v2.tools.public import _format_faq_topics, format_extension_catalog
+from mcp_servers.blog.ops_tools import _format_pending_block
 
 
 def test_redact_secrets_scrubs_common_credentials_without_hurting_prose() -> None:
@@ -160,3 +164,51 @@ def test_faq_and_admin_support_list_render_category() -> None:
         ]
     )
     assert "category: demo_category" in list_md
+
+
+def test_dynamic_extension_catalog_injects_into_tool_descriptions_and_invalidates_cache() -> None:
+    topics = [
+        {"id": "builtin", "question": "内置问题？", "answer": "内置回答"},
+        {
+            "id": "ext-demo",
+            "category": "Demo_Service",
+            "question": "怎么申请演示服务权限？",
+            "answer": "提交工单即可。",
+        },
+    ]
+    catalog = format_extension_catalog(topics)
+    assert catalog == "怎么申请演示服务权限（category=demo_service）"
+
+    reg = build_tool_registry(role=Role.USER, extension_catalog=catalog)
+    tools = {t.name: t for t in reg.tools_for_role(Role.USER)}
+    assert "category=demo_service" in tools["browse_site"].description
+    assert "category=demo_service" in tools["my_support"].description
+
+    fake_client = AsyncMock()
+    fake_client.get.return_value = ApiResult(ok=True, status=200, data=topics)
+    rt = V2Runtime(client=fake_client)
+    rt._compiled_graphs[Role.USER] = object()
+    updated = asyncio.run(rt.refresh_support_extensions(force=True))
+    assert updated == catalog
+    assert Role.USER not in rt._compiled_graphs
+
+    # Unchanged catalog keeps compiled graph cache intact for KV Prompt Cache stability.
+    sentinel = object()
+    rt._compiled_graphs[Role.USER] = sentinel
+    asyncio.run(rt.refresh_support_extensions(force=True))
+    assert rt._compiled_graphs[Role.USER] is sentinel
+
+
+def test_mcp_ops_daily_brief_pending_block_shows_ticket_category() -> None:
+    lines = _format_pending_block(
+        comments=[],
+        guestbook=[],
+        quotas=[],
+        tickets=[
+            {"id": 77, "category": "demo_service", "subject": "申请演示服务"},
+            {"id": 78, "subject": "常规咨询"},
+        ],
+    )
+    rendered = "\n".join(lines)
+    assert "待回复工单 #77 [category: demo_service]:" in rendered
+    assert "待回复工单 #78:\n" in rendered

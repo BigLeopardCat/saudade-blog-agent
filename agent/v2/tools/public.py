@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -546,6 +546,23 @@ async def _run_read_article(
     return f"{header}\n\n---\n{clipped}{suffix}"
 
 
+def format_extension_catalog(topics: Sequence[Mapping[str, Any]]) -> str:
+    """Build a compact L1 capability index from extension FAQ topics carrying `category`."""
+    entries: list[str] = []
+    seen: set[str] = set()
+    for topic in topics:
+        cat = str(topic.get("category") or "").strip().lower()
+        question = str(topic.get("question") or "").strip()
+        if not cat or not question or cat in seen:
+            continue
+        seen.add(cat)
+        label = question.rstrip("？?。！!").strip()[:48]
+        entries.append(f"{label}（category={cat}）")
+        if len(entries) >= 12:
+            break
+    return "、".join(entries)
+
+
 def _format_faq_topics(rows: list[dict[str, Any]]) -> str:
     if not rows:
         return "当前暂无常见问题条目，可前往 [常见问题页](/support) 查看。"
@@ -640,6 +657,7 @@ def build_public_tools(
     role: Role = Role.VISITOR,
     iot_enabled: bool | None = None,
     semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
+    extension_catalog: str = "",
 ) -> list[BaseTool]:
     """Build the 4 core public/visitor tools with flat schemas and Markdown outputs."""
     is_admin = role.is_admin
@@ -700,6 +718,14 @@ def build_public_tools(
         )
 
     available_routes = _describe_available_routes(is_admin=is_admin, iot_enabled=resolved_iot)
+    browse_desc = (
+        "查看博客介绍、作者社交链接、分类标签目录、最新公告、说说、河灯留言或常见问题（faq）。"
+    )
+    if extension_catalog.strip():
+        browse_desc += (
+            f"当前站内扩展服务目录：{extension_catalog.strip()}"
+            "（涉及上述服务咨询或申请时，先调 resource='faq' 获取办理流程与要求）。"
+        )
 
     return [
         StructuredTool.from_function(
@@ -721,7 +747,7 @@ def build_public_tools(
         StructuredTool.from_function(
             coroutine=browse_site,
             name="browse_site",
-            description="查看博客介绍、作者社交链接、分类标签目录、最新公告、说说、河灯留言或常见问题（faq）。",
+            description=browse_desc,
             args_schema=BrowseSiteArgs,
         ),
         StructuredTool.from_function(

@@ -601,8 +601,12 @@ async def _run_my_support(
     return f"已更新工单：{_format_support_case_line(data)}", {}
 
 
-def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
-    """Build the 4 personal tools for authenticated users."""
+def build_me_tools(
+    client: BlogV1Client,
+    *,
+    extension_catalog: str = "",
+) -> list[BaseTool]:
+    """Build the 5 personal tools for authenticated users."""
 
     async def my_inbox(
         config: RunnableConfig,
@@ -679,6 +683,16 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
             config=config,
         )
 
+    support_desc = (
+        "在对话框内直接处理客服工单与满意度评分：查询/提交/补充/转人工工单，"
+        "确认已解决并打 1-5 星评分，或在答疑完成后弹出「确认已解决 + 五星评分」卡片。"
+    )
+    if extension_catalog.strip():
+        support_desc += (
+            f"当前支持扩展工单分类：{extension_catalog.strip()}"
+            "（申请前建议先查 FAQ 了解要求，open 时传入对应 category）。"
+        )
+
     return [
         StructuredTool.from_function(
             coroutine=my_inbox,
@@ -707,10 +721,7 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=my_support,
             name="my_support",
-            description=(
-                "在对话框内直接处理客服工单与满意度评分：查询/提交/补充/转人工工单，"
-                "确认已解决并打 1-5 星评分，或在答疑完成后弹出「确认已解决 + 五星评分」卡片。"
-            ),
+            description=support_desc,
             args_schema=MySupportArgs,
             response_format="content_and_artifact",
         ),

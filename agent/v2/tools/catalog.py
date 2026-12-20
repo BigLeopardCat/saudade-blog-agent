@@ -97,6 +97,7 @@ def build_tool_registry(
     semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
     extra_tools: Sequence[BaseTool] = (),
     iot_enabled: bool | None = None,
+    extension_catalog: str = "",
 ) -> ToolRegistry:
     """Assemble the static, ordered `ToolRegistry` for the given caller role."""
     registry = ToolRegistry()
@@ -108,10 +109,11 @@ def build_tool_registry(
         role=role,
         iot_enabled=iot_enabled,
         semantic_search=semantic_search,
+        extension_catalog=extension_catalog,
     ):
         registry.register(_spec_for_tool(tool, ALL_TOOL_ROLES))
     if role.is_authenticated:
-        for tool in build_me_tools(http_client):
+        for tool in build_me_tools(http_client, extension_catalog=extension_catalog):
             registry.register(_spec_for_tool(tool, AUTH_ROLES))
     if role.is_admin:
         for tool in build_admin_tools(http_client):

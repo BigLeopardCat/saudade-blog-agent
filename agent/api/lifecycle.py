@@ -128,6 +128,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 slot_pool=app.state.chat_slots,
                 settler=HttpRunSettler(),
             )
+            await runtime.refresh_support_extensions(force=True)
             app.state.v2_runtime = runtime
             app.state.runtime = runtime
             app.state.run_manager = runtime.run_manager
