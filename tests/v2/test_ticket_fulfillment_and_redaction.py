@@ -10,49 +10,117 @@ from langchain_core.messages import ToolMessage
 
 from agent.v2.client import ApiResult
 from agent.v2.middleware import ToolCallIdMiddleware
-from agent.v2.redaction import REDACTED, redact_secrets
+from agent.v2.observability import build_otlp_payload
+from agent.v2.redaction import profile_for_tool, redact_secrets, redact_with_report
 from agent.v2.router import V2Runtime
 from agent.v2.state import Role
 from agent.v2.tools.admin import _format_support_cases, _run_admin_moderate_support
 from agent.v2.tools.catalog import build_tool_registry
 from agent.v2.tools.me import _format_inbox, _run_my_support
 from agent.v2.tools.public import _format_faq_topics, format_extension_catalog
+from agent.v2.trace import TurnTrace
 from mcp_servers.blog.ops_tools import _format_pending_block
 
 
 def test_redact_secrets_scrubs_common_credentials_without_hurting_prose() -> None:
+    jwt_val = (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    )
     sample = (
-        "Run tool --authkey=secret_token_1234567890abcdef and "
-        "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig "
+        "Run tool --authkey=secret_token_1234567890abcdef "
+        "postgres://saudade:SuperSecretPass99@127.0.0.1:5432/blog "
+        f"Authorization: Bearer {jwt_val} and bare {jwt_val} "
         "with sk-proj-abcdefghijklmnopqrstuvwxyz1234 and api_key=my_super_secret_value_999"
     )
-    cleaned = redact_secrets(sample)
-    assert "secret_token_1234567890abcdef" not in cleaned
-    assert "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" not in cleaned
-    assert "sk-proj-abcdefghijklmnopqrstuvwxyz1234" not in cleaned
-    assert "my_super_secret_value_999" not in cleaned
-    assert cleaned.count(REDACTED) >= 4
+    rep = redact_with_report(sample, profile="secrets")
+    assert "secret_token_1234567890abcdef" not in rep.text
+    assert "SuperSecretPass99" not in rep.text
+    assert "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" not in rep.text
+    assert "sk-proj-abcdefghijklmnopqrstuvwxyz1234" not in rep.text
+    assert "my_super_secret_value_999" not in rep.text
+    assert "[REDACTED:dsn]" in rep.text
+    assert "[REDACTED:auth_flag]" in rep.text
+    assert "[REDACTED:bearer]" in rep.text
+    assert "[REDACTED:jwt]" in rep.text
+    assert "[REDACTED:provider_key]" in rep.text
+    assert "[REDACTED:kv_secret]" in rep.text
+    assert rep.count >= 6
 
-    prose = "今天阅读了关于 Rust 异步状态机与 PostgreSQL 索引优化的文章 /article/42。"
-    assert redact_secrets(prose) == prose
+    # Tech-blog code examples & prose stay intact under `secrets` profile.
+    prose = (
+        "今天阅读了关于 Rust 异步状态机与 PostgreSQL 索引优化的文章 /article/42，"
+        "本地示例 IP 192.168.1.1，commit 7c01b585。"
+    )
+    assert redact_secrets(prose, profile="secrets") == prose
 
 
-def test_middleware_redacts_tool_message_output() -> None:
+def test_strict_redaction_validates_checksums_and_catches_bare_hex_keys() -> None:
+    bare_hex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"
+    sample = (
+        f"凭证：\n{bare_hex}\n"
+        "手机 13800138000，身份证 11010519491231002X，假身份证 110105194912310029，"
+        "测试卡 4111111111111111，普通长编号 4111111111111112"
+    )
+    rep = redact_with_report(sample, profile="strict")
+    assert bare_hex not in rep.text
+    assert "13800138000" not in rep.text
+    assert "11010519491231002X" not in rep.text
+    assert "4111111111111111" not in rep.text
+    # Invalid checksums are NOT falsely redacted.
+    assert "110105194912310029" in rep.text
+    assert "4111111111111112" in rep.text
+    assert {"hex_secret", "cn_phone", "cn_id_card", "bank_card"} <= set(rep.rules)
+    assert profile_for_tool("my_inbox") == "strict"
+    assert profile_for_tool("read_article") == "secrets"
+
+
+def test_middleware_and_trace_record_redaction_observability() -> None:
     mw = ToolCallIdMiddleware()
 
     class _FakeReq:
-        tool_call: dict[str, Any] = {"id": "call_redact_1", "name": "demo_tool"}
+        tool_call: dict[str, Any] = {"id": "call_redact_1", "name": "my_support"}
 
     async def _handler(_req: Any) -> ToolMessage:
         return ToolMessage(
-            content="token leaked: --token=very_secret_credential_value_12345",
+            content="token leaked: --token=very_secret_credential_value_12345 电话 13912345678",
+            name="my_support",
             tool_call_id="call_redact_1",
         )
 
     out = asyncio.run(mw.awrap_tool_call(_FakeReq(), _handler))  # type: ignore[arg-type]
     assert isinstance(out, ToolMessage)
     assert "very_secret_credential_value_12345" not in str(out.content)
-    assert REDACTED in str(out.content)
+    assert "13912345678" not in str(out.content)
+    assert "[REDACTED:auth_flag]" in str(out.content)
+    assert "[REDACTED:cn_phone]" in str(out.content)
+    assert out.additional_kwargs["redaction"]["count"] == 2
+
+    trace = TurnTrace(
+        thread_id="t1",
+        uid=2,
+        role="user",
+        conversation_id=9,
+        kind="stream",
+        message_preview="帮我查下 postgres://u:MyPass1234@db/app 连不上",
+        model="deepseek-chat",
+        error="upstream failed with Bearer secret_bearer_token_abcdefghij",
+    )
+    trace.record_update({"tools": {"messages": [out]}})
+    rec = trace.to_record()
+    assert "MyPass1234" not in rec["message_preview"]
+    assert "secret_bearer_token_abcdefghij" not in str(rec["error"])
+    assert rec["redaction_count"] == 4
+    assert {"auth_flag", "bearer", "cn_phone", "dsn"} <= set(rec["redaction_rules"])
+
+    otlp = build_otlp_payload(rec)
+    attrs = {
+        a["key"]: a["value"]
+        for a in otlp["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+    }
+    assert attrs["saudade.redaction.count"] == {"intValue": "4"}
+    assert "auth_flag" in attrs["saudade.redaction.rules"]["stringValue"]
 
 
 def test_format_inbox_hides_sensitive_message_content_and_preserves_title() -> None:

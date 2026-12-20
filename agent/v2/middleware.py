@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from datetime import datetime
@@ -17,6 +18,7 @@ from agent.v2.media import parse_weather_brief
 from agent.v2.redaction import redact_tool_message
 from agent.v2.state import RunContext
 
+logger = logging.getLogger(__name__)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _current_tool_call_id: ContextVar[str] = ContextVar("v2_tool_call_id", default="")
 
@@ -175,6 +177,23 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
         return await handler(request)
 
 
+def _scrub_tool_result(
+    tool_name: str,
+    result: ToolMessage | Command[Any],
+) -> ToolMessage | Command[Any]:
+    if not isinstance(result, ToolMessage):
+        return result
+    cleaned, count, rules = redact_tool_message(result, tool_name=tool_name)
+    if count > 0:
+        logger.warning(
+            "[v2.redaction] tool=%s count=%d rules=%s",
+            tool_name or result.name or "unknown",
+            count,
+            ",".join(rules),
+        )
+    return cleaned
+
+
 class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
     """Exposes `tool_call_id` for Idempotency-Keys and redacts secrets in tool outputs."""
 
@@ -184,10 +203,10 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
         handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
     ) -> ToolMessage | Command[Any]:
         call_id = str(request.tool_call.get("id") or "").strip()
+        tool_name = str(request.tool_call.get("name") or "").strip()
         token = _current_tool_call_id.set(call_id)
         try:
-            result = handler(request)
-            return redact_tool_message(result) if isinstance(result, ToolMessage) else result
+            return _scrub_tool_result(tool_name, handler(request))
         finally:
             _current_tool_call_id.reset(token)
 
@@ -197,9 +216,9 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
         call_id = str(request.tool_call.get("id") or "").strip()
+        tool_name = str(request.tool_call.get("name") or "").strip()
         token = _current_tool_call_id.set(call_id)
         try:
-            result = await handler(request)
-            return redact_tool_message(result) if isinstance(result, ToolMessage) else result
+            return _scrub_tool_result(tool_name, await handler(request))
         finally:
             _current_tool_call_id.reset(token)

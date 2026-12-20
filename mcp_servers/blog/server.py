@@ -35,6 +35,7 @@ from pydantic import BaseModel
 
 from agent.v2.client import BlogV1Client, _host_base_url
 from agent.v2.persistence import default_semantic_search
+from agent.v2.redaction import profile_for_tool, redact_secrets, redact_with_report
 from agent.v2.registry import ToolRegistry
 from agent.v2.runs.settler import sign_internal_body
 from agent.v2.state import RiskTier, Role
@@ -432,9 +433,20 @@ class BlogMcpServer:
             }
             output = await tool.ainvoke(args, config=config)
             raw_text = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
-            text = _wrap_if_untrusted(name, args, raw_text)
+            redacted = redact_with_report(raw_text, profile=profile_for_tool(name))
+            if redacted.count > 0:
+                logger.warning(
+                    "[mcp.blog.redaction] tool=%s uid=%d count=%d rules=%s",
+                    name,
+                    uid,
+                    redacted.count,
+                    ",".join(redacted.rules),
+                )
+            text = _wrap_if_untrusted(name, args, redacted.text)
             risk = self._tool_risks.get(name, RiskTier.TIER_2_HIGH_WRITE)
-            await self._record_audit(uid=uid, name=name, risk=risk, args=args, result_text=raw_text)
+            await self._record_audit(
+                uid=uid, name=name, risk=risk, args=args, result_text=redacted.text
+            )
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
             logger.info("[mcp.blog] tool=%s uid=%d ok=true elapsed_ms=%.1f", name, uid, elapsed_ms)
             return {
@@ -450,11 +462,12 @@ class BlogMcpServer:
                 elapsed_ms,
                 type(exc).__name__,
             )
+            safe_exc = redact_secrets(str(exc), profile="strict")
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "content": [{"type": "text", "text": f"工具执行失败：{exc}"}],
+                    "content": [{"type": "text", "text": f"工具执行失败：{safe_exc}"}],
                     "isError": True,
                 },
             }

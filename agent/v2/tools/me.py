@@ -151,7 +151,7 @@ def _format_inbox_message_line(m: dict[str, Any]) -> str:
             "（含机密内容，已隐藏正文，请前往个人中心「站内信箱」亲自查收）"
         )
     prefix = f"**{title}**：" if title else ""
-    snippet = redact_secrets(str(m.get("content") or ""))[:120]
+    snippet = redact_secrets(str(m.get("content") or ""), profile="strict")[:120]
     return f"- #{m.get('id')} [{status}] 来自用户 #{m.get('from_user_id')}：{prefix}{snippet}"
 
 
@@ -167,7 +167,8 @@ def _format_inbox(data: dict[str, Any]) -> str:
         else:
             lines = [
                 f"- #{n.get('id')} [{'已读' if n.get('is_read') else '未读'}] "
-                f"**{n.get('title', '')}**：{redact_secrets(str(n.get('content') or ''))[:120]}"
+                f"**{n.get('title', '')}**："
+                f"{redact_secrets(str(n.get('content') or ''), profile='strict')[:120]}"
                 for n in notifications
             ]
             parts.append("### 通知\n" + "\n".join(lines))

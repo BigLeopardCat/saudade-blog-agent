@@ -117,7 +117,11 @@ def build_otlp_payload(
         "saudade.status": str(record.get("status") or "ok"),
         "saudade.rounds": int(record.get("rounds") or 0),
         "saudade.ttft_ms": record.get("ttft_ms"),
+        "saudade.redaction.count": int(record.get("redaction_count") or 0),
     }
+    redaction_rules = record.get("redaction_rules")
+    if isinstance(redaction_rules, list) and redaction_rules:
+        root_attrs["saudade.redaction.rules"] = ",".join(str(r) for r in redaction_rules)
     spans: list[dict[str, Any]] = [
         _make_span(
             trace_id=trace_id,

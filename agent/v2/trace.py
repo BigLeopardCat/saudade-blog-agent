@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.messages import AIMessage, ToolMessage
 
+from agent.v2.redaction import redact_with_report
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,8 @@ class TurnTrace:
     provider_billing_source: str | None = None
     provider_cost_usd: float | None = None
     provider_list_cost_usd: float | None = None
+    redaction_count: int = 0
+    redaction_rules: set[str] = field(default_factory=set)
     status: str = "ok"
     error: str | None = None
 
@@ -191,6 +194,14 @@ class TurnTrace:
                     name=str(msg.name or ""),
                     status=status,
                 )
+                meta = msg.additional_kwargs.get("redaction")
+                if isinstance(meta, dict):
+                    count = meta.get("count")
+                    if isinstance(count, int) and count > 0:
+                        self.redaction_count += count
+                    rules = meta.get("rules")
+                    if isinstance(rules, list):
+                        self.redaction_rules.update(str(r) for r in rules if r)
 
     def _upsert_tool_status(self, *, call_id: str, name: str, status: str) -> None:
         for entry in self.tool_calls:
@@ -207,7 +218,16 @@ class TurnTrace:
         )
 
     def to_record(self) -> dict[str, Any]:
-        preview = " ".join(self.message_preview.split())[:160]
+        preview_rep = redact_with_report(" ".join(self.message_preview.split()), profile="strict")
+        preview = preview_rep.text[:160]
+        redaction_count = self.redaction_count + preview_rep.count
+        redaction_rules = set(self.redaction_rules) | set(preview_rep.rules)
+        safe_error = self.error
+        if safe_error:
+            err_rep = redact_with_report(safe_error, profile="strict")
+            safe_error = err_rep.text
+            redaction_count += err_rep.count
+            redaction_rules.update(err_rep.rules)
         return {
             "trace_id": self.trace_id,
             "thread_id": self.thread_id,
@@ -243,7 +263,9 @@ class TurnTrace:
                 if self.provider_list_cost_usd is not None
                 else None
             ),
-            "error": self.error,
+            "redaction_count": redaction_count,
+            "redaction_rules": sorted(redaction_rules),
+            "error": safe_error,
         }
 
 
