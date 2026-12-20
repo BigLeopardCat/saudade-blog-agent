@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
@@ -15,15 +17,29 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMes
 from langgraph.types import Command
 
 from agent.v2.media import parse_weather_brief
+from agent.v2.policy import classify_risk
 from agent.v2.redaction import redact_tool_message
-from agent.v2.state import RunContext
+from agent.v2.state import RiskTier, RunContext
 
 logger = logging.getLogger(__name__)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _current_tool_call_id: ContextVar[str] = ContextVar("v2_tool_call_id", default="")
+_turn_read_calls: ContextVar[dict[str, int] | None] = ContextVar("v2_turn_read_calls", default=None)
 _KEEP_RECENT_IMAGE_TURNS = 2
 _STALE_IMAGE_PLACEHOLDER = "[历史图片已省略]"
 _ABANDONED_TOOL_FALLBACK = "上一轮工具调用未完成，已自动中止。"
+MAX_TOOL_OUTPUT_CHARS = 10_000
+_TOOL_LIMIT_SENTINEL = "Tool call limit exceeded"
+
+
+@contextlib.contextmanager
+def turn_tool_dedup_scope() -> Iterator[None]:
+    """Bind a per-turn read-tool deduplication table for loop-breaking."""
+    token = _turn_read_calls.set({})
+    try:
+        yield
+    finally:
+        _turn_read_calls.reset(token)
 
 
 def current_tool_call_id() -> str:
@@ -362,6 +378,16 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
             prepared = inject_ephemeral_context(prepared, ctx)
         return prepared
 
+    @staticmethod
+    def _budget_exhausted(messages: Sequence[AnyMessage]) -> bool:
+        for msg in reversed(messages):
+            if isinstance(msg, HumanMessage):
+                return False
+            if isinstance(msg, ToolMessage) and isinstance(msg.content, str):
+                if _TOOL_LIMIT_SENTINEL in msg.content:
+                    return True
+        return False
+
     def wrap_model_call(
         self,
         request: ModelRequest[RunContext],
@@ -369,6 +395,8 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
     ) -> ModelResponse[Any]:
         ctx = request.runtime.context if request.runtime is not None else None
         updated = self._prepare(request.messages, ctx)
+        if self._budget_exhausted(updated):
+            return handler(request.override(messages=updated, tools=[]))
         return handler(request.override(messages=updated))
 
     async def awrap_model_call(
@@ -378,7 +406,21 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
     ) -> ModelResponse[Any]:
         ctx = request.runtime.context if request.runtime is not None else None
         updated = self._prepare(request.messages, ctx)
+        if self._budget_exhausted(updated):
+            return await handler(request.override(messages=updated, tools=[]))
         return await handler(request.override(messages=updated))
+
+
+def _truncate_tool_message(
+    msg: ToolMessage,
+    *,
+    max_chars: int = MAX_TOOL_OUTPUT_CHARS,
+) -> ToolMessage:
+    if isinstance(msg.content, str) and len(msg.content) > max_chars:
+        orig_len = len(msg.content)
+        clipped = f"{msg.content[:max_chars]}\n…[输出过长已截断，原长 {orig_len} 字符]"
+        return msg.model_copy(update={"content": clipped})
+    return msg
 
 
 def _scrub_tool_result(
@@ -395,11 +437,45 @@ def _scrub_tool_result(
             count,
             ",".join(rules),
         )
-    return cleaned
+    return _truncate_tool_message(cleaned)
+
+
+def _check_duplicate_read_call(
+    tool_name: str,
+    args: Any,
+    call_id: str,
+) -> ToolMessage | None:
+    seen = _turn_read_calls.get()
+    if seen is None or not tool_name:
+        return None
+    args_dict = args if isinstance(args, dict) else {}
+    if classify_risk(tool_name, args=args_dict) is not RiskTier.TIER_0_READ:
+        return None
+    try:
+        encoded = json.dumps(args_dict, ensure_ascii=False, sort_keys=True, default=str)
+        key = f"{tool_name}:{encoded}"
+    except Exception:  # noqa: BLE001
+        return None
+    count = seen.get(key, 0) + 1
+    seen[key] = count
+    if count >= 2:
+        logger.info(
+            "[v2.dedup] short-circuited duplicate read call tool=%s count=%d",
+            tool_name,
+            count,
+        )
+        return ToolMessage(
+            content=(
+                "本轮已使用相同参数查询过该工具，请直接基于上方已有结果作答，勿重复调用。"
+            ),
+            name=tool_name,
+            tool_call_id=call_id,
+        )
+    return None
 
 
 class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
-    """Exposes `tool_call_id` for Idempotency-Keys and redacts secrets in tool outputs."""
+    """Exposes `tool_call_id`, deduplicates repeat read calls, redacts and caps outputs."""
 
     def wrap_tool_call(
         self,
@@ -408,6 +484,9 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
     ) -> ToolMessage | Command[Any]:
         call_id = str(request.tool_call.get("id") or "").strip()
         tool_name = str(request.tool_call.get("name") or "").strip()
+        dup = _check_duplicate_read_call(tool_name, request.tool_call.get("args"), call_id)
+        if dup is not None:
+            return dup
         token = _current_tool_call_id.set(call_id)
         try:
             return _scrub_tool_result(tool_name, handler(request))
@@ -421,6 +500,9 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
     ) -> ToolMessage | Command[Any]:
         call_id = str(request.tool_call.get("id") or "").strip()
         tool_name = str(request.tool_call.get("name") or "").strip()
+        dup = _check_duplicate_read_call(tool_name, request.tool_call.get("args"), call_id)
+        if dup is not None:
+            return dup
         token = _current_tool_call_id.set(call_id)
         try:
             return _scrub_tool_result(tool_name, await handler(request))

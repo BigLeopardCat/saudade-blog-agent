@@ -99,16 +99,29 @@ class CancellableModel(BaseChatModel):
         last_usage: Any | None = None
         last_billing: dict[str, Any] | None = None
         async for chunk in super()._astream(
-            messages, stop=stop, run_manager=run_manager, **kwargs
+            messages, stop=stop, run_manager=None, **kwargs
         ):
             cleaned, usage, billing = _extract_and_strip_chunk_telemetry(chunk)
             if usage is not None:
                 last_usage = usage
             if billing is not None:
                 last_billing = billing
+            if run_manager is not None:
+                await run_manager.on_llm_new_token(
+                    cleaned.text,
+                    chunk=cleaned,
+                    logprobs=(cleaned.generation_info or {}).get("logprobs"),
+                )
             yield cleaned
         if last_usage is not None or last_billing is not None:
-            yield _build_final_telemetry_chunk(last_usage, last_billing)
+            final_chunk = _build_final_telemetry_chunk(last_usage, last_billing)
+            if run_manager is not None:
+                await run_manager.on_llm_new_token(
+                    final_chunk.text,
+                    chunk=final_chunk,
+                    logprobs=(final_chunk.generation_info or {}).get("logprobs"),
+                )
+            yield final_chunk
 
     def _stream(
         self,
@@ -122,16 +135,29 @@ class CancellableModel(BaseChatModel):
             last_usage: Any | None = None
             last_billing: dict[str, Any] | None = None
             for chunk in super()._stream(
-                messages, stop=stop, run_manager=run_manager, **kwargs
+                messages, stop=stop, run_manager=None, **kwargs
             ):
                 cleaned, usage, billing = _extract_and_strip_chunk_telemetry(chunk)
                 if usage is not None:
                     last_usage = usage
                 if billing is not None:
                     last_billing = billing
+                if run_manager is not None:
+                    run_manager.on_llm_new_token(
+                        cleaned.text,
+                        chunk=cleaned,
+                        logprobs=(cleaned.generation_info or {}).get("logprobs"),
+                    )
                 yield cleaned
             if last_usage is not None or last_billing is not None:
-                yield _build_final_telemetry_chunk(last_usage, last_billing)
+                final_chunk = _build_final_telemetry_chunk(last_usage, last_billing)
+                if run_manager is not None:
+                    run_manager.on_llm_new_token(
+                        final_chunk.text,
+                        chunk=final_chunk,
+                        logprobs=(final_chunk.generation_info or {}).get("logprobs"),
+                    )
+                yield final_chunk
             return
         for chunk in io.iterate(lambda: self._astream(messages, stop=stop, **kwargs)):
             if run_manager:

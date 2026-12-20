@@ -25,7 +25,7 @@ from agent.v2.graph import (
     resolve_recursion_limit,
 )
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
-from agent.v2.middleware import build_stable_turn_message
+from agent.v2.middleware import build_stable_turn_message, turn_tool_dedup_scope
 from agent.v2.runs.models import (
     ActiveRunConflictError,
     ActorKind,
@@ -46,7 +46,6 @@ from agent.v2.runs.store import RunStore
 from agent.v2.state import CallerIdentity, RunContext
 from agent.v2.trace import TurnTrace, record_v2_trace
 from config.settings import settings
-from models.media import ModelMediaHandler
 from models.session import session_scope
 
 logger = logging.getLogger(__name__)
@@ -97,13 +96,11 @@ def _new_message_id() -> str:
 
 
 def _build_run_config(thread_id: str, *, with_media_handler: bool = False) -> RunnableConfig:
-    cfg: RunnableConfig = {
+    _ = with_media_handler
+    return {
         "configurable": {"thread_id": thread_id},
         "recursion_limit": resolve_recursion_limit(),
     }
-    if with_media_handler:
-        cfg["callbacks"] = [ModelMediaHandler()]
-    return cfg
 
 
 async def _close_iterator(aiter: Any) -> None:
@@ -472,7 +469,7 @@ class RunManager:
             )
             session_raw = f"saudade-v2:{caller.uid}:{caller.role.value}:{caller.conversation_id}"
             session_key = hashlib.sha256(session_raw.encode("utf-8")).hexdigest()
-            with session_scope(session_key):
+            with session_scope(session_key), turn_tool_dedup_scope():
                 aiter = graph.astream(
                     effective_input,
                     config=config,
@@ -626,20 +623,24 @@ class RunManager:
         parent = await self.store.get_run(parent_run_id)
         if parent is None:
             raise RunNotFoundError(parent_run_id)
-        claimed = await self.store.claim_proposal(parent_run_id, req.proposal_id)
-        if not claimed:
-            raise StaleProposalError("该确认卡片已处理、已过期或 proposal_id 不匹配。")
-        candidate = RunRecord(
-            run_id=_new_run_id(),
-            thread_id=parent.thread_id,
-            owner_uid=caller.uid,
-            actor_kind=parent.actor_kind,
-            trigger=RunTrigger.RESUME,
-            status=RunStatus.QUEUED,
-            parent_run_id=parent_run_id,
-        )
+        active = await self.store.get_active_run(parent.thread_id)
+        if active is not None:
+            raise ActiveRunConflictError(parent.thread_id, active.run_id)
         slot_lease = self._acquire_slot()
+        claimed = False
         try:
+            claimed = await self.store.claim_proposal(parent_run_id, req.proposal_id)
+            if not claimed:
+                raise StaleProposalError("该确认卡片已处理、已过期或 proposal_id 不匹配。")
+            candidate = RunRecord(
+                run_id=_new_run_id(),
+                thread_id=parent.thread_id,
+                owner_uid=caller.uid,
+                actor_kind=parent.actor_kind,
+                trigger=RunTrigger.RESUME,
+                status=RunStatus.QUEUED,
+                parent_run_id=parent_run_id,
+            )
             stored, _ = await self.store.create_run(candidate)
         except BaseException:
             if slot_lease is not None:
@@ -688,18 +689,24 @@ class RunManager:
         task = self._tasks.get(run_id)
         if task is not None and not task.done():
             task.cancel()
-            if wait_timeout > 0:
-                with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
-                    await asyncio.wait_for(asyncio.shield(task), timeout=wait_timeout)
-        elif task is None:
+            with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(
+                    asyncio.shield(task),
+                    timeout=wait_timeout if wait_timeout > 0 else 0.05,
+                )
+        latest = await self.store.get_run(run_id)
+        if latest is not None and latest.status.is_active and (task is None or task.done()):
             updated = await self.store.update_run(
                 run_id,
                 status=RunStatus.CANCELLED,
                 finished_at=utc_now_iso(),
             )
+            await self._emit(run_id, "cancelled", {"run_id": run_id})
+            self._close_subscribers(run_id)
+            self._tasks.pop(run_id, None)
+            self._cancel_flags.pop(run_id, None)
             if updated is not None:
                 return updated
-        latest = await self.store.get_run(run_id)
         return latest or rec
 
     async def subscribe(

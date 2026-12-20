@@ -561,7 +561,12 @@
             } else if (m.t === 'error') {
               h.finished = true;
               h.el.dataset.finished = '1';
-              applyMsg(h.contentSpan, m.msg);
+              h.contentSpan.classList.remove('msg-streaming');
+              const errNote = document.createElement('div');
+              errNote.className = 'chat-msg-err-note';
+              errNote.dataset.errMsg = String(m.msg || '');
+              errNote.textContent = m.msg || '请求发生异常，请稍后重试';
+              h.contentSpan.appendChild(errNote);
               delete live[m.roundId];
             } else if (m.t === 'discard') {
               // 远端丢弃该轮：删句柄 + 删内存条目（用户消息 id 由 m.userItemId 指出）。
@@ -928,6 +933,17 @@
                 if (entry.kind === 'stopped') line.className = 'chat-msg-failed-text chat-task-description';
                 ui.text(line, (entry.kind === 'stopped' ? "{0}" : "⏳ 该条消息未收到回复{0}"), (entry.kind === 'stopped' ? {"0": (entry.task_id ? '可以继续任务，也可以输入新的要求。' : '可以重新发送或编辑这条消息。')} : {"0": (entry.reason ? '：' + entry.reason : '（可能已超时或网络中断）')}));
                 failedNoteEl.appendChild(line);
+                if (entry.trace_id) {
+                  const tag = document.createElement('span');
+                  tag.className = 'chat-msg-trace-tag';
+                  tag.textContent = `Trace ${entry.trace_id}`;
+                  tag.title = '点击复制 Trace ID';
+                  tag.addEventListener('click', () => {
+                    navigator.clipboard?.writeText(String(entry.trace_id)).catch(() => {});
+                  });
+                  line.appendChild(document.createTextNode(' '));
+                  line.appendChild(tag);
+                }
                 // The stream layer mounts actions and verifies the original user message.
                 const slot = document.createElement('div');
                 slot.className = 'chat-msg-retry-slot';

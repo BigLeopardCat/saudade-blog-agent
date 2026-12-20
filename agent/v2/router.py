@@ -38,7 +38,7 @@ from agent.v2.graph import (
     resolve_recursion_limit,
 )
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
-from agent.v2.middleware import build_stable_turn_message
+from agent.v2.middleware import build_stable_turn_message, turn_tool_dedup_scope
 from agent.v2.persistence import default_semantic_search
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.runs.manager import RunManager, RunSettler
@@ -48,7 +48,6 @@ from agent.v2.tools import build_tool_registry
 from agent.v2.tools.public import format_extension_catalog
 from agent.v2.trace import TurnTrace, record_v2_trace, write_trace_sync
 from config.settings import settings
-from models.media import ModelMediaHandler
 from models.session import current_session, session_scope
 
 logger = logging.getLogger(__name__)
@@ -573,15 +572,13 @@ def _build_run_config(
     LangGraph copies `configurable` scalars into persisted checkpoint metadata;
     credentials and caller claims therefore travel exclusively via `RunContext`.
     """
-    cfg: RunnableConfig = {
+    _ = with_media_handler
+    return {
         "configurable": {
             "thread_id": caller.thread_id,
         },
         "recursion_limit": resolve_recursion_limit(),
     }
-    if with_media_handler:
-        cfg["callbacks"] = [ModelMediaHandler()]
-    return cfg
 
 
 async def _finish_normal_stream(aiter: Any, trace: TurnTrace) -> None:
@@ -676,7 +673,7 @@ async def _stream_graph(
             trace.mark_token(short_circuit)
             yield _sse("token", {"text": short_circuit})
         else:
-            with session_scope(_provider_session_key(caller)):
+            with session_scope(_provider_session_key(caller)), turn_tool_dedup_scope():
                 aiter = graph.astream(
                     effective_input,
                     config=config,

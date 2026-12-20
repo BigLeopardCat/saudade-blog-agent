@@ -314,10 +314,11 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
     const attachHistoryFailedRetry = () => {
         messages.querySelectorAll('.chat-msg-retry-slot').forEach((slot) => {
             const text = slot.dataset.failedText || '';
-            if (!text)
+            const turnId = slot.dataset.turnId || '';
+            if (!text && !turnId)
                 return;
             messages.querySelectorAll('.chat-msg-retry').forEach((w) => {
-                if (w.parentNode !== slot && w.dataset.turnId === slot.dataset.turnId
+                if (w.parentNode !== slot && turnId && w.dataset.turnId === turnId
                     && w.parentNode)
                     w.parentNode.removeChild(w);
             });
@@ -327,10 +328,10 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
             let saved = null;
             try {
                 const entries = JSON.parse(localStorage.getItem(FAILED_KEY) || '[]');
-                saved = entries.find(x => x && x.turn_id === slot.dataset.turnId && String(x.conv_id) === String(ctx.state.conv)) || null;
+                saved = entries.find(x => x && x.turn_id === turnId && String(x.conv_id) === String(ctx.state.conv)) || null;
             }
             catch (_) { }
-            attachRetryActions(slot, note, text, slot.dataset.turnId, {
+            attachRetryActions(slot, note, text, turnId, {
                 traceId: saved?.trace_id || '',
                 errorCode: saved?.error_code || '',
                 errMsg: saved?.reason || '',
@@ -415,11 +416,22 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
                     const remotePartial = victim.contentSpan
                         && victim.contentSpan.classList.contains('msg-streaming')
                         ? victim.contentSpan.textContent : '';
-                    renderFailed(victim.contentSpan, errMsg, remotePartial);
+                    const failMeta = {
+                        convId: r.convId ?? ctx.state.conv,
+                        turnId: r.turnId || '',
+                        traceId: victim.el?.dataset?.traceId || '',
+                        errorCode: 'TimeoutError',
+                        errMsg,
+                        userPrompt: r.msg || '',
+                        partial: remotePartial,
+                        includeInlineFeedback: !!r.silent,
+                        onFeedback: feedbackUI.openErrorFeedback,
+                    };
+                    renderFailed(victim.contentSpan, errMsg, remotePartial, failMeta);
                     broadcast({ t: 'error', msg: errMsg, roundId: r.roundId });
                     if (!r.silent) {
-                        attachRetryActions(victim.contentSpan, victim.el, r.msg, r.turnId);
-                        persistFailedRound(r.msg, errMsg);
+                        attachRetryActions(victim.contentSpan, victim.el, r.msg, r.turnId, failMeta);
+                        persistFailedRound(r.msg, errMsg, 'failed', failMeta);
                     }
                     delete ctx.state.live[r.roundId];
                     broadcast({ t: 'idle', roundId: r.roundId, from: engine.windowId });

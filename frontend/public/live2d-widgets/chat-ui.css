@@ -798,6 +798,7 @@
 #waifu-chat .chat-msg-trace-tag:hover { color: var(--chat-ink); border-color: var(--chat-accent); }
 #waifu-chat .chat-feedback-btn { color: var(--chat-danger); border-color: color-mix(in srgb, var(--chat-danger) 35%, var(--chat-line)); }
 #waifu-chat .chat-feedback-btn:hover { background: color-mix(in srgb, var(--chat-danger) 10%, transparent); border-color: var(--chat-danger); color: var(--chat-danger); }
+#waifu-chat .chat-err-feedback-inline { margin-left: auto; padding: 2px 8px; font-size: 11px; line-height: 1.4; }
 #waifu-chat .chat-feedback-backdrop {
   position: absolute;
   inset: 0;

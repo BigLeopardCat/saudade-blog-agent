@@ -165,6 +165,34 @@
         enhancedMessages.add(message);
       });
     };
+    const ensureErrorFeedbackButtons = () => {
+      // Universal invariant: every rendered error note or failed card MUST expose a feedback action.
+      messages.querySelectorAll('.chat-msg-err-note, .chat-msg-failed-note').forEach(node => {
+        const scope = node.closest('.chat-msg') || node;
+        if (scope.querySelector('.chat-feedback-btn')) return;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chat-retry-btn chat-feedback-btn chat-err-feedback-inline';
+        ui.text(btn, '⚑ 反馈异常', {});
+        btn.addEventListener('click', () => {
+          const traceId = node.dataset?.traceId
+            || scope.dataset?.traceId
+            || (scope.querySelector('.chat-msg-trace-tag')?.textContent || '').replace(/^.*Trace\s*/i, '').trim()
+            || '';
+          const errText = node.dataset?.errMsg || node.textContent?.trim() || '';
+          const contentEl = scope.querySelector('.msg-text');
+          ctx.ui.openErrorFeedback?.({
+            source: 'chat_error',
+            convId: ctx.state.conv,
+            traceId,
+            errorCode: node.dataset?.errorCode || '',
+            errorMessage: errText.slice(0, 240),
+            replyExcerpt: contentEl ? copyText(contentEl).slice(0, 360) : '',
+          });
+        });
+        node.appendChild(btn);
+      });
+    };
     function refresh() {
       const state = deriveState({ isSending: ctx.state.isSending,
         remoteBusy: Object.keys(ctx.state.remoteRounds || {}).length > 0,
@@ -213,6 +241,7 @@
       ctx.ui.refreshTaskStatus?.();
       ui.localize(panel);
       addCopyButtons();
+      ensureErrorFeedbackButtons();
     }
     const schedule = () => {
       if (queued) return;

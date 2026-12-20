@@ -566,10 +566,14 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             const errMsg = '长时间未收到回复，请稍后重试';
                             const failMeta = {
                                 convId: roundState.convId ?? ctx.state.conv,
+                                turnId: roundState.turnId || '',
                                 traceId: reply.traceId || '',
                                 errorCode: 'TimeoutError',
                                 errMsg,
+                                userPrompt: msg || '',
                                 partial: reply.text,
+                                includeInlineFeedback: !!silent,
+                                onFeedback: ctx.ui.openErrorFeedback,
                             };
                             if (failMeta.traceId && div) div.dataset.traceId = failMeta.traceId;
                             renderFailed(contentSpan, errMsg, reply.text, failMeta);
@@ -590,10 +594,14 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             || ('网络错误: ' + (e && e.message ? e.message : '未知错误'));
                         const failMeta = {
                             convId: roundState.convId ?? ctx.state.conv,
+                            turnId: roundState.turnId || '',
                             traceId: (e && e.traceId) || reply.traceId || '',
                             errorCode: (e && e.errorCode) || (e && e.name && e.name !== 'Error' ? e.name : ''),
                             errMsg,
+                            userPrompt: msg || '',
                             partial: reply.text,
+                            includeInlineFeedback: !!silent,
+                            onFeedback: ctx.ui.openErrorFeedback,
                         };
                         if (failMeta.traceId && div) div.dataset.traceId = failMeta.traceId;
                         if (ctx.state.confirmRound) {

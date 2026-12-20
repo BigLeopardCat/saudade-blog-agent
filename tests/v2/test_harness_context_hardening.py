@@ -19,10 +19,14 @@ from agent.v2.graph import (
     resolve_recursion_limit,
 )
 from agent.v2.middleware import (
+    MAX_TOOL_OUTPUT_CHARS,
+    _check_duplicate_read_call,
+    _scrub_tool_result,
     build_stable_turn_message,
     inject_ephemeral_context,
     sanitize_model_messages,
     strip_stale_inline_images,
+    turn_tool_dedup_scope,
 )
 from agent.v2.policy import ApprovalItem, compute_proposal_id
 from agent.v2.redaction import redact_with_report
@@ -31,6 +35,7 @@ from agent.v2.router import router as v2_router
 from agent.v2.runs.models import RunRecord, RunStatus, RunTrigger
 from agent.v2.runs.store import InMemoryRunStore
 from agent.v2.state import CallerIdentity, Role, RunContext
+from agent.v2.trace import TurnTrace
 from config.settings import settings
 
 
@@ -275,3 +280,51 @@ async def test_invalidate_interrupted_proposals_on_store() -> None:
     cleared = await store.invalidate_interrupted_proposals("u1:c77")
     assert cleared == 1
     assert await store.claim_proposal("run_int_1", "prop_abc123") is False
+
+
+def test_tool_output_truncation_and_read_dedup_scope() -> None:
+    huge = ToolMessage(
+        content="x" * (MAX_TOOL_OUTPUT_CHARS + 500),
+        name="my_support",
+        tool_call_id="c1",
+    )
+    scrubbed = _scrub_tool_result("my_support", huge)
+    assert isinstance(scrubbed, ToolMessage)
+    assert isinstance(scrubbed.content, str)
+    assert len(scrubbed.content) < MAX_TOOL_OUTPUT_CHARS + 100
+    assert "输出过长已截断" in scrubbed.content
+
+    with turn_tool_dedup_scope():
+        args_unread = {"kind": "overview", "unread_only": True}
+        first = _check_duplicate_read_call("my_inbox", args_unread, "c1")
+        assert first is None
+        second = _check_duplicate_read_call("my_inbox", args_unread, "c2")
+        assert isinstance(second, ToolMessage)
+        assert "勿重复调用" in str(second.content)
+        # Different args are NOT blocked.
+        args_all = {"kind": "overview", "unread_only": False}
+        diff = _check_duplicate_read_call("my_inbox", args_all, "c3")
+        assert diff is None
+
+
+def test_turn_trace_classifies_wrapped_hitl_rejection() -> None:
+    trace = TurnTrace(
+        thread_id="u1:c1",
+        uid=1,
+        role="admin",
+        conversation_id=1,
+        kind="resume",
+        message_preview="decision=reject",
+        model="test-model",
+        hitl_decision="reject",
+    )
+    msg = ToolMessage(
+        content=(
+            "User rejected the tool call for `admin_delete_records` with reason: "
+            "用户取消了本次操作，未执行任何写入。"
+        ),
+        name="admin_delete_records",
+        tool_call_id="call_1",
+        status="error",
+    )
+    assert trace._resolve_tool_status("HumanInTheLoopMiddleware.after_model", msg) == "rejected"

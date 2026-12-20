@@ -188,7 +188,12 @@ export function renderFailed(applyMsg, span, errMsg, partial, meta = null) {
         applyMsg(span, partial || '');
         const note = document.createElement('div');
         note.className = 'chat-msg-err-note';
-        note.textContent = errMsg;
+        note.dataset.errMsg = String(errMsg || '');
+        if (meta?.traceId) note.dataset.traceId = String(meta.traceId);
+        if (meta?.errorCode) note.dataset.errorCode = String(meta.errorCode);
+        const textSpan = document.createElement('span');
+        textSpan.textContent = errMsg;
+        note.appendChild(textSpan);
         const traceParts = [];
         if (meta?.convId != null && meta.convId !== '') traceParts.push(`#${meta.convId}`);
         if (meta?.traceId) traceParts.push(`Trace ${meta.traceId}`);
@@ -201,6 +206,25 @@ export function renderFailed(applyMsg, span, errMsg, partial, meta = null) {
                 navigator.clipboard?.writeText(traceParts.join(' ')).catch(() => { });
             });
             note.appendChild(tag);
+        }
+        if (meta?.includeInlineFeedback && typeof meta.onFeedback === 'function') {
+            const fbBtn = document.createElement('button');
+            fbBtn.type = 'button';
+            fbBtn.className = 'chat-retry-btn chat-feedback-btn chat-err-feedback-inline';
+            fbBtn.textContent = '⚑ 反馈异常';
+            fbBtn.addEventListener('click', () => {
+                meta.onFeedback({
+                    source: 'chat_error',
+                    convId: meta.convId,
+                    turnId: meta.turnId || '',
+                    traceId: meta.traceId || '',
+                    errorCode: meta.errorCode || '',
+                    errorMessage: errMsg || '',
+                    userPrompt: meta.userPrompt || '',
+                    replyExcerpt: partial || '',
+                });
+            });
+            note.appendChild(fbBtn);
         }
         span.appendChild(note);
     }

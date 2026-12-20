@@ -110,7 +110,8 @@ class MySupportArgs(BaseModel):
             "对话内客服与工单操作：list（查看我的工单）、detail（查看单条详情）、"
             "open（新建咨询或人工工单）、reply（补充回复）、escalate（转为人工工单）、"
             "resolve_and_rate（标记已解决并提交 1-5 星评分与评语）、"
-            "prompt_feedback（答疑/处理完毕后在对话框展示「确认已解决 + 五星评分」交互卡）。"
+            "prompt_feedback（仅在答疑或工单确实处理完结后展示「确认已解决 + 五星评分」交互卡；"
+            "仍在追问申请参数时勿提前调用）。"
         ),
     )
     case_id: int | None = Field(
@@ -167,10 +168,20 @@ def _format_inbox_message_line(m: dict[str, Any]) -> str:
     return f"- #{m.get('id')} [{status}] 来自用户 #{m.get('from_user_id')}：{prefix}{snippet}"
 
 
-def _format_inbox(data: dict[str, Any]) -> str:
+def _format_inbox(
+    data: dict[str, Any],
+    *,
+    kind: str = "overview",
+    unread_only: bool = True,
+) -> str:
     unread_n = data.get("unread_notifications", 0)
     unread_m = data.get("unread_messages", 0)
-    parts = [f"未读统计：通知 **{unread_n}** 条，站内信 **{unread_m}** 条。"]
+    filter_note = (
+        "（当前仅看未读；若需查历史已读请传 unread_only=false；overview 已涵盖通知与站内信）"
+        if unread_only
+        else "（当前包含已读与未读；overview 已涵盖通知与站内信）"
+    )
+    parts = [f"未读统计：通知 **{unread_n}** 条，站内信 **{unread_m}** 条。{filter_note}"]
 
     notifications = data.get("notifications")
     if isinstance(notifications, list):
@@ -190,6 +201,7 @@ def _format_inbox(data: dict[str, Any]) -> str:
             lines = [_format_inbox_message_line(m) for m in messages if isinstance(m, dict)]
             parts.append("### 站内信\n" + "\n".join(lines))
 
+    _ = kind
     return "\n\n".join(parts)
 
 
@@ -236,7 +248,11 @@ async def _run_my_inbox(
     )
     if not res.ok:
         return f"读取收件箱失败：{res.error_message}"
-    return _format_inbox(res.data if isinstance(res.data, dict) else {})
+    return _format_inbox(
+        res.data if isinstance(res.data, dict) else {},
+        kind=kind,
+        unread_only=unread_only,
+    )
 
 
 def _format_quota(data: dict[str, Any]) -> str:
@@ -304,7 +320,7 @@ def _format_support_detail(data: dict[str, Any]) -> str:
             if not isinstance(ev, dict):
                 continue
             who = sender_map.get(str(ev.get("sender") or ""), str(ev.get("sender") or ""))
-            body = str(ev.get("body") or "").strip()
+            body = str(ev.get("body") or "").strip()[:800]
             action = str(ev.get("action") or "")
             lines.append(f"- **{who}**（{action}）：{body or '（无正文）'}")
     return "\n".join(lines)
@@ -494,8 +510,14 @@ async def _run_my_support_read(
         raw_items = data.get("items")
         items = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
         if not items:
-            return "当前没有客服咨询或工单记录，也可以查看 [常见问题页](/support)。"
-        return "### 我的咨询与工单\n" + "\n".join(_format_support_case_line(c) for c in items)
+            return "当前没有客服咨询或工单记录，也可以查看 [帮助与支持](/support)。"
+        shown = items[:20]
+        header = (
+            f"### 我的咨询与工单（显示前 {len(shown)} / 共 {len(items)} 条）\n"
+            if len(items) > len(shown)
+            else "### 我的咨询与工单\n"
+        )
+        return header + "\n".join(_format_support_case_line(c) for c in shown)
     if not case_id:
         return "查看工单详情必须提供 case_id。"
     res = await client.get(f"/api/v1/me/support/cases/{case_id}", config=config)

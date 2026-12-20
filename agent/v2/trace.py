@@ -185,7 +185,10 @@ class TurnTrace:
             node_name in {"approval", "HumanInTheLoopMiddleware.after_model"}
             and self.hitl_decision == "reject"
             and isinstance(msg.content, str)
-            and msg.content.startswith(_REJECT_PREFIX)
+            and (
+                _REJECT_PREFIX in msg.content
+                or msg.content.startswith("User rejected the tool call")
+            )
         ):
             return "rejected"
         return raw
