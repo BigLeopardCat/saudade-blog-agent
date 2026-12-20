@@ -91,7 +91,10 @@ class AdminModerateArgs(BaseModel):
     )
     action: Literal["approve", "reject", "reply", "resolve", "reopen", "detail"] = Field(
         ...,
-        description="动作：评论/留言/额度用 approve/reject；工单用 detail/reply/resolve/reopen。",
+        description=(
+            "动作：评论/留言/额度用 approve/reject；"
+            "工单用 detail/reply/resolve/approve/reject/reopen。"
+        ),
     )
     ids: list[int] = Field(..., min_length=1, description="记录编号列表。")
     reason: str = Field(default="", description="驳回理由或工单回复正文。")
@@ -164,10 +167,12 @@ def _format_support_cases(rows: list[dict[str, Any]]) -> str:
     for r in rows:
         rating = r.get("rating")
         rate_str = f" | 评分: {rating}★" if isinstance(rating, int) and rating > 0 else ""
+        cat = str(r.get("category") or "").strip()
+        cat_str = f" / category: {cat}" if cat else ""
         owner_id = r.get("ownerId", r.get("owner_id", "?"))
         lines.append(
             f"- 工单 #{r.get('id')} [{kind_map.get(str(r.get('kind') or ''), '?')} / "
-            f"{status_map.get(str(r.get('status') or ''), '?')}] "
+            f"{status_map.get(str(r.get('status') or ''), '?')}{cat_str}] "
             f"用户 #{owner_id}：**{r.get('subject', '')}**{rate_str}"
         )
     return "\n".join(lines)
@@ -603,8 +608,8 @@ async def _run_admin_moderate_support(
         from agent.v2.tools.me import _format_support_detail
 
         return _format_support_detail(res.data if isinstance(res.data, dict) else {})
-    if action not in {"reply", "resolve", "reopen"}:
-        return "客服工单仅支持 detail、reply、resolve 或 reopen。"
+    if action not in {"reply", "resolve", "approve", "reject", "reopen"}:
+        return "客服工单仅支持 detail、reply、resolve、approve、reject 或 reopen。"
     results: list[str] = []
     for cid in ids:
         body: dict[str, Any] = {"action": action, "body": reply_text.strip() or None}
@@ -616,6 +621,13 @@ async def _run_admin_moderate_support(
         )
         if not res.ok:
             results.append(f"- 工单 #{cid} 操作失败：{res.error_message}")
+        elif action == "approve":
+            results.append(
+                f"- 工单 #{cid} 已批准通过"
+                "（若关联外部自动履约服务，结果将自动投递至申请人站内信箱）。"
+            )
+        elif action == "reject":
+            results.append(f"- 工单 #{cid} 已驳回。")
         else:
             results.append(f"- 工单 #{cid} 已完成 `{action}` 操作。")
     return "\n".join(results)

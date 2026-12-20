@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
 from agent.v2.middleware import current_tool_call_id
+from agent.v2.redaction import redact_secrets
 
 
 def _sanitize_key_part(raw: str) -> str:
@@ -123,6 +124,10 @@ class MySupportArgs(BaseModel):
         default="question",
         description="open 时的类型：question（咨询）或 ticket（需管理员人工跟进的工单）。",
     )
+    category: str = Field(
+        default="",
+        description="open 时可选扩展工单分类标识（如 FAQ 条目中标注的 category）。",
+    )
     subject: str = Field(
         default="",
         description="工单主题（open 必填；prompt_feedback/无工单快速评分时简写问题主题）。",
@@ -134,6 +139,20 @@ class MySupportArgs(BaseModel):
     )
     rating: int | None = Field(default=None, ge=1, le=5, description="1 至 5 星服务评分。")
     rating_comment: str = Field(default="", description="可选服务评价文字（最多 500 字）。")
+
+
+def _format_inbox_message_line(m: dict[str, Any]) -> str:
+    status = "已读" if m.get("is_read") else "未读"
+    title = str(m.get("title") or "").strip()
+    if m.get("is_sensitive"):
+        heading = f" **{title}**" if title else ""
+        return (
+            f"- #{m.get('id')} [{status}] 来自用户 #{m.get('from_user_id')}{heading}"
+            "（含机密内容，已隐藏正文，请前往个人中心「站内信箱」亲自查收）"
+        )
+    prefix = f"**{title}**：" if title else ""
+    snippet = redact_secrets(str(m.get("content") or ""))[:120]
+    return f"- #{m.get('id')} [{status}] 来自用户 #{m.get('from_user_id')}：{prefix}{snippet}"
 
 
 def _format_inbox(data: dict[str, Any]) -> str:
@@ -148,7 +167,7 @@ def _format_inbox(data: dict[str, Any]) -> str:
         else:
             lines = [
                 f"- #{n.get('id')} [{'已读' if n.get('is_read') else '未读'}] "
-                f"**{n.get('title', '')}**：{str(n.get('content') or '')[:120]}"
+                f"**{n.get('title', '')}**：{redact_secrets(str(n.get('content') or ''))[:120]}"
                 for n in notifications
             ]
             parts.append("### 通知\n" + "\n".join(lines))
@@ -158,11 +177,7 @@ def _format_inbox(data: dict[str, Any]) -> str:
         if not messages:
             parts.append("### 站内信\n暂无符合条件的站内信。")
         else:
-            lines = [
-                f"- #{m.get('id')} [{'已读' if m.get('is_read') else '未读'}] "
-                f"来自用户 #{m.get('from_user_id')}：{str(m.get('content') or '')[:120]}"
-                for m in messages
-            ]
+            lines = [_format_inbox_message_line(m) for m in messages if isinstance(m, dict)]
             parts.append("### 站内信\n" + "\n".join(lines))
 
     return "\n\n".join(parts)
@@ -257,10 +272,10 @@ def _format_support_case_line(case: dict[str, Any]) -> str:
     status = _SUPPORT_STATUS_LABELS.get(
         str(case.get("status") or ""), str(case.get("status") or "")
     )
-    return (
-        f"- #{case.get('id')} **{case.get('subject', '')}** [{kind} / {status}]"
-        f"{_format_rating_suffix(case)}"
-    )
+    cat = str(case.get("category") or "").strip()
+    meta = f"{kind} / {status} / category: {cat}" if cat else f"{kind} / {status}"
+    suffix = _format_rating_suffix(case)
+    return f"- #{case.get('id')} **{case.get('subject', '')}** [{meta}]{suffix}"
 
 
 def _format_support_detail(data: dict[str, Any]) -> str:
@@ -483,22 +498,23 @@ async def _run_my_support_open(
     client: BlogV1Client,
     *,
     kind: Literal["question", "ticket"],
+    category: str = "",
     subject: str,
     body: str,
     config: RunnableConfig | None,
 ) -> str:
     clean_subject = subject.strip()
     clean_body = body.strip()
+    clean_category = category.strip().lower()
     if not clean_subject or not clean_body:
         return "新建咨询或工单需要提供 subject 与 body。"
-    idem = make_idempotency_key(
-        config,
-        "support-open",
-        payload={"kind": kind, "subject": clean_subject, "body": clean_body},
-    )
+    payload: dict[str, Any] = {"kind": kind, "subject": clean_subject, "body": clean_body}
+    if clean_category:
+        payload["category"] = clean_category
+    idem = make_idempotency_key(config, "support-open", payload=payload)
     res = await client.post(
         "/api/v1/me/support/cases",
-        json_body={"kind": kind, "subject": clean_subject, "body": clean_body},
+        json_body=payload,
         config=config,
         idempotency_key=idem,
     )
@@ -522,6 +538,7 @@ async def _run_my_support(
     ],
     case_id: int | None = None,
     kind: Literal["question", "ticket"] = "question",
+    category: str = "",
     subject: str = "",
     body: str = "",
     status: str = "",
@@ -549,7 +566,12 @@ async def _run_my_support(
         return read_text, {}
     if action == "open":
         open_text = await _run_my_support_open(
-            client, kind=kind, subject=subject, body=body, config=config
+            client,
+            kind=kind,
+            category=category,
+            subject=subject,
+            body=body,
+            config=config,
         )
         return open_text, {}
     if action == "resolve_and_rate":
@@ -636,6 +658,7 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
         config: RunnableConfig,
         case_id: int | None = None,
         kind: Literal["question", "ticket"] = "question",
+        category: str = "",
         subject: str = "",
         body: str = "",
         status: str = "",
@@ -647,6 +670,7 @@ def build_me_tools(client: BlogV1Client) -> list[BaseTool]:
             action=action,
             case_id=case_id,
             kind=kind,
+            category=category,
             subject=subject,
             body=body,
             status=status,

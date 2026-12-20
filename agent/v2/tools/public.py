@@ -554,7 +554,9 @@ def _format_faq_topics(rows: list[dict[str, Any]]) -> str:
         q = str(item.get("question") or "").strip()
         a = str(item.get("answer") or "").strip()
         href = str(item.get("href") or "/support").strip()
-        lines.append(f"- **{q}**：{a}（[相关页面]({href})）")
+        cat = str(item.get("category") or "").strip()
+        cat_tag = f" [category: {cat}]" if cat else ""
+        lines.append(f"- **{q}**{cat_tag}：{a}（[相关页面]({href})）")
     lines.append("\n也可以直接前往 [常见问题与客服中心](/support) 浏览。")
     return "\n".join(lines)
 

@@ -14,6 +14,7 @@ from langchain_core.messages import AnyMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from agent.v2.media import parse_weather_brief
+from agent.v2.redaction import redact_tool_message
 from agent.v2.state import RunContext
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -175,7 +176,7 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
 
 
 class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
-    """Exposes the active `tool_call_id` via ContextVar for deterministic Idempotency-Keys."""
+    """Exposes `tool_call_id` for Idempotency-Keys and redacts secrets in tool outputs."""
 
     def wrap_tool_call(
         self,
@@ -185,7 +186,8 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
         call_id = str(request.tool_call.get("id") or "").strip()
         token = _current_tool_call_id.set(call_id)
         try:
-            return handler(request)
+            result = handler(request)
+            return redact_tool_message(result) if isinstance(result, ToolMessage) else result
         finally:
             _current_tool_call_id.reset(token)
 
@@ -197,6 +199,7 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
         call_id = str(request.tool_call.get("id") or "").strip()
         token = _current_tool_call_id.set(call_id)
         try:
-            return await handler(request)
+            result = await handler(request)
+            return redact_tool_message(result) if isinstance(result, ToolMessage) else result
         finally:
             _current_tool_call_id.reset(token)
