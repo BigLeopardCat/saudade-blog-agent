@@ -98,7 +98,9 @@ _SECRET_RULES: tuple[_RuleSpec, ...] = (
         "auth_flag",
         re.compile(
             r"(?i)(--(?:authkey|auth-key|api-key|apikey|token|secret|password)"
-            r"(?:=|\s+))(?!\[REDACTED:[a-z_]+\])([^\s\"'`]{8,})"
+            r"(?:=|\s+))"
+            r"(?!\[REDACTED:[a-z_]+\]|<[^>\s]+>|\{[^}\s]+\}|(?:YOUR|EXAMPLE|PLACEHOLDER)[_-])"
+            r"([^\s\"'`<>]{8,})"
         ),
         rf"\1{_token('auth_flag')}",
     ),

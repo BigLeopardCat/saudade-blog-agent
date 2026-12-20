@@ -7,12 +7,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 from langchain_core.messages import AnyMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import add_messages
 from langgraph.runtime import get_runtime
 from typing_extensions import TypedDict
+
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 class RiskTier(StrEnum):
@@ -117,7 +120,7 @@ class RunContext:
             actor_kind=actor_kind,
             page_context=page_context,
             chat_quota=chat_quota,
-            now=now,
+            now=now if now is not None else datetime.now(_SHANGHAI),
         )
 
 

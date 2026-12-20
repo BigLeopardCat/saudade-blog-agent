@@ -381,7 +381,7 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
             headers={"X-Agent-Assertion": drop_tok},
             json={"uid": 1, "turn_id": "t-1"},
         )
-        assert r_drop.status_code == 200 and r_drop.json() == {"dropped": True}
+        assert r_drop.status_code == 200 and r_drop.json().get("dropped") is True
 
         r_del = await client.delete(
             "/checkpoint/501",

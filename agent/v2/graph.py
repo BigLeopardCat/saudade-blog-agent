@@ -10,7 +10,8 @@ Replaces hand-rolled graph nodes and message slicing with standard middleware:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from langchain.agents import create_agent
@@ -38,8 +39,51 @@ HISTORY_STRIDE = 16
 HISTORY_HIGH_WATER = HISTORY_LOW_WATER + HISTORY_STRIDE
 ABANDONED_HITL_NOTE = "用户未确认该操作，已转向新话题。"
 SUMMARY_TRIGGER_TOKENS = 24_000
+SUMMARY_KEEP_TOKENS = 8_000
+SUMMARY_TRIM_TOKENS = 16_000
 SUMMARY_KEEP_MESSAGES = 12
 DEFAULT_TOOL_RUN_LIMIT = 8
+_VISION_BLOCK_TOKENS = 1_000
+
+
+def estimate_messages_tokens(messages: Iterable[Any]) -> int:
+    """Estimate token count with CJK-aware text weighting and realistic image-block cost.
+
+    ASCII averages ~4 chars/token while CJK averages ~1.5 chars/token. Base64 image
+    payloads are charged as fixed vision tokens (~1000) rather than raw base64 length.
+    """
+    total = 0
+    for msg in messages:
+        total += 4  # role / message framing overhead
+        content = getattr(msg, "content", msg)
+        if isinstance(content, str):
+            total += _estimate_text_tokens(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, str):
+                    total += _estimate_text_tokens(block)
+                elif isinstance(block, dict):
+                    btype = str(block.get("type") or "")
+                    if btype in {"image_url", "image"}:
+                        total += _VISION_BLOCK_TOKENS
+                    else:
+                        total += _estimate_text_tokens(str(block.get("text") or ""))
+        tool_calls = getattr(msg, "tool_calls", None)
+        if tool_calls:
+            try:
+                serialized = json.dumps(tool_calls, ensure_ascii=False, default=str)
+                total += _estimate_text_tokens(serialized)
+            except Exception:  # noqa: BLE001
+                total += 64
+    return total
+
+
+def _estimate_text_tokens(text: str) -> int:
+    if not text:
+        return 0
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    non_ascii_chars = len(text) - ascii_chars
+    return int(ascii_chars / 4.0 + non_ascii_chars / 1.5) + 1
 
 
 def resolve_recursion_limit(max_tool_calls: int = DEFAULT_TOOL_RUN_LIMIT) -> int:
@@ -257,22 +301,27 @@ def build_graph(
         strict_approval=strict_approval,
         registry=registry,
     )
+    # LangChain 1.x `create_agent` runs `after_model` hooks in REVERSE list order.
+    # Place `HumanInTheLoopMiddleware` BEFORE `ToolCallLimitMiddleware` so budget checks
+    # run FIRST (never prompting the user for an over-budget call or double-answering a
+    # rejected `tool_call_id` with HTTP 400).
     middleware: list[AgentMiddleware[Any, Any]] = [
         EphemeralContextMiddleware(),
         ToolCallIdMiddleware(),
-        ToolCallLimitMiddleware(run_limit=max_tool_calls),
     ]
     if hasattr(model, "with_retry"):
-        middleware.insert(
-            2,
+        middleware.append(
             SummarizationMiddleware(
                 model=model,
                 trigger=("tokens", SUMMARY_TRIGGER_TOKENS),
-                keep=("messages", SUMMARY_KEEP_MESSAGES),
-            ),
+                keep=("tokens", SUMMARY_KEEP_TOKENS),
+                token_counter=estimate_messages_tokens,
+                trim_tokens_to_summarize=SUMMARY_TRIM_TOKENS,
+            )
         )
     if interrupt_on:
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=interrupt_on))
+    middleware.append(ToolCallLimitMiddleware(run_limit=max_tool_calls))
 
     return create_agent(
         model=model,

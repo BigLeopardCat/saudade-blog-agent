@@ -144,10 +144,15 @@ class ApprovalProposal:
 
 
 def compute_proposal_id(items: Sequence[ApprovalItem]) -> str:
-    """Derive a stable proposal identifier bound to the exact tool calls being approved."""
+    """Derive a stable proposal identifier bound to the ordered `(tool, args)` payload.
+
+    Excludes provider/synthetic `call_id` so live SSE interrupts (where LangChain's
+    `ActionRequest` omits `id`) and post-reload `/tasks/confirmation` lookups always
+    compute the exact same `proposal_id`.
+    """
     canonical = json.dumps(
         [
-            {"call_id": item.call_id, "tool": item.tool, "args": item.args}
+            {"tool": item.tool, "args": item.args}
             for item in items
         ],
         ensure_ascii=False,

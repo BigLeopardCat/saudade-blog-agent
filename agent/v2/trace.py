@@ -113,7 +113,12 @@ class TurnTrace:
         agent_update = data.get("agent") or data.get("model")
         if isinstance(agent_update, dict):
             self._record_agent_update(agent_update)
-        for node_name in ("tools", "approval", "HumanInTheLoopMiddleware.after_model"):
+        for node_name in (
+            "tools",
+            "approval",
+            "HumanInTheLoopMiddleware.after_model",
+            "ToolCallLimitMiddleware.after_model",
+        ):
             node_update = data.get(node_name)
             if isinstance(node_update, dict):
                 self._record_tool_update(node_name, node_update)

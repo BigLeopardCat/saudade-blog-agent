@@ -15,7 +15,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
@@ -38,6 +38,7 @@ from agent.v2.graph import (
     resolve_recursion_limit,
 )
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
+from agent.v2.middleware import build_stable_turn_message
 from agent.v2.persistence import default_semantic_search
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.runs.manager import RunManager, RunSettler
@@ -61,6 +62,7 @@ class ChatStreamRequest(BaseModel):
     page_context: dict[str, Any] | None = None
     chat_quota: dict[str, Any] | None = None
     images: list[str] | None = None
+    turn_id: str = Field(default="", max_length=128)
 
     @model_validator(mode="after")
     def _require_text_or_images(self) -> ChatStreamRequest:
@@ -377,12 +379,16 @@ def _tool_update_frames(node_update: dict[str, Any]) -> list[str]:
     return frames
 
 
-def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
+def _sse_events_from_update(
+    data: dict[str, Any],
+    *,
+    recent_ai_messages: list[AnyMessage] | None = None,
+) -> tuple[list[str], bool]:
     """Translate a LangGraph `updates` chunk into SSE frames and an interrupted flag."""
     if "__interrupt__" in data:
         interrupts = data["__interrupt__"]
         raw = interrupts[0].value if interrupts else {}
-        proposal = format_interrupt_proposal(raw)
+        proposal = format_interrupt_proposal(raw, messages=recent_ai_messages)
         frame = _sse("approval_request", proposal)
         return [frame], True
 
@@ -390,12 +396,19 @@ def _sse_events_from_update(data: dict[str, Any]) -> tuple[list[str], bool]:
     agent_update = data.get("agent") or data.get("model")
     if isinstance(agent_update, dict):
         for msg in agent_update.get("messages", []):
+            if recent_ai_messages is not None and isinstance(msg, AIMessage):
+                recent_ai_messages.append(msg)
             for call in getattr(msg, "tool_calls", []) or []:
                 frames.append(
                     _sse("tool_start", {"call_id": call.get("id"), "tool": call.get("name")})
                 )
 
-    for node_name in ("tools", "approval", "HumanInTheLoopMiddleware.after_model"):
+    for node_name in (
+        "tools",
+        "approval",
+        "HumanInTheLoopMiddleware.after_model",
+        "ToolCallLimitMiddleware.after_model",
+    ):
         node_update = data.get(node_name)
         if isinstance(node_update, dict):
             frames.extend(_tool_update_frames(node_update))
@@ -442,6 +455,7 @@ def _translate_stream_item(
     item: Any,
     trace: TurnTrace,
     reply_chunks: list[str],
+    recent_ai_messages: list[AnyMessage] | None = None,
 ) -> tuple[list[str], bool]:
     if not isinstance(item, tuple) or len(item) != 2:
         return [], False
@@ -461,7 +475,7 @@ def _translate_stream_item(
         return [], False
     if mode == "updates" and isinstance(data, dict):
         trace.record_update(data)
-        return _sse_events_from_update(data)
+        return _sse_events_from_update(data, recent_ai_messages=recent_ai_messages)
     return [], False
 
 
@@ -644,6 +658,7 @@ async def _stream_graph(
         caller, kind=kind, message_preview=message_preview, hitl_decision=hitl_decision
     )
     reply_chunks: list[str] = []
+    recent_ai_messages: list[AnyMessage] = []
     interrupted = False
     cancelled = False
     aiter: Any = None
@@ -674,7 +689,9 @@ async def _stream_graph(
                     )
                     if not has_item:
                         break
-                    frames, did_interrupt = _translate_stream_item(item, trace, reply_chunks)
+                    frames, did_interrupt = _translate_stream_item(
+                        item, trace, reply_chunks, recent_ai_messages
+                    )
                     interrupted = interrupted or did_interrupt
                     for frame in frames:
                         yield frame
@@ -771,11 +788,13 @@ async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> Streaming
         raise HTTPException(status_code=400, detail=str(exc)) from None
     user_content = build_multimodal_user_content(body.message, validated_images)
     preview = body.message.strip() or f"[图片 x{len(validated_images)}]"
+    turn_ctx = RunContext.from_caller(caller)
+    turn_msg = build_stable_turn_message(user_content, turn_ctx, turn_id=body.turn_id)
     return await _start_sse_response(
         request,
         runtime,
         caller,
-        {"messages": [HumanMessage(content=user_content)]},
+        {"messages": [turn_msg]},
         kind="stream",
         message_preview=preview,
         page_context=body.page_context,
@@ -914,14 +933,43 @@ async def v2_delete_checkpoint(conversation_id: int, request: Request) -> dict[s
     return {"deleted": True}
 
 
+def _select_drop_turn_ids(messages: list[AnyMessage], turn_id: str) -> list[str]:
+    """Identify message IDs from the discarded user turn (or latest user turn) to tail."""
+    clean_turn = turn_id.strip()
+    cut_idx = -1
+    if clean_turn:
+        for idx in range(len(messages) - 1, -1, -1):
+            msg = messages[idx]
+            if not isinstance(msg, HumanMessage):
+                continue
+            extra = msg.additional_kwargs if isinstance(msg.additional_kwargs, dict) else {}
+            if extra.get("lc_source") == "summarization":
+                continue
+            if str(msg.id or "") == clean_turn or str(extra.get("turn_id") or "") == clean_turn:
+                cut_idx = idx
+                break
+    if cut_idx < 0:
+        for idx in range(len(messages) - 1, -1, -1):
+            msg = messages[idx]
+            if not isinstance(msg, HumanMessage):
+                continue
+            extra = msg.additional_kwargs if isinstance(msg.additional_kwargs, dict) else {}
+            if extra.get("lc_source") == "summarization":
+                continue
+            cut_idx = idx
+            break
+    if cut_idx < 0:
+        return []
+    return [str(m.id) for m in messages[cut_idx:] if getattr(m, "id", None)]
+
+
 @router.post("/checkpoint/{conversation_id}/drop_turn")
 async def v2_drop_checkpoint_turn(
     conversation_id: int,
     body: DropTurnRequest,
     request: Request,
-) -> dict[str, bool]:
-    """Acknowledge host turn-discard cleanup outbox records under v2 LangGraph state."""
-    _ = body
+) -> dict[str, Any]:
+    """Roll back the discarded user turn (and trailing AI/Tool messages) in LangGraph state."""
     token = (request.headers.get("X-Agent-Assertion") or "").strip()
     claims = verify_checkpoint_claims(
         token,
@@ -930,7 +978,43 @@ async def v2_drop_checkpoint_turn(
     )
     if not claims:
         raise HTTPException(status_code=401, detail="无效的 checkpoint 清理断言")
-    return {"dropped": True}
+    caller = CallerIdentity(uid=claims["uid"], role=Role.USER, conversation_id=conversation_id)
+    runtime = get_runtime(request)
+    removed = 0
+    if runtime.thread_guard.is_active(caller.thread_id):
+        raise HTTPException(status_code=409, detail="该会话仍在执行中，暂不可回滚")
+    try:
+        graph = _build_turn_graph(runtime, caller)
+        config = _build_run_config(caller)
+        aget_state = getattr(graph, "aget_state", None)
+        aupdate_state = getattr(graph, "aupdate_state", None)
+        if callable(aget_state) and callable(aupdate_state):
+            snapshot = await aget_state(config)
+            values = getattr(snapshot, "values", None)
+            existing = list(values.get("messages", [])) if isinstance(values, dict) else []
+            target_turn = body.turn_id.strip() or str(claims.get("turn_id") or "").strip()
+            drop_ids = _select_drop_turn_ids(existing, target_turn)
+            if drop_ids:
+                await aupdate_state(
+                    config,
+                    {"messages": [RemoveMessage(id=mid) for mid in drop_ids]},
+                )
+                removed = len(drop_ids)
+                logger.info(
+                    "[v2.checkpoint] dropped %d messages from thread=%s turn_id=%s",
+                    removed,
+                    caller.thread_id,
+                    target_turn or "-",
+                )
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[v2.checkpoint] failed to drop turn from thread=%s",
+            caller.thread_id,
+            exc_info=True,
+        )
+    return {"dropped": True, "removed": removed}
 
 
 @router.get("/automations")

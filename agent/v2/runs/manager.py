@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, RemoveMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import StreamMode
 
@@ -25,6 +25,7 @@ from agent.v2.graph import (
     resolve_recursion_limit,
 )
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
+from agent.v2.middleware import build_stable_turn_message
 from agent.v2.runs.models import (
     ActiveRunConflictError,
     ActorKind,
@@ -80,6 +81,7 @@ GraphBuilder = Callable[[CallerIdentity], Any]
 class _RunExecutionState:
     reply_chunks: list[str] = field(default_factory=list)
     client_actions: list[dict[str, Any]] = field(default_factory=list)
+    last_ai_messages: list[AnyMessage] = field(default_factory=list)
     proposal: dict[str, Any] | None = None
     interrupted: bool = False
     token_buf: list[str] = field(default_factory=list)
@@ -183,7 +185,7 @@ def _extract_update_events(
     if "__interrupt__" in data:
         interrupts = data["__interrupt__"]
         raw = interrupts[0].value if interrupts else {}
-        proposal = format_interrupt_proposal(raw)
+        proposal = format_interrupt_proposal(raw, messages=exec_state.last_ai_messages)
         if not proposal.get("proposal_id"):
             proposal["proposal_id"] = f"prop_{uuid.uuid4().hex[:16]}"
         exec_state.proposal = proposal
@@ -194,11 +196,18 @@ def _extract_update_events(
     agent_update = data.get("agent") or data.get("model")
     if isinstance(agent_update, dict):
         for msg in agent_update.get("messages", []):
+            if isinstance(msg, AIMessage):
+                exec_state.last_ai_messages.append(msg)
             for call in getattr(msg, "tool_calls", []) or []:
                 events.append(
                     ("tool_start", {"call_id": call.get("id"), "tool": call.get("name")})
                 )
-    for node_name in ("tools", "approval", "HumanInTheLoopMiddleware.after_model"):
+    for node_name in (
+        "tools",
+        "approval",
+        "HumanInTheLoopMiddleware.after_model",
+        "ToolCallLimitMiddleware.after_model",
+    ):
         node_update = data.get(node_name)
         if isinstance(node_update, dict):
             events.extend(_extract_tool_node_events(node_update, exec_state))
@@ -589,7 +598,13 @@ class RunManager:
             )
         )
         user_content = build_multimodal_user_content(req.message, validated_images)
-        graph_input = {"messages": [HumanMessage(id=user_msg_id, content=user_content)]}
+        turn_ctx = RunContext.from_caller(caller)
+        turn_msg = build_stable_turn_message(
+            user_content,
+            turn_ctx,
+            turn_id=req.client_turn_id or user_msg_id,
+        ).model_copy(update={"id": user_msg_id})
+        graph_input = {"messages": [turn_msg]}
         self._spawn_run_task(
             stored,
             caller,
@@ -729,6 +744,7 @@ class RunManager:
         active = await self.store.get_active_run(caller.thread_id)
         if active is not None:
             raise ActiveRunConflictError(caller.thread_id, active.run_id)
+        await self.store.invalidate_interrupted_proposals(caller.thread_id)
         removed_ids = await self.store.delete_messages_from(caller.thread_id, before_message_id)
         checkpoint_removed = 0
         graph = self._graph_builder(caller)

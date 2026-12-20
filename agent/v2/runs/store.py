@@ -102,6 +102,10 @@ class RunStore(Protocol):
         """Atomically mark an interrupted run's proposal as resolved; False if stale/claimed."""
         ...
 
+    async def invalidate_interrupted_proposals(self, thread_id: str) -> int:
+        """Cancel any unresolved interrupted proposals on `thread_id` (used on rewind)."""
+        ...
+
     async def append_event(
         self,
         run_id: str,
@@ -208,6 +212,25 @@ class InMemoryRunStore:
             return False
         self._runs[run_id] = rec.model_copy(update={"proposal_resolved": True})
         return True
+
+    async def invalidate_interrupted_proposals(self, thread_id: str) -> int:
+        count = 0
+        now = utc_now_iso()
+        for rid, rec in list(self._runs.items()):
+            if (
+                rec.thread_id == thread_id
+                and rec.status is RunStatus.INTERRUPTED
+                and not rec.proposal_resolved
+            ):
+                self._runs[rid] = rec.model_copy(
+                    update={
+                        "status": RunStatus.CANCELLED,
+                        "proposal_resolved": True,
+                        "finished_at": now,
+                    }
+                )
+                count += 1
+        return count
 
     async def append_event(
         self,
@@ -324,6 +347,18 @@ class PostgresRunStore:
         async with self._pool.connection() as conn:
             for stmt in statements:
                 await conn.execute(stmt)
+            # Clear orphaned active runs left behind by a crashed or restarted worker so
+            # the partial unique index `agent_run_single_active` never locks out a thread.
+            await conn.execute(
+                """
+                UPDATE agent_run
+                SET status = 'failed',
+                    error_code = 'worker_restarted',
+                    error_message = '服务重启中断了上一轮任务，请重试。',
+                    finished_at = NOW()
+                WHERE status IN ('queued', 'running')
+                """
+            )
 
     async def _find_by_turn(self, thread_id: str, client_turn_id: str) -> RunRecord | None:
         sql = "SELECT * FROM agent_run WHERE thread_id = %s AND client_turn_id = %s"
@@ -449,6 +484,20 @@ class PostgresRunStore:
             cur = await conn.execute(sql, (run_id, proposal_id))
             row = await cur.fetchone()
         return row is not None
+
+    async def invalidate_interrupted_proposals(self, thread_id: str) -> int:
+        sql = """
+            UPDATE agent_run
+            SET status = 'cancelled',
+                proposal_resolved = TRUE,
+                finished_at = NOW()
+            WHERE thread_id = %s
+              AND status = 'interrupted'
+              AND proposal_resolved = FALSE
+        """
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(sql, (thread_id,))
+            return int(cur.rowcount or 0)
 
     async def append_event(
         self,
