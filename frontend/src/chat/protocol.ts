@@ -46,8 +46,8 @@ export type ChatEvent =
   | {type: 'text'; data: string; seq?: number}
   | {type: 'error'; data: string; code?: string; traceId?: string; seq?: number}
   | {type: 'progress'; data: string | {text: string; work: Work}; seq?: number}
-  | {type: 'done'; data: {traceId?: string}; seq?: number}
-  | {type: 'text_reset' | 'accepted' | 'cancelled'; data: Record<string, never>; seq?: number}
+  | {type: 'done' | 'accepted'; data: {traceId?: string}; seq?: number}
+  | {type: 'text_reset' | 'cancelled'; data: Record<string, never>; seq?: number}
   | {type: 'confirmation'; data: Confirmation; seq?: number}
   | {type: 'command'; data: Command; seq?: number}
   | {type: 'client_action'; data: ClientAction; seq?: number}
@@ -112,7 +112,8 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
   try { value = JSON.parse(data); }
   catch { throw new Error('聊天事件格式不正确，请稍后重试'); }
   if (event === 'accepted' && object(value)) {
-    return attach({type: 'accepted', data: {}});
+    const traceId = typeof value.trace_id === 'string' && value.trace_id ? value.trace_id : undefined;
+    return attach({type: 'accepted', data: traceId ? {traceId} : {}});
   }
   if (event === 'cancelled' && object(value)) {
     return attach({type: 'cancelled', data: {}});

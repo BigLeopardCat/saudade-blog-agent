@@ -667,7 +667,7 @@ async def _stream_graph(
     total_deadline = time.monotonic() + float(settings.stream_total_timeout)
 
     try:
-        yield _sse("accepted", {"thread_id": caller.thread_id})
+        yield _sse("accepted", {"thread_id": caller.thread_id, "trace_id": trace.trace_id})
         effective_input, short_circuit = await _prepare_graph_input(
             graph, config, graph_input, kind=kind
         )
@@ -714,7 +714,7 @@ async def _stream_graph(
             await _finish_normal_stream(aiter, trace)
 
     if not interrupted:
-        yield _sse("done", {"reply": "".join(reply_chunks), "trace_id": trace.trace_id})
+        yield _sse("done", {"reply": "".join(reply_chunks)})
 
 
 async def _prepend_frame(first: str, rest: AsyncIterator[str]) -> AsyncIterator[str]:

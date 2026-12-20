@@ -373,7 +373,7 @@ class RunManager:
             await self._settle(updated or run, outcome="commit")
             return
         reply = "".join(exec_state.reply_chunks)
-        await self._emit(run.run_id, "done", {"reply": reply, "trace_id": trace.trace_id})
+        await self._emit(run.run_id, "done", {"reply": reply})
         updated = await self.store.update_run(
             run.run_id,
             status=RunStatus.SUCCEEDED,
@@ -459,7 +459,7 @@ class RunManager:
             await self._emit(
                 run.run_id,
                 "accepted",
-                {"run_id": run.run_id, "thread_id": run.thread_id},
+                {"run_id": run.run_id, "thread_id": run.thread_id, "trace_id": trace.trace_id},
             )
             graph = self._graph_builder(caller)
             config = _build_run_config(run.thread_id, with_media_handler=has_images)

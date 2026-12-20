@@ -117,8 +117,10 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
             return;
         }
         if (type !== 'text_reset') onAccepted?.();
-        if (type === 'accepted')
+        if (ev.type === 'accepted') {
+            if (ev.data?.traceId) state.traceId = ev.data.traceId;
             return;
+        }
         if (type === 'text_reset') {
             state.text = '';
             contentSpan.textContent = '';
