@@ -22,6 +22,7 @@ from agent.v2.graph import (
     count_interrupt_actions,
     find_dangling_tool_calls,
     format_interrupt_proposal,
+    resolve_recursion_limit,
 )
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
 from agent.v2.runs.models import (
@@ -94,7 +95,10 @@ def _new_message_id() -> str:
 
 
 def _build_run_config(thread_id: str, *, with_media_handler: bool = False) -> RunnableConfig:
-    cfg: RunnableConfig = {"configurable": {"thread_id": thread_id}, "recursion_limit": 20}
+    cfg: RunnableConfig = {
+        "configurable": {"thread_id": thread_id},
+        "recursion_limit": resolve_recursion_limit(),
+    }
     if with_media_handler:
         cfg["callbacks"] = [ModelMediaHandler()]
     return cfg
@@ -360,7 +364,7 @@ class RunManager:
             await self._settle(updated or run, outcome="commit")
             return
         reply = "".join(exec_state.reply_chunks)
-        await self._emit(run.run_id, "done", {"reply": reply})
+        await self._emit(run.run_id, "done", {"reply": reply, "trace_id": trace.trace_id})
         updated = await self.store.update_run(
             run.run_id,
             status=RunStatus.SUCCEEDED,
@@ -400,7 +404,11 @@ class RunManager:
             error_message=message,
             finished_at=utc_now_iso(),
         )
-        await self._emit(run.run_id, "error", {"code": code, "message": message})
+        await self._emit(
+            run.run_id,
+            "error",
+            {"code": code, "message": message, "trace_id": trace.trace_id},
+        )
         await self._settle(updated or run, outcome="refund")
 
     async def _execute_run(

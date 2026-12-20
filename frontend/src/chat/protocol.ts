@@ -43,9 +43,11 @@ interface ApprovalRequest {
   items: ApprovalRequestItem[];
 }
 export type ChatEvent =
-  | {type: 'text' | 'error'; data: string; seq?: number}
+  | {type: 'text'; data: string; seq?: number}
+  | {type: 'error'; data: string; code?: string; traceId?: string; seq?: number}
   | {type: 'progress'; data: string | {text: string; work: Work}; seq?: number}
-  | {type: 'done' | 'text_reset' | 'accepted' | 'cancelled'; data: Record<string, never>; seq?: number}
+  | {type: 'done'; data: {traceId?: string}; seq?: number}
+  | {type: 'text_reset' | 'accepted' | 'cancelled'; data: Record<string, never>; seq?: number}
   | {type: 'confirmation'; data: Confirmation; seq?: number}
   | {type: 'command'; data: Command; seq?: number}
   | {type: 'client_action'; data: ClientAction; seq?: number}
@@ -118,7 +120,14 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
   if (event === 'text' || event === 'error') {
     if (typeof value === 'string') return attach({type: event, data: value});
     if (event === 'error' && object(value) && typeof value.message === 'string' && value.message) {
-      return attach({type: 'error', data: value.message});
+      const code = typeof value.code === 'string' && value.code ? value.code : undefined;
+      const traceId = typeof value.trace_id === 'string' && value.trace_id ? value.trace_id : undefined;
+      return attach({
+        type: 'error',
+        data: value.message,
+        ...(code ? {code} : {}),
+        ...(traceId ? {traceId} : {}),
+      });
     }
   }
   if (event === 'token' && object(value) && typeof value.text === 'string') {
@@ -150,10 +159,16 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
   if (event === 'text_reset' && object(value) && Object.keys(value).length === 0) {
     return attach({type: event, data: {}});
   }
-  if (event === 'done' && object(value)
-      && (Object.keys(value).length === 0
-        || (Object.keys(value).length === 1 && typeof value.reply === 'string'))) {
-    return attach({type: 'done', data: {}});
+  if (event === 'done' && object(value)) {
+    const keys = Object.keys(value);
+    const valid = keys.every(
+      key => (key === 'reply' && typeof value.reply === 'string')
+        || (key === 'trace_id' && typeof value.trace_id === 'string'),
+    );
+    if (valid) {
+      const traceId = typeof value.trace_id === 'string' && value.trace_id ? value.trace_id : undefined;
+      return attach({type: 'done', data: traceId ? {traceId} : {}});
+    }
   }
   if (event === 'confirmation' && object(value)
       && typeof value.q === 'string' && value.q && typeof value.token === 'string' && value.token

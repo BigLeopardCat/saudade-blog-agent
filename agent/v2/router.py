@@ -35,6 +35,7 @@ from agent.v2.graph import (
     count_interrupt_actions,
     find_dangling_tool_calls,
     format_interrupt_proposal,
+    resolve_recursion_limit,
 )
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
 from agent.v2.persistence import default_semantic_search
@@ -562,7 +563,7 @@ def _build_run_config(
         "configurable": {
             "thread_id": caller.thread_id,
         },
-        "recursion_limit": 20,
+        "recursion_limit": resolve_recursion_limit(),
     }
     if with_media_handler:
         cfg["callbacks"] = [ModelMediaHandler()]
@@ -599,11 +600,22 @@ def _error_sse_frame(trace: TurnTrace, exc: Exception, thread_id: str) -> str:
     trace.error = f"{type(exc).__name__}: {exc}"[:300]
     if isinstance(exc, TimeoutError):
         logger.warning("[v2.stream] timed out (%s) for thread=%s", exc, thread_id)
-        return _sse("error", {"code": "TimeoutError", "message": "响应超时，请稍后重试。"})
+        return _sse(
+            "error",
+            {
+                "code": "TimeoutError",
+                "message": "响应超时，请稍后重试。",
+                "trace_id": trace.trace_id,
+            },
+        )
     logger.exception("[v2.stream] execution failed for thread=%s", thread_id)
     return _sse(
         "error",
-        {"code": type(exc).__name__, "message": "处理请求时发生异常，请稍后重试。"},
+        {
+            "code": type(exc).__name__,
+            "message": "处理请求时发生异常，请稍后重试。",
+            "trace_id": trace.trace_id,
+        },
     )
 
 
@@ -685,7 +697,7 @@ async def _stream_graph(
             await _finish_normal_stream(aiter, trace)
 
     if not interrupted:
-        yield _sse("done", {"reply": "".join(reply_chunks)})
+        yield _sse("done", {"reply": "".join(reply_chunks), "trace_id": trace.trace_id})
 
 
 async def _prepend_frame(first: str, rest: AsyncIterator[str]) -> AsyncIterator[str]:

@@ -135,7 +135,7 @@ test('v2 SSE events (accepted, token, tool_start, tool_end, client_action, appro
       + frame('tool_end', { call_id: 'c1', tool: 'search_articles', status: 'success' })
       + frame('client_action', { action: 'navigate', path: '/times' })
       + frame('token', { text: '已打开时光轴页面。' })
-      + frame('done', { reply: '已打开时光轴页面。' }),
+      + frame('done', { reply: '已打开时光轴页面。', trace_id: 'tr1234567890abcd' }),
   );
   parser.finish();
   assert.deepEqual(
@@ -144,6 +144,7 @@ test('v2 SSE events (accepted, token, tool_start, tool_end, client_action, appro
   );
   assert.equal(seen[1].data, '正在检索站内文章…');
   assert.equal(seen[2].data, '已完成：检索站内文章');
+  assert.deepEqual(seen[5], { type: 'done', data: { traceId: 'tr1234567890abcd' } });
 
   const hitlSeen = [];
   const hitlParser = createStream((event) => hitlSeen.push(event));
@@ -171,9 +172,9 @@ test('v2 SSE events (accepted, token, tool_start, tool_end, client_action, appro
 
   const errSeen = [];
   const errParser = createStream((event) => errSeen.push(event));
-  errParser.feed(frame('error', { code: 'RuntimeError', message: '服务异常' }));
+  errParser.feed(frame('error', { code: 'RuntimeError', message: '服务异常', trace_id: 'deadbeef12345678' }));
   errParser.finish();
-  assert.deepEqual(errSeen, [{ type: 'error', data: '服务异常' }]);
+  assert.deepEqual(errSeen, [{ type: 'error', data: '服务异常', code: 'RuntimeError', traceId: 'deadbeef12345678' }]);
 });
 
 

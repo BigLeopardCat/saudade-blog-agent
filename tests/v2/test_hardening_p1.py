@@ -320,9 +320,19 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
     delete_tok = jwt.encode(
         {
             "sub": 1,
-            "aud": "agent",
+            "aud": "agent-checkpoint",
             "exp": int(time.time()) + 300,
             "checkpoint": {"conversation_id": 501, "operation": "delete_conversation"},
+        },
+        secret,
+        algorithm="HS256",
+    )
+    wrong_aud_drop_tok = jwt.encode(
+        {
+            "sub": 1,
+            "aud": "agent",
+            "exp": int(time.time()) + 300,
+            "checkpoint": {"conversation_id": 501, "operation": "drop_turn", "turn_id": "t-1"},
         },
         secret,
         algorithm="HS256",
@@ -330,7 +340,7 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
     drop_tok = jwt.encode(
         {
             "sub": 1,
-            "aud": "agent",
+            "aud": "agent-checkpoint",
             "exp": int(time.time()) + 300,
             "checkpoint": {"conversation_id": 501, "operation": "drop_turn", "turn_id": "t-1"},
         },
@@ -357,6 +367,14 @@ async def test_pending_confirmation_and_checkpoint_cleanup_endpoints(
             headers={"X-Agent-Assertion": delete_tok},
         )
         assert r_bad.status_code == 401
+
+        # Wrong audience (`aud="agent"`) must be rejected with 401; Rust signs `agent-checkpoint`.
+        r_wrong_aud = await client.post(
+            "/checkpoint/501/drop_turn",
+            headers={"X-Agent-Assertion": wrong_aud_drop_tok},
+            json={"uid": 1, "turn_id": "t-1"},
+        )
+        assert r_wrong_aud.status_code == 401
 
         r_drop = await client.post(
             "/checkpoint/501/drop_turn",

@@ -42,6 +42,16 @@ SUMMARY_KEEP_MESSAGES = 12
 DEFAULT_TOOL_RUN_LIMIT = 8
 
 
+def resolve_recursion_limit(max_tool_calls: int = DEFAULT_TOOL_RUN_LIMIT) -> int:
+    """Budget enough LangGraph supersteps for middleware-wrapped `create_agent` graphs.
+
+    Each `before_model` / `after_model` middleware hook compiles to its own graph node,
+    so a single tool round consumes ~5-6 supersteps. Give `ToolCallLimitMiddleware`
+    headroom to stop gracefully instead of hitting `GraphRecursionError` mid-turn.
+    """
+    return max(48, max(1, max_tool_calls) * 6 + 16)
+
+
 def find_dangling_tool_calls(messages: Sequence[AnyMessage]) -> list[dict[str, Any]]:
     """Return tool calls from AIMessages that have no matching ToolMessage in `messages`."""
     answered_ids = {

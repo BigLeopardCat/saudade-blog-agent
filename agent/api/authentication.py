@@ -50,7 +50,7 @@ def verify_checkpoint_claims(
     *,
     conversation_id: int,
     operation: str,
-    audience: str = "agent",
+    audience: str = "agent-checkpoint",
 ) -> dict[str, Any] | None:
     """Verify a host-signed checkpoint maintenance assertion scoped to `(cid, operation)`."""
     try:

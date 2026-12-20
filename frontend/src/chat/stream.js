@@ -27,7 +27,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
         };
         const __chatCore = ctx.core;
         const { applyMsg, renderAgentContent } = ctx.render;
-        const renderFailed = (span,errMsg,partial) => renderFailedReply(applyMsg,span,errMsg,partial);
+        const renderFailed = (span,errMsg,partial,meta) => renderFailedReply(applyMsg,span,errMsg,partial,meta);
         const resetMouth = () => {
             try {
                 if (window.__setMouthOpen)
@@ -486,10 +486,13 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         const finalItem = __chatCore.migrateItem({
                             id: roundId, type: 'agent', text: fullText, time: Date.now(),
                             process: reply.steps.map(window.__waifuWorkProgress.snapshot), turn_id: roundState.turnId,
+                            ...(reply.traceId ? { trace_id: reply.traceId } : {}),
                         });
                         ctx.state.items = __chatCore.mergeItems(ctx.state.items, [finalItem]);
                         div.dataset.mid = finalItem.id;
                         div.dataset.finished = '1';
+                        if (reply.traceId)
+                            div.dataset.traceId = reply.traceId;
                         delete ctx.state.live[roundId];
                         broadcast({ t: 'done', id: finalItem.id, fullText, time: finalItem.time,
                             process: reply.steps.map(window.__waifuWorkProgress.snapshot), turn_id: roundState.turnId, roundId });
@@ -561,7 +564,15 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         }
                         else {
                             const errMsg = '长时间未收到回复，请稍后重试';
-                            renderFailed(contentSpan, errMsg, reply.text);
+                            const failMeta = {
+                                convId: roundState.convId ?? ctx.state.conv,
+                                traceId: reply.traceId || '',
+                                errorCode: 'TimeoutError',
+                                errMsg,
+                                partial: reply.text,
+                            };
+                            if (failMeta.traceId && div) div.dataset.traceId = failMeta.traceId;
+                            renderFailed(contentSpan, errMsg, reply.text, failMeta);
                             broadcast({ t: 'error', msg: errMsg, roundId });
                             preservePartialReply(ctx, engine, roundId, reply, div);
                             try {
@@ -569,18 +580,26 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             }
                             catch (e2) { }
                             if (!silent) {
-                                attachRetryActions(contentSpan, div, msg, roundState.turnId);
-                                persistFailedRound(msg, errMsg);
+                                attachRetryActions(contentSpan, div, msg, roundState.turnId, failMeta);
+                                persistFailedRound(msg, errMsg, 'failed', failMeta);
                             }
                         }
                     }
                     else {
                         const errMsg = (e && e.userText)
                             || ('网络错误: ' + (e && e.message ? e.message : '未知错误'));
+                        const failMeta = {
+                            convId: roundState.convId ?? ctx.state.conv,
+                            traceId: (e && e.traceId) || reply.traceId || '',
+                            errorCode: (e && e.errorCode) || (e && e.name && e.name !== 'Error' ? e.name : ''),
+                            errMsg,
+                            partial: reply.text,
+                        };
+                        if (failMeta.traceId && div) div.dataset.traceId = failMeta.traceId;
                         if (ctx.state.confirmRound) {
                             ctx.state.confirmRound.failed = '本轮以网络错误收尾';
                         }
-                        renderFailed(contentSpan, errMsg, reply.text);
+                        renderFailed(contentSpan, errMsg, reply.text, failMeta);
                         broadcast({ t: 'error', msg: errMsg, roundId });
                         preservePartialReply(ctx, engine, roundId, reply, div);
                         try {
@@ -588,8 +607,8 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         }
                         catch (e2) { }
                         if (!silent) {
-                            attachRetryActions(contentSpan, div, msg, roundState.turnId);
-                            persistFailedRound(msg, errMsg);
+                            attachRetryActions(contentSpan, div, msg, roundState.turnId, failMeta);
+                            persistFailedRound(msg, errMsg, 'failed', failMeta);
                         }
                     }
                 }

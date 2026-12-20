@@ -1,8 +1,11 @@
 import {ui} from './locale.js';
+import { createErrorFeedback } from './error-feedback.js';
 export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMouth, renderPreviews, resizeInput, restoreAsk }) {
     const { messages, input, sendBtn } = ctx.dom;
     const { saveHistory, broadcast } = engine;
     const __chatCore = ctx.core;
+    const feedbackUI = createErrorFeedback(ctx);
+    ctx.ui.openErrorFeedback = feedbackUI.openErrorFeedback;
     const postDiscard = async (convId, turnId) => {
         if (!turnId || convId == null)
             return { ok: false, why: '缺少轮次标识，请新建会话后重试' };
@@ -83,8 +86,8 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
             ctx.ui.refreshComposer?.();
         }
     };
-    const attachRetryActions = (contentSpan, div, msg, turnId) => {
-        const originConv = ctx.state.conv;
+    const attachRetryActions = (contentSpan, div, msg, turnId, meta = {}) => {
+        const originConv = meta.convId ?? ctx.state.conv;
         const isCurrent = () => turnId && ctx.state.conv === originConv && lastUserTurn() === turnId;
         const wrap = document.createElement('div');
         wrap.className = 'chat-msg-retry';
@@ -98,8 +101,26 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
         editBtn.type = 'button';
         editBtn.className = 'chat-retry-btn';
         ui.text(editBtn, "✎ 编辑", {});
+        const feedbackBtn = document.createElement('button');
+        feedbackBtn.type = 'button';
+        feedbackBtn.className = 'chat-retry-btn chat-feedback-btn';
+        ui.text(feedbackBtn, "⚑ 反馈异常", {});
+        feedbackBtn.addEventListener('click', () => {
+            const errNote = contentSpan?.querySelector('.chat-msg-err-note')?.textContent || meta.errMsg || '';
+            feedbackUI.openErrorFeedback({
+                source: 'chat_error',
+                convId: originConv,
+                turnId: turnId || '',
+                traceId: meta.traceId || div?.dataset?.traceId || '',
+                errorCode: meta.errorCode || '',
+                errorMessage: errNote,
+                userPrompt: msg || '',
+                replyExcerpt: meta.partial || '',
+            });
+        });
         wrap.appendChild(retryBtn);
         wrap.appendChild(editBtn);
+        wrap.appendChild(feedbackBtn);
         contentSpan.appendChild(wrap);
         const stopped = pausedTask();
         if (stopped) {
@@ -193,7 +214,7 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
         });
     };
     const FAILED_KEY = 'saudade-chat-failed';
-    const persistFailedRound = (text, reason, kind) => {
+    const persistFailedRound = (text, reason, kind, meta = {}) => {
         try {
             const cur = JSON.parse(localStorage.getItem(FAILED_KEY) || 'null');
             const active = ctx.state.activeRound || {};
@@ -201,6 +222,8 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
                 reason: reason || '', kind: kind || 'failed',
                 task_id: active.taskId, turn_id: active.turnId, conv_id: active.convId ?? ctx.state.conv,
                 partial_id: active.roundId,
+                ...(meta.traceId ? { trace_id: meta.traceId } : {}),
+                ...(meta.errorCode ? { error_code: meta.errorCode } : {}),
                 invalidation: active.invalidation,
                 ...(kind === 'stopped' ? { process: active.process || [] } : {}) };
             const rows = __chatCore.rememberFailedRound(cur, entry);
@@ -301,7 +324,17 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
             if (slot.querySelector('.chat-msg-retry'))
                 return;
             const note = slot.closest('.chat-msg-failed-note') || slot;
-            attachRetryActions(slot, note, text, slot.dataset.turnId);
+            let saved = null;
+            try {
+                const entries = JSON.parse(localStorage.getItem(FAILED_KEY) || '[]');
+                saved = entries.find(x => x && x.turn_id === slot.dataset.turnId && String(x.conv_id) === String(ctx.state.conv)) || null;
+            }
+            catch (_) { }
+            attachRetryActions(slot, note, text, slot.dataset.turnId, {
+                traceId: saved?.trace_id || '',
+                errorCode: saved?.error_code || '',
+                errMsg: saved?.reason || '',
+            });
         });
     };
     ctx.ui.isResumingTask = () => resumingTask;

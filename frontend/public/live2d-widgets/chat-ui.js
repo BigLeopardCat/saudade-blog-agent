@@ -85,6 +85,7 @@
     };
     const copyIcon = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>';
     const copiedIcon = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>';
+    const feedbackIcon = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>';
     const sendIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
     const stopIcon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
     const resumeIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
@@ -123,7 +124,44 @@
             setTimeout(resetCopy, 2000);
           }
         });
-        message.appendChild(button);
+        const actionBar = document.createElement('div');
+        actionBar.className = 'chat-reply-actions';
+        actionBar.appendChild(button);
+        const fbBtn = document.createElement('button');
+        fbBtn.type = 'button'; fbBtn.className = 'chat-feedback-reply';
+        fbBtn.innerHTML = feedbackIcon;
+        ui.attr(fbBtn, 'aria-label', "反馈这条回复的问题", {});
+        ui.attr(fbBtn, "title", "反馈异常或错误", {});
+        fbBtn.addEventListener('click', () => {
+          const item = (ctx.state.items || []).find(x => String(x.id) === String(message.dataset.mid));
+          const traceId = message.dataset.traceId || item?.trace_id || '';
+          ctx.ui.openErrorFeedback?.({
+            source: 'chat_reply',
+            convId: ctx.state.conv,
+            turnId: item?.turn_id || '',
+            traceId,
+            replyExcerpt: copyText(content).slice(0, 360),
+          });
+        });
+        actionBar.appendChild(fbBtn);
+        const itemForTrace = (ctx.state.items || []).find(x => String(x.id) === String(message.dataset.mid));
+        const traceId = message.dataset.traceId || itemForTrace?.trace_id || '';
+        if (traceId) {
+          const traceChip = document.createElement('button');
+          traceChip.type = 'button';
+          traceChip.className = 'chat-reply-trace-chip';
+          traceChip.textContent = 'Trace ' + traceId.slice(0, 8);
+          traceChip.title = '点击复制完整 Trace ID: ' + traceId;
+          traceChip.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText(traceId);
+              traceChip.textContent = '已复制';
+              setTimeout(() => { if (traceChip.isConnected) traceChip.textContent = 'Trace ' + traceId.slice(0, 8); }, 1400);
+            } catch (_) {}
+          });
+          actionBar.appendChild(traceChip);
+        }
+        message.appendChild(actionBar);
         enhancedMessages.add(message);
       });
     };

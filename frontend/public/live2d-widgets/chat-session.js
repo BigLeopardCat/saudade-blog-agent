@@ -61,7 +61,7 @@
     const ICON_DELETE = '<svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg"><path d="M799.2 874.4c0 34.4-28.001 62.4-62.4 62.4H287.2c-34.4 0-62.4-28-62.4-62.4V212h574.4v662.4zM349.6 100c0-7.2 5.6-12.8 12.8-12.8h300c7.2 0 12.8 5.6 12.8 12.8v37.6H349.6V100z m636.8 37.6H749.6V100c0-48.001-39.2-87.2-87.2-87.2h-300c-48 0-87.2 39.199-87.2 87.2v37.6H37.6C16.8 137.6 0 154.4 0 175.2s16.8 37.6 37.6 37.6h112v661.6c0 76 61.6 137.6 137.6 137.6h449.6c76 0 137.6-61.6 137.6-137.6V212h112c20.8 0 37.6-16.8 37.6-37.6s-16.8-36.8-37.6-36.8zM512 824c20.8 0 37.6-16.8 37.6-37.6v-400c0-20.8-16.8-37.6-37.6-37.6s-37.6 16.8-37.6 37.6v400c0 20.8 16.8 37.6 37.6 37.6m-175.2 0c20.8 0 37.6-16.8 37.6-37.6v-400c0-20.8-16.8-37.6-37.6-37.6s-37.6 16.8-37.6 37.6v400c0.8 20.8 17.6 37.6 37.6 37.6m350.4 0c20.8 0 37.6-16.8 37.6-37.6v-400c0-20.8-16.8-37.6-37.6-37.6s-37.6 16.8-37.6 37.6v400c0 20.8 16.8 37.6 37.6 37.6" fill="#8A8A8A"/></svg>'; // 删除
     const ICON_RENAME = '<svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg"><path d="M391.467 736.322a31.99 31.99 0 0 1-13.783 8.126l-232.261 66.798c-12.088 3.477-23.276-7.711-19.799-19.799l66.798-232.261a32 32 0 0 1 8.126-13.782l472.869-472.87c12.496-12.496 32.758-12.496 45.254 0L864.335 218.2c12.497 12.496 12.497 32.758 0 45.255L391.467 736.322z m248.009-516.709l77.781 77.782 56.569-56.569-77.782-77.782-56.568 56.569z m-50.912 50.911L265.88 593.209l-31.401 109.182 109.182-31.401 322.685-322.684-77.782-77.782zM129.001 889h768v72h-768v-72z" fill="#323338"/></svg>'; // 重命名（铅笔+文档，t=1788380492312）
 
-    let chatPanel = null, convList = null, titleEl = null, rail = null, searchEl = null;
+    let chatPanel = null, convList = null, titleEl = null, convIdEl = null, rail = null, searchEl = null;
     let _rows = []; // 服务端全量（排序权威：pinned 优先 + updated_at DESC）
     let _byId = new Map(); // conv id → 行数据（标题渲染查当前会话标题用）
     let query = ''; // 搜索词（trim + lowercase），空 = 不过滤
@@ -82,6 +82,20 @@
       if (!titleEl) return;
       const tk = getToken();
       ui.computedText(titleEl, () => (getToken() && (ctx.state.conv !== null || ctx.state.convNeedCreate)) ? currentTitle() : '');
+      if (convIdEl) {
+        const hasId = Boolean(tk && ctx.state.conv !== null && ctx.state.conv !== undefined && String(ctx.state.conv) !== '');
+        convIdEl.hidden = !hasId;
+        if (hasId) {
+          const label = '#' + String(ctx.state.conv);
+          if (convIdEl.dataset.copied !== '1' && convIdEl.textContent !== label) {
+            convIdEl.textContent = label;
+          }
+          convIdEl.dataset.convId = String(ctx.state.conv);
+        } else {
+          convIdEl.textContent = '';
+          delete convIdEl.dataset.convId;
+        }
+      }
     };
     const highlight = () => {
       if (!convList) return;
@@ -444,6 +458,24 @@
       chatPanel = p;
       convList = list;
       titleEl = document.getElementById('chat-conv-title-tag');
+      convIdEl = document.getElementById('chat-conv-id-chip');
+      if (convIdEl && !convIdEl.dataset.copyBound) {
+        convIdEl.dataset.copyBound = '1';
+        convIdEl.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const cid = convIdEl.dataset.convId;
+          if (!cid) return;
+          try {
+            await navigator.clipboard.writeText('#' + cid);
+            convIdEl.dataset.copied = '1';
+            convIdEl.textContent = '已复制';
+            setTimeout(() => {
+              delete convIdEl.dataset.copied;
+              renderHeader();
+            }, 1400);
+          } catch (_) {}
+        });
+      }
       rail = document.getElementById('chat-rail');
       searchEl = document.getElementById('conv-search');
       searchEl?.closest('form')?.addEventListener('submit', e => e.preventDefault());

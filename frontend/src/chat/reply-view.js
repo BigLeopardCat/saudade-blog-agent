@@ -1,6 +1,6 @@
 import {ui} from './locale.js';
-/** @returns {{text: string, steps: import('./host').ProgressStep[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, div: HTMLDivElement | null, contentSpan: HTMLElement | null}} */
-export function createReplyState() { return { text: '', steps: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, div: null, contentSpan: null }; }
+/** @returns {{text: string, steps: import('./host').ProgressStep[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null}} */
+export function createReplyState() { return { text: '', steps: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null }; }
 export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle, onBubble, handleControl, onAccepted = undefined }) {
     const { messages } = ctx.dom;
     const { scrollToBottom, broadcast, makeProcessBox, getCollapsePref, setCollapsePref } = engine;
@@ -93,20 +93,27 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
             window.__mouthOverride = mouthOpen ? 0.8 : 0;
         }
     };
-    const protocol = window.__waifuChatProtocol.createStream(({ type, data, seq }) => {
+    const protocol = window.__waifuChatProtocol.createStream((ev) => {
+        const { type, data, seq } = ev;
         if (!ownsRound())
             throw staleRound();
         if (typeof seq === 'number' && seq > state.lastSeq)
             state.lastSeq = seq;
         kickTyping();
-        if (type === 'error') {
+        if (ev.type === 'error') {
             state.terminal = true;
-            const err = new Error(data);
-            err.userText = data;
+            if (ev.traceId) state.traceId = ev.traceId;
+            if (ev.code) state.errorCode = ev.code;
+            const err = Object.assign(new Error(ev.data), {
+                userText: ev.data,
+                ...(ev.traceId ? { traceId: ev.traceId } : {}),
+                ...(ev.code ? { errorCode: ev.code } : {}),
+            });
             throw err;
         }
-        if (type === 'done' || type === 'cancelled') {
+        if (ev.type === 'done' || ev.type === 'cancelled') {
             state.terminal = true;
+            if (ev.type === 'done' && ev.data?.traceId) state.traceId = ev.data.traceId;
             return;
         }
         if (type !== 'text_reset') onAccepted?.();
@@ -171,7 +178,7 @@ export function preservePartialReply(ctx, engine, roundId, state, div) {
         delete ctx.state.live[roundId];
     }
 }
-export function renderFailed(applyMsg, span, errMsg, partial) {
+export function renderFailed(applyMsg, span, errMsg, partial, meta = null) {
     if (!span)
         return;
     try {
@@ -180,6 +187,19 @@ export function renderFailed(applyMsg, span, errMsg, partial) {
         const note = document.createElement('div');
         note.className = 'chat-msg-err-note';
         note.textContent = errMsg;
+        const traceParts = [];
+        if (meta?.convId != null && meta.convId !== '') traceParts.push(`#${meta.convId}`);
+        if (meta?.traceId) traceParts.push(`Trace ${meta.traceId}`);
+        if (traceParts.length) {
+            const tag = document.createElement('span');
+            tag.className = 'chat-msg-trace-tag';
+            tag.textContent = traceParts.join(' · ');
+            tag.title = '点击复制溯源标识';
+            tag.addEventListener('click', () => {
+                navigator.clipboard?.writeText(traceParts.join(' ')).catch(() => { });
+            });
+            note.appendChild(tag);
+        }
         span.appendChild(note);
     }
     catch (e2) {
