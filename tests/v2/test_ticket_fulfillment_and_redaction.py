@@ -280,3 +280,92 @@ def test_mcp_ops_daily_brief_pending_block_shows_ticket_category() -> None:
     rendered = "\n".join(lines)
     assert "待回复工单 #77 [category: demo_service]:" in rendered
     assert "待回复工单 #78:\n" in rendered
+
+
+def test_streaming_usage_deduplication_prevents_chunk_multiplication() -> None:
+    from collections.abc import AsyncIterator
+
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    from models.cancellable import CancellableModel
+
+    class _BaseDuplicateUsageModel(BaseChatModel):
+        def _generate(self, *args: Any, **kwargs: Any) -> Any:
+            raise NotImplementedError
+
+        async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+            usage = {
+                "input_tokens": 8744,
+                "output_tokens": 90,
+                "total_tokens": 8834,
+                "input_token_details": {"cache_read": 7930},
+            }
+            billing = {"provider_billing_source": "go", "provider_list_cost_usd": 0.00026}
+            for piece in ("主人", "好呀", "～"):
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content=piece,
+                        usage_metadata=dict(usage),
+                        response_metadata={"provider_billing": dict(billing)},
+                    ),
+                    generation_info={"provider_billing": dict(billing)},
+                )
+
+    class _TestModel(CancellableModel, _BaseDuplicateUsageModel):
+        @property
+        def _llm_type(self) -> str:
+            return "test-dup-usage"
+
+    async def _collect() -> AIMessageChunk | None:
+        model = _TestModel()
+        merged: AIMessageChunk | None = None
+        async for gen in model._astream([]):
+            msg = gen.message
+            assert isinstance(msg, AIMessageChunk)
+            merged = msg if merged is None else merged + msg
+        return merged
+
+    final_msg = asyncio.run(_collect())
+    assert final_msg is not None
+    assert final_msg.content == "主人好呀～"
+    assert final_msg.usage_metadata is not None
+    assert final_msg.usage_metadata["input_tokens"] == 8744
+    assert final_msg.usage_metadata["input_token_details"]["cache_read"] == 7930
+    assert final_msg.response_metadata["provider_billing"]["provider_billing_source"] == "go"
+
+
+def test_page_action_supports_profile_and_blocks_fake_article_ids() -> None:
+    from agent.v2.tools.public import _run_page_action
+
+    fake_client = AsyncMock()
+    fake_client.get.side_effect = lambda path, **kw: (
+        ApiResult(ok=True, status=200, data={"id": 128, "title": "执行链解析"})
+        if path.endswith("/128")
+        else ApiResult(ok=False, status=404, error_message="文章不存在")
+    )
+
+    msg_profile, art_profile = asyncio.run(
+        _run_page_action(fake_client, action="navigate", target="站内信箱")
+    )
+    assert art_profile == {"client_action": {"action": "navigate", "path": "/profile"}}
+    assert "/profile" in msg_profile
+
+    msg_zero, art_zero = asyncio.run(
+        _run_page_action(fake_client, action="navigate", target="/article/017000")
+    )
+    assert art_zero == {}
+    assert "不支持" in msg_zero
+
+    msg_404, art_404 = asyncio.run(
+        _run_page_action(fake_client, action="navigate", target="/article/99999")
+    )
+    assert art_404 == {}
+    assert "不存在" in msg_404 and "search_articles" in msg_404
+
+    msg_ok, art_ok = asyncio.run(
+        _run_page_action(fake_client, action="navigate", target="/article/128")
+    )
+    assert art_ok == {"client_action": {"action": "navigate", "path": "/article/128"}}
+    assert "《执行链解析》" in msg_ok

@@ -47,6 +47,14 @@ _PUBLIC_ROUTES: dict[str, str] = {
     "常见问题": "/support",
     "帮助": "/support",
     "工单": "/support",
+    "profile": "/profile",
+    "inbox": "/profile",
+    "messages": "/profile",
+    "个人中心": "/profile",
+    "站内信": "/profile",
+    "站内信箱": "/profile",
+    "收件箱": "/profile",
+    "信箱": "/profile",
     "login": "/login",
     "登录": "/login",
 }
@@ -110,8 +118,8 @@ _ADMIN_ROUTES: dict[str, str] = {
 _PUBLIC_EXACT_PATHS = frozenset(_PUBLIC_ROUTES.values())
 _ADMIN_EXACT_PATHS = frozenset(_ADMIN_ROUTES.values())
 _PUBLIC_DYNAMIC_PATTERNS = (
-    re.compile(r"^/article/\d+$"),
-    re.compile(r"^/category/\d+$"),
+    re.compile(r"^/article/[1-9]\d*$"),
+    re.compile(r"^/category/[1-9]\d*$"),
 )
 _ADMIN_DYNAMIC_PATTERNS = (re.compile(r"^/dashboard/notes/newnote/\d+$"),)
 
@@ -293,6 +301,7 @@ def _describe_available_routes(*, is_admin: bool, iot_enabled: bool) -> str:
         "/times（时光轴）",
         "/guestbook（留言板）",
         "/support（客服与常见问题）",
+        "/profile（个人中心与站内信箱）",
         "/article/<id>（文章详情）",
         "/category/<id>（分类页）",
         "/login（登录）",
@@ -604,12 +613,40 @@ async def _run_browse_site(
     return _format_site_overview(res.data if isinstance(res.data, dict) else {})
 
 
+async def _verify_article_navigation(
+    client: BlogV1Client,
+    path: str,
+    *,
+    is_admin: bool,
+    config: RunnableConfig | None,
+) -> tuple[bool, str]:
+    art_match = re.match(r"^/article/([1-9]\d*)(?:[?#].*)?$", path)
+    if not art_match:
+        return True, ""
+    aid = int(art_match.group(1))
+    endpoint = f"/api/v1/admin/articles/{aid}" if is_admin else f"/api/v1/public/articles/{aid}"
+    res = await client.get(endpoint, config=config)
+    if not res.ok and res.status in {400, 403, 404}:
+        return (
+            False,
+            f"文章 #{aid} 不存在或不可访问，未执行跳转。"
+            "请先调用 `search_articles` 确认真实文章编号后再跳转。",
+        )
+    if res.ok and isinstance(res.data, dict):
+        title = str(res.data.get("title") or "").strip()
+        if title:
+            return True, f"（《{title}》）"
+    return True, ""
+
+
 async def _run_page_action(
+    client: BlogV1Client,
     *,
     action: Literal["navigate", "theme", "effect", "scroll"],
     target: str,
     is_admin: bool = False,
     iot_enabled: bool = True,
+    config: RunnableConfig | None = None,
 ) -> tuple[str, dict[str, Any]]:
     if action == "navigate":
         path, status = _resolve_navigation_path(
@@ -622,8 +659,13 @@ async def _run_page_action(
             if status == "admin_forbidden":
                 return f"当前角色无权访问管理后台路径：{target}。可用页面：{available}", {}
             return f"不支持或不存在的站内路径：{target}。请改用真实路径：{available}", {}
+        ok, detail = await _verify_article_navigation(
+            client, path, is_admin=is_admin, config=config
+        )
+        if not ok:
+            return detail, {}
         return (
-            f"已发送页面跳转指令：{path}",
+            f"已发送页面跳转指令：{path}{detail}",
             {"client_action": {"action": "navigate", "path": path}},
         )
     if action == "theme":
@@ -709,12 +751,15 @@ def build_public_tools(
     async def page_action(
         action: Literal["navigate", "theme", "effect", "scroll"],
         target: str,
+        config: RunnableConfig,
     ) -> tuple[str, dict[str, Any]]:
         return await _run_page_action(
+            client,
             action=action,
             target=target,
             is_admin=is_admin,
             iot_enabled=resolved_iot,
+            config=config,
         )
 
     available_routes = _describe_available_routes(is_admin=is_admin, iot_enabled=resolved_iot)

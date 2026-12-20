@@ -98,7 +98,12 @@ def build_ephemeral_prefix(ctx: RunContext) -> str:
     )
     header = " | ".join(parts)
     if page_excerpt:
-        return f"[上下文: {header}]\n[当前页面内容摘录]\n{page_excerpt}"
+        return (
+            f"[上下文: {header}]\n"
+            "[当前页面内容摘录]（仅作页面背景参考；除非用户明确指代当前页面或本页内容，"
+            "否则勿覆盖对话主线，跳转文章须先以工具核实真实编号）\n"
+            f"{page_excerpt}"
+        )
     return f"[上下文: {header}]"
 
 
