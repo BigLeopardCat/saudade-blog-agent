@@ -126,13 +126,22 @@ def test_middleware_and_trace_record_redaction_observability() -> None:
 def test_format_inbox_hides_sensitive_message_content_and_preserves_title() -> None:
     rendered = _format_inbox(
         {
-            "unread_notifications": 0,
+            "unread_notifications": 1,
             "unread_messages": 2,
+            "notifications": [
+                {
+                    "id": 21,
+                    "title": "专属接入凭证已发放",
+                    "content": "SHOULD_NEVER_BE_SHOWN_NOTICE",
+                    "is_read": False,
+                    "is_sensitive": True,
+                }
+            ],
             "messages": [
                 {
                     "id": 10,
                     "from_user_id": 1,
-                    "title": "专属接入凭证已发放",
+                    "title": "私密站内信",
                     "content": "SHOULD_NEVER_BE_SHOWN",
                     "is_read": False,
                     "is_sensitive": True,
@@ -148,8 +157,9 @@ def test_format_inbox_hides_sensitive_message_content_and_preserves_title() -> N
             ],
         }
     )
-    assert "专属接入凭证已发放" in rendered
-    assert "含机密内容，已隐藏正文" in rendered
+    assert "[私密] **专属接入凭证已发放（内容AI不可读）**" in rendered
+    assert "SHOULD_NEVER_BE_SHOWN_NOTICE" not in rendered
+    assert "[私密] 来自用户 #1 **私密站内信（内容AI不可读）**" in rendered
     assert "SHOULD_NEVER_BE_SHOWN" not in rendered
     assert "**普通私信**：你好，请问文章里的配置怎么写？" in rendered
 

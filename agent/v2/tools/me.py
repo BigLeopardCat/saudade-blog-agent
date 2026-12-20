@@ -141,14 +141,26 @@ class MySupportArgs(BaseModel):
     rating_comment: str = Field(default="", description="可选服务评价文字（最多 500 字）。")
 
 
+def _format_inbox_notification_line(n: dict[str, Any]) -> str:
+    status = "已读" if n.get("is_read") else "未读"
+    title = str(n.get("title") or "").strip()
+    if n.get("is_sensitive"):
+        return (
+            f"- #{n.get('id')} [{status}] [私密] **{title}（内容AI不可读）**"
+            "（正文已隐藏，请前往个人中心「通知」亲自查收）"
+        )
+    snippet = redact_secrets(str(n.get("content") or ""), profile="strict")[:120]
+    return f"- #{n.get('id')} [{status}] **{title}**：{snippet}"
+
+
 def _format_inbox_message_line(m: dict[str, Any]) -> str:
     status = "已读" if m.get("is_read") else "未读"
     title = str(m.get("title") or "").strip()
     if m.get("is_sensitive"):
-        heading = f" **{title}**" if title else ""
+        heading = f" **{title}（内容AI不可读）**" if title else " **（内容AI不可读）**"
         return (
-            f"- #{m.get('id')} [{status}] 来自用户 #{m.get('from_user_id')}{heading}"
-            "（含机密内容，已隐藏正文，请前往个人中心「站内信箱」亲自查收）"
+            f"- #{m.get('id')} [{status}] [私密] 来自用户 #{m.get('from_user_id')}{heading}"
+            "（正文已隐藏，请前往个人中心「站内信箱」亲自查收）"
         )
     prefix = f"**{title}**：" if title else ""
     snippet = redact_secrets(str(m.get("content") or ""), profile="strict")[:120]
@@ -166,10 +178,7 @@ def _format_inbox(data: dict[str, Any]) -> str:
             parts.append("### 通知\n暂无符合条件的通知。")
         else:
             lines = [
-                f"- #{n.get('id')} [{'已读' if n.get('is_read') else '未读'}] "
-                f"**{n.get('title', '')}**："
-                f"{redact_secrets(str(n.get('content') or ''), profile='strict')[:120]}"
-                for n in notifications
+                _format_inbox_notification_line(n) for n in notifications if isinstance(n, dict)
             ]
             parts.append("### 通知\n" + "\n".join(lines))
 
