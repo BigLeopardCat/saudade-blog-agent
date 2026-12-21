@@ -14,7 +14,7 @@
 
 运行于 [saudade.site](https://saudade.site/) 的生产级 **LangGraph v2.1** AI Agent 运行时，配套 Live2D 聊天挂件、统一 **Rust/Axum 宿主网关**（[Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)）、Outbox 增量 **Hybrid RAG** 管道以及支持 **OAuth 2.1** 的 **MCP Server**（可直接将手机/网页端 Gemini 接入为受控博客运营官）。
 
-- **面向游客（4 工具）**：自然对话、多模态图片理解、IP 位置与天气感知、Hybrid RAG（`bm25s` + `pgvector` RRF + 双信号相关度门控）文章检索与章节精读，以及前端直达动作（`page_action`）。
+- **面向游客（4 工具）**：自然对话、多模态图片理解、IP 位置与天气感知、Hybrid RAG（`PostgreSQL tsvector` + `pgvector` RRF + 双信号相关度门控）文章检索与章节精读，以及前端直达动作（`page_action`）。
 - **面向登录用户（7 工具）**：个人收件箱、收藏与河灯留言动态查询，以及幂等个人操作（`my_action`）。
 - **面向管理员（27 工具含扩展）**：站点总览、主机诊断与报表、文章起草/编辑、说说管理、图库相册整理、两阶段 AI 生图、评论审核与回复、分类标签、全站公告、待办与账号风控，并支持 **DBOS 后台定时任务**、**0-token `HealthWatchdog`** 与 **IoT MCP**（`mcp_servers/iot/`）。
 - **面向外部 MCP 客户端（33 运营工具）**：Streamable HTTP `/mcp` + 标准 **OAuth 2.1 Discovery & PKCE**，开放受控博客运维、内容健康审计与每日 SLO 简报。
@@ -43,7 +43,7 @@ flowchart LR
     end
     Graph <-->|"AsyncPostgresSaver + Run Events"| PG[("Agent PostgreSQL + pgvector")]
     RustBFF -->|"Outbox 领域事件游标"| RagWorker["增量 RAG Worker (bge-small-zh-q8)"] --> PG
-    Tools -->|"BM25 + pgvector RRF + 双信号门控"| PG
+    Tools -->|"PG tsvector + pgvector RRF + 双信号门控"| PG
     Tools -.->|"JSON-RPC 2.0 stdio"| IoTMCP["IoT MCP Server (4 工具)"]
     Runs -.->|"终态异步回写 + JSONL / OTel Trace"| Obs["SLO 日报 & 0-Token HealthWatchdog"]
 ```

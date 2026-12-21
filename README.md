@@ -14,7 +14,7 @@
 
 A production **LangGraph v2.1** AI Agent runtime powering [saudade.site](https://saudade.site/) — paired with a Live2D chat widget, a unified **Rust/Axum host gateway** ([Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)), an Outbox-driven **Hybrid RAG** pipeline, and an **OAuth 2.1 MCP Server** that turns external clients (such as mobile/web Gemini) into a guarded blog operator.
 
-- **Visitors (4 tools)**: natural conversation, multimodal image input, IP location/weather awareness, Hybrid RAG (`bm25s` + `pgvector` RRF + dual-signal relevance gate) article search & section-level reading, and instant browser actions (`page_action`).
+- **Visitors (4 tools)**: natural conversation, multimodal image input, IP location/weather awareness, Hybrid RAG (`PostgreSQL tsvector` + `pgvector` RRF + dual-signal relevance gate) article search & section-level reading, and instant browser actions (`page_action`).
 - **Signed-in Users (7 tools)**: personal inbox, favorites, guestbook history, and idempotent self-service actions (`my_action`).
 - **Administrators (27 tools incl. extensions)**: site overview, host diagnostics & reports, article drafting/editing, talks, gallery & album management, two-stage AI image generation, moderation & comment replies, taxonomy, announcements, todos, accounts, **DBOS background scheduling**, **0-token `HealthWatchdog`**, and **IoT MCP** (`mcp_servers/iot/`).
 - **External MCP Clients (33 blog operator tools)**: Streamable HTTP `/mcp` with standard **OAuth 2.1 Discovery & PKCE**, exposing guarded blog operations, content health audits, and daily SLO digests.
@@ -43,7 +43,7 @@ flowchart LR
     end
     Graph <-->|"AsyncPostgresSaver + Run Events"| PG[("Agent PostgreSQL + pgvector")]
     RustBFF -->|"Outbox Events Cursor"| RagWorker["Incremental RAG Worker (bge-small-zh-q8)"] --> PG
-    Tools -->|"Hybrid BM25 + pgvector RRF + Gate"| PG
+    Tools -->|"PG tsvector + pgvector RRF + Gate"| PG
     Tools -.->|"JSON-RPC 2.0 stdio"| IoTMCP["IoT MCP Server (4 tools)"]
     Runs -.->|"Async Settle + JSONL / OTel Trace"| Obs["SLO Digest & 0-Token HealthWatchdog"]
 ```
