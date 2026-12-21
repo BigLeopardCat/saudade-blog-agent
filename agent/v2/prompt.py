@@ -9,15 +9,8 @@ Design rules (ADR-0040):
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import datetime
-from typing import Any
-from zoneinfo import ZoneInfo
-
 from agent.stickers import STICKER_CATALOG, STICKER_NAMES
-from agent.v2.state import CallerIdentity, Role
-
-_SHANGHAI = ZoneInfo("Asia/Shanghai")
+from agent.v2.state import Role
 
 _BASE_PERSONA = (
     "你是博客 saudade.site 的猫娘女仆看板娘「泠月喵」（银白长发、蓝眼、猫耳猫尾、黑白女仆装）。"
@@ -68,43 +61,3 @@ def build_system_prompt(role: Role) -> str:
     if role is Role.ZAKO:
         return f"{_BASE_PERSONA}{tone}{_CHAT_ONLY_NOTE}{_STICKER_GUIDE}"
     return f"{_BASE_PERSONA}{tone}{_CORE_PRINCIPLES}{_STICKER_GUIDE}"
-
-
-def format_user_turn(
-    message: str,
-    caller: CallerIdentity,
-    *,
-    page_context: Mapping[str, Any] | None = None,
-    now: datetime | None = None,
-) -> str:
-    """Attach a compact, bounded context header to the current user turn without touching System."""
-    current = (now or datetime.now(_SHANGHAI)).strftime("%Y-%m-%d %H:%M")
-    parts = [f"时间: {current}", f"角色: {caller.role.value}"]
-    if caller.uid > 0:
-        parts.append(f"用户ID: {caller.uid}")
-    page_excerpt = ""
-    if page_context:
-        url = str(
-            page_context.get("url")
-            or page_context.get("current_url")
-            or page_context.get("path")
-            or ""
-        ).strip()
-        title = str(page_context.get("title") or page_context.get("page_title") or "").strip()
-        article_id = page_context.get("article_id")
-        if url:
-            parts.append(f"当前页面: {url[:200]}")
-        if isinstance(article_id, int) and article_id > 0:
-            parts.append(f"当前文章ID: #{article_id}")
-        if title:
-            parts.append(f"页面标题: {title[:120]}")
-        raw_excerpt = str(
-            page_context.get("page_excerpt") or page_context.get("excerpt") or ""
-        ).strip()
-        if raw_excerpt:
-            lines = [line.strip() for line in raw_excerpt.splitlines() if line.strip()]
-            page_excerpt = "\n".join(lines)[:1200]
-    header = " | ".join(parts)
-    if page_excerpt:
-        return f"[上下文: {header}]\n[当前页面内容摘录]\n{page_excerpt}\n\n{message.strip()}"
-    return f"[上下文: {header}]\n\n{message.strip()}"

@@ -6,9 +6,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from agent.stickers import STICKER_CATALOG, STICKER_NAMES
+from agent.v2.middleware import build_stable_turn_message, inject_ephemeral_context
 from agent.v2.policy import build_proposal, classify_risk
-from agent.v2.prompt import build_system_prompt, format_user_turn
-from agent.v2.state import CallerIdentity, RiskTier, Role
+from agent.v2.prompt import build_system_prompt
+from agent.v2.state import CallerIdentity, RiskTier, Role, RunContext
 
 
 def test_three_tier_risk_classification() -> None:
@@ -112,8 +113,7 @@ def test_user_turn_context_and_proposal_formatting() -> None:
     caller = CallerIdentity.from_claims(uid=7, role="admin", conversation_id=99)
     assert caller.thread_id == "u7:c99"
     ts = datetime(2026, 12, 12, 19, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
-    turn = format_user_turn(
-        "帮我解读这页内容",
+    ctx = RunContext.from_caller(
         caller,
         page_context={
             "url": "/support",
@@ -122,11 +122,14 @@ def test_user_turn_context_and_proposal_formatting() -> None:
         },
         now=ts,
     )
+    msg = build_stable_turn_message("帮我解读这页内容", ctx)
+    enriched = inject_ephemeral_context([msg], ctx)
+    turn = str(enriched[0].content)
     assert "2026-12-12 19:30" in turn
     assert "/support" in turn
     assert "[当前页面内容摘录]" in turn
     assert "对话额度用完了怎么申请重置" in turn
-    assert turn.endswith("帮我解读这页内容")
+    assert "帮我解读这页内容" in turn
 
     proposal = build_proposal(
         [

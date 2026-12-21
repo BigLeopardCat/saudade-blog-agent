@@ -34,9 +34,6 @@ from agent.v2.prompt import build_system_prompt
 from agent.v2.registry import ToolRegistry
 from agent.v2.state import RiskTier, Role, RunContext
 
-HISTORY_LOW_WATER = 24
-HISTORY_STRIDE = 16
-HISTORY_HIGH_WATER = HISTORY_LOW_WATER + HISTORY_STRIDE
 ABANDONED_HITL_NOTE = "用户未确认该操作，已转向新话题。"
 SUMMARY_TRIGGER_TOKENS = 24_000
 SUMMARY_KEEP_TOKENS = 8_000
@@ -126,51 +123,6 @@ def build_abandoned_tool_messages(calls: Sequence[dict[str, Any]]) -> list[ToolM
         for call in calls
         if str(call.get("id") or "")
     ]
-
-
-def _sanitize_tool_sequence(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
-    """Ensure every ToolMessage follows its AIMessage and no AIMessage has dangling tool_calls."""
-    answered_ids = {
-        str(msg.tool_call_id)
-        for msg in messages
-        if isinstance(msg, ToolMessage) and msg.tool_call_id
-    }
-    known_call_ids: set[str] = set()
-    cleaned: list[AnyMessage] = []
-    for msg in messages:
-        if isinstance(msg, ToolMessage):
-            if msg.tool_call_id and str(msg.tool_call_id) in known_call_ids:
-                cleaned.append(msg)
-            continue
-        cleaned.append(msg)
-        if isinstance(msg, AIMessage) and msg.tool_calls:
-            missing: list[dict[str, Any]] = []
-            for call in msg.tool_calls:
-                cid = str(call.get("id") or "")
-                if not cid:
-                    continue
-                known_call_ids.add(cid)
-                if cid not in answered_ids:
-                    missing.append(dict(call))
-            if missing:
-                cleaned.extend(build_abandoned_tool_messages(missing))
-    return cleaned
-
-
-def _window_messages(
-    messages: Sequence[AnyMessage],
-    *,
-    high_water: int = HISTORY_HIGH_WATER,
-    stride: int = HISTORY_STRIDE,
-) -> list[AnyMessage]:
-    """Slice recent messages in KV-cache-friendly strides without breaking AI+Tool pairs."""
-    total = len(messages)
-    if total <= high_water:
-        return _sanitize_tool_sequence(messages)
-    step = max(1, stride)
-    blocks = (total - high_water + step - 1) // step
-    start = blocks * step
-    return _sanitize_tool_sequence(messages[start:])
 
 
 def _find_call_id(

@@ -23,13 +23,8 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
 from agent.v2.client import BlogV1Client
-from agent.v2.graph import (
-    ABANDONED_HITL_NOTE,
-    HISTORY_HIGH_WATER,
-    HISTORY_STRIDE,
-    _window_messages,
-    find_dangling_tool_calls,
-)
+from agent.v2.graph import ABANDONED_HITL_NOTE, find_dangling_tool_calls
+from agent.v2.middleware import sanitize_model_messages
 from agent.v2.router import V2Runtime, _stream_graph
 from agent.v2.state import CallerIdentity, Role
 from agent.v2.tools.me import make_idempotency_key
@@ -142,30 +137,7 @@ async def test_abandoned_hitl_heals_before_new_turn_and_blocks_stale_approval() 
     await runtime.aclose()
 
 
-def test_hysteresis_window_keeps_prefix_static_across_stride_and_sanitizes_orphans() -> None:
-    msgs: list[AnyMessage] = [
-        HumanMessage(content=f"m{i}") if i % 2 == 0 else AIMessage(content=f"m{i}")
-        for i in range(HISTORY_HIGH_WATER + HISTORY_STRIDE + 5)
-    ]
-
-    # Below or at high water: keep full prefix from m0.
-    w_exact = _window_messages(msgs[:HISTORY_HIGH_WATER])
-    assert w_exact[0].content == "m0"
-    assert len(w_exact) == HISTORY_HIGH_WATER
-
-    # Across the entire next stride (HIGH+1 .. HIGH+STRIDE), the window start MUST NOT shift!
-    w_first = _window_messages(msgs[: HISTORY_HIGH_WATER + 1])
-    w_mid = _window_messages(msgs[: HISTORY_HIGH_WATER + 8])
-    w_last = _window_messages(msgs[: HISTORY_HIGH_WATER + HISTORY_STRIDE])
-    assert w_first[0].content == f"m{HISTORY_STRIDE}"
-    assert w_mid[0].content == f"m{HISTORY_STRIDE}"
-    assert w_last[0].content == f"m{HISTORY_STRIDE}"
-    assert [m.content for m in w_last[: len(w_first)]] == [m.content for m in w_first]
-
-    # Once past HIGH+STRIDE, advance by one clean stride block.
-    w_next_block = _window_messages(msgs[: HISTORY_HIGH_WATER + HISTORY_STRIDE + 1])
-    assert w_next_block[0].content == f"m{HISTORY_STRIDE * 2}"
-
+def test_sanitize_model_messages_drops_orphans_and_repairs_dangling_calls() -> None:
     # Orphan ToolMessage at start is dropped; dangling AIMessage tool_call is sanitized.
     dirty: list[AnyMessage] = [
         ToolMessage(content="orphan", name="search_articles", tool_call_id="old_1"),
@@ -176,7 +148,7 @@ def test_hysteresis_window_keeps_prefix_static_across_stride_and_sanitizes_orpha
         ),
         HumanMessage(content="next"),
     ]
-    cleaned = _window_messages(dirty)
+    cleaned = sanitize_model_messages(dirty)
     assert isinstance(cleaned[0], HumanMessage)
     assert find_dangling_tool_calls(cleaned) == []
     assert any(isinstance(m, ToolMessage) and m.tool_call_id == "dangling_1" for m in cleaned)
