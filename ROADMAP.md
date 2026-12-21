@@ -28,7 +28,8 @@
 ### 第四阶段：Context Engineering 加固、`v1.0.0` 发布与受控自进化飞轮（已完成）
 - **`v1.0.0` 正式版本发布**：双仓对齐版本号与 `CHANGELOG.md`，发布 `v1.0.0` 正式 Tag，并将 `saudade-blog-agent` 与 `Saudade-Blog` 解耦为同级独立仓库目录。
 - **10 项 Harness & 上下文工程加固**：HITL/Budget 中间件执行顺序修正、真实 `RemoveMessage` 回合回滚、步长滞回 **Observation Masking**（按 2 轮分桶折叠旧大工具输出）、CJK/视觉 Token 计数摘要、读工具重复调用熔断与全局输出上限截断、分级脱敏中间件（`agent/v2/redaction.py`）与 AI 不可读私密通知、L1/L2 动态扩展目录热发现。
-- **全链路溯源与受控 Badcase 飞轮**：前端对话/404 一键附带 `#conversation_id + trace_id + 截图` 反馈；新增 `scripts/ops/harvest_badcases.py` 自动化脱敏聚类线上坏样本并产出回归候选集；黄金评测扩充至 **60 例（60/60，100% 链接证据忠实度）**；RAG 双信号门控经帕累托扫描校准至 `(0.56, 5.0)`，负样本拒答率从 **70.0% → 90.0%**。
+- **全链路溯源与受控 Badcase 飞轮**：前端对话/404 附带 `#conversation_id + trace_id + 截图` 反馈；新增 `scripts/ops/harvest_badcases.py` 自动化脱敏聚类线上坏样本并产出回归候选集；黄金评测扩充至 **60 例（60/60，100% 链接证据忠实度）**。
+- **单轨 PostgreSQL `article_chunk` RAG 彻底收敛**：将检索读路径切换至标题加权 `tsvector` + `pgvector` 单 SQL RRF（`agent/v2/rag/store.py`），帕累托校准门控 `(0.60 / 0.60 / 0.50)` 达成 **100.0% 负样本拒答率、92.3% Recall@5**；彻底卸载旧 `rag/`（13 文件）、`tools/`（4 文件）与 `langchain-classic` 依赖。
 - **核心模块解耦重构**：将千行 `router.py` 拆分为 `runtime.py` + `streaming.py` + 精简 `router.py`，将 `tools/admin.py` 拆分为 `admin_read.py` + `admin_content.py` + `admin_ops.py` + 门面。
 
 ---

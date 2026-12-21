@@ -12,7 +12,6 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
 
 import httpx
 import jwt
@@ -87,39 +86,38 @@ async def test_sse_returns_429_when_slots_exhausted_and_releases_zero_leak(
     app = create_app()
     token = _mint_assertion(secret)
 
-    with patch("agent.api.lifecycle._warm_rag_background", new=AsyncMock()):
-        async with app.router.lifespan_context(app):
-            app.state.v2_runtime = V2Runtime(
-                model_factory=lambda: _ToolBindableModel(responses=[AIMessage(content="ok")]),
-                semantic_search=lambda _q, _k: [],
+    async with app.router.lifespan_context(app):
+        app.state.v2_runtime = V2Runtime(
+            model_factory=lambda: _ToolBindableModel(responses=[AIMessage(content="ok")]),
+            semantic_search=lambda _q, _k: [],
+        )
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as cli:
+            # Hold the only slot manually to assert immediate HTTP 429 backpressure.
+            held = app.state.chat_slots.try_acquire()
+            assert held is not None
+            health_busy = (await cli.get("/health")).json()
+            assert health_busy["dials"]["chat_slots_in_use"] == 1
+            assert health_busy["dials"]["chat_slots_max"] == 1
+
+            r429 = await cli.post(
+                "/v2/chat/stream",
+                headers={"X-Agent-Assertion": token},
+                json={"conversation_id": 10, "message": "hi"},
             )
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as cli:
-                # Hold the only slot manually to assert immediate HTTP 429 backpressure.
-                held = app.state.chat_slots.try_acquire()
-                assert held is not None
-                health_busy = (await cli.get("/health")).json()
-                assert health_busy["dials"]["chat_slots_in_use"] == 1
-                assert health_busy["dials"]["chat_slots_max"] == 1
+            assert r429.status_code == 429
+            held.release()
 
-                r429 = await cli.post(
-                    "/v2/chat/stream",
-                    headers={"X-Agent-Assertion": token},
-                    json={"conversation_id": 10, "message": "hi"},
-                )
-                assert r429.status_code == 429
-                held.release()
-
-                # Normal turn acquires & releases cleanly back to 0.
-                r200 = await cli.post(
-                    "/v2/chat/stream",
-                    headers={"X-Agent-Assertion": token},
-                    json={"conversation_id": 10, "message": "hi"},
-                )
-                assert r200.status_code == 200
-                assert "event: done" in r200.text
-                health_free = (await cli.get("/health")).json()
-                assert health_free["dials"]["chat_slots_in_use"] == 0
+            # Normal turn acquires & releases cleanly back to 0.
+            r200 = await cli.post(
+                "/v2/chat/stream",
+                headers={"X-Agent-Assertion": token},
+                json={"conversation_id": 10, "message": "hi"},
+            )
+            assert r200.status_code == 200
+            assert "event: done" in r200.text
+            health_free = (await cli.get("/health")).json()
+            assert health_free["dials"]["chat_slots_in_use"] == 0
 
 
 @pytest.mark.anyio

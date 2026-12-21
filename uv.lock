@@ -757,24 +757,6 @@ wheels = [
 ]
 
 [[package]]
-name = "langchain-classic"
-version = "1.0.8"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "langchain-core" },
-    { name = "langchain-text-splitters" },
-    { name = "langsmith" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
-    { name = "requests" },
-    { name = "sqlalchemy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/8d/65/6b5e8a7ff2f2968652c88a67dcecb925b9d8f0a0ce9458c76cd5a0dbd138/langchain_classic-1.0.8.tar.gz", hash = "sha256:ada0cc341a8a5b80fb24d73bdfaaeb849056ee2d8a41cc468355163fd3667484", size = 10557071, upload-time = "2026-06-10T21:27:54.866Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/99/9a/b8f5cb7490fdbf233088031fc69c9c747439d4097f67f196c1eb4869916d/langchain_classic-1.0.8-py3-none-any.whl", hash = "sha256:1a11ea7fbe630c4f2af2f3873d27718ceac9488cf32d0821030be7cf039a6213", size = 1041536, upload-time = "2026-06-10T21:27:52.767Z" },
-]
-
-[[package]]
 name = "langchain-core"
 version = "1.7.6"
 source = { registry = "https://pypi.org/simple" }
@@ -834,18 +816,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/be/db/7f9195371c824e706231365b4c6c85573b12c4375286e7471d6a488e8091/langchain_protocol-0.0.21.tar.gz", hash = "sha256:04b3e80852233a8db39b39d3ad2438d892531dc0ecd41459e857a139ee0e601c", size = 6344, upload-time = "2026-11-05T16:16:47.078Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3f/f6/25232abfce5cc696c21f7947e6ae11cc6b124e5099783408ff8552c545a3/langchain_protocol-0.0.21-py3-none-any.whl", hash = "sha256:7f42f9eae7c08bb9d74850057da50b5483970a3df91b7a8a5aadec6a3dfa4d12", size = 7418, upload-time = "2026-11-05T16:16:45.444Z" },
-]
-
-[[package]]
-name = "langchain-text-splitters"
-version = "1.1.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "langchain-core" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/85/22/d401fffe8d3f1339f6ac880e5d637db73933efa95635304849b2d44ab0fe/langchain_text_splitters-1.1.3.tar.gz", hash = "sha256:929b6c76f99d611a5b1d8f5591ef302909b86a436ceb3217034d24e4757868d8", size = 308295, upload-time = "2026-10-02T15:46:33.173Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c7/51/2880d2e88cce13c1180178f7e8dc796c2f45b2dc09cc09ed407d116c08cc/langchain_text_splitters-1.1.3-py3-none-any.whl", hash = "sha256:50edeb318b3be6a6308dddd7d616ab82823a9ccbea59a9c14c58a7b91df60295", size = 38217, upload-time = "2026-10-02T15:46:32.271Z" },
 ]
 
 [[package]]
@@ -2086,15 +2056,11 @@ dependencies = [
     { name = "httpx-sse" },
     { name = "jieba" },
     { name = "langchain" },
-    { name = "langchain-classic" },
     { name = "langchain-core" },
     { name = "langchain-deepseek" },
     { name = "langchain-openai" },
-    { name = "langchain-text-splitters" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-postgres" },
-    { name = "markdown-it-py" },
-    { name = "numpy" },
     { name = "openai" },
     { name = "pgvector" },
     { name = "pillow" },
@@ -2124,6 +2090,7 @@ dev = [
     { name = "bandit" },
     { name = "coverage" },
     { name = "ir-measures" },
+    { name = "markdown-it-py" },
     { name = "mypy" },
     { name = "openevals" },
     { name = "pytest" },
@@ -2146,15 +2113,11 @@ requires-dist = [
     { name = "httpx-sse", specifier = "==0.4.3" },
     { name = "jieba", specifier = "==0.42.1" },
     { name = "langchain", specifier = "==1.4.9" },
-    { name = "langchain-classic", specifier = "==1.0.8" },
     { name = "langchain-core", specifier = "==1.7.6" },
     { name = "langchain-deepseek", specifier = "==1.1.1" },
     { name = "langchain-openai", specifier = "==1.7.4" },
-    { name = "langchain-text-splitters", specifier = "==1.1.3" },
     { name = "langgraph", specifier = "==1.2.20" },
     { name = "langgraph-checkpoint-postgres", specifier = "==3.2.0" },
-    { name = "markdown-it-py", specifier = "==4.2.0" },
-    { name = "numpy", specifier = "==2.5.4" },
     { name = "openai", specifier = "==2.45.0" },
     { name = "pgvector", specifier = "==0.5.1" },
     { name = "pillow", specifier = "==13.0.0" },
@@ -2179,6 +2142,7 @@ dev = [
     { name = "bandit", specifier = "==1.9.4" },
     { name = "coverage", extras = ["toml"], specifier = "==7.17.2" },
     { name = "ir-measures", specifier = "==0.4.3" },
+    { name = "markdown-it-py", specifier = "==4.2.0" },
     { name = "mypy", specifier = "==2.4.1" },
     { name = "openevals", specifier = "==0.2.2" },
     { name = "pytest", specifier = "==9.1.1" },

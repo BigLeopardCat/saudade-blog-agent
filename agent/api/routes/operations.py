@@ -61,9 +61,9 @@ async def health(request: Request) -> dict[str, object]:
     except Exception:  # noqa: BLE001
         model = f"<unknown provider={getattr(settings, 'llm_provider', '')!r}>"
     try:
-        from rag.vector_index import route_status
+        from agent.v2.persistence import rag_route_status
 
-        rag_status = route_status()
+        rag_status = rag_route_status()
     except Exception as exc:  # noqa: BLE001
         logger.warning("/health 读向量状态失败（%s）", exc)
         rag_status = {"enabled": False, "active": False, "missing": 0, "state": "unknown"}

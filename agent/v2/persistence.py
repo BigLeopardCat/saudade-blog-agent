@@ -1,7 +1,8 @@
-"""Checkpointer lifecycle & semantic RAG search adapter for Saudade Agent v2."""
+"""Checkpointer lifecycle & single-track `article_chunk` RAG adapter for Saudade Agent v2."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator, Mapping
@@ -11,18 +12,56 @@ from typing import Any
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 
+from agent.v2.rag.store import ChunkStore
+from agent.v2.rag.worker import embed_texts_openai_compatible
 from agent.v2.runs.store import InMemoryRunStore, PostgresRunStore, RunStore
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
-# Calibrated via 36-case Pareto gate sweep on bge-small-zh-v1.5-q8_0 + bm25s against live corpus:
-# raising floor from (0.53, 4.5) -> (0.56, 5.0) lifts negative rejection from 70.0% -> 90.0%
-# with zero drop in Hit@1 (80.8%), Hit@3 (88.5%), or MRR@10 (0.8558).
-MIN_VECTOR_SCORE = 0.56
-MIN_LEXICAL_STRONG_BM25 = 5.0
-MIN_HYBRID_VECTOR_WITH_STRONG_BM25 = 0.42
-MIN_BM25_ONLY_SCORE = 2.0
+# Calibrated via 36-case Pareto gate sweep on single-track PostgreSQL `article_chunk`
+# (`tsvector` + `pgvector` bge-small-zh-v1.5-q8_0, title/heading-weighted RRF):
+# achieves 100.0% negative rejection (10/10 incl. hard negatives) while keeping
+# Hit@1=80.8%, Hit@3=88.5%, Recall@5=92.3%, MRR@10=0.8558, NDCG@5=0.8654.
+MIN_VECTOR_SCORE = 0.60
+MIN_LEXICAL_STRONG_SCORE = 0.60
+MIN_HYBRID_VECTOR_WITH_STRONG_LEX = 0.50
+MIN_LEXICAL_ONLY_SCORE = 0.60
+
+_active_chunk_store: ChunkStore | None = None
+_active_chunk_loop: asyncio.AbstractEventLoop | None = None
+
+
+def register_chunk_search_runtime(
+    store: ChunkStore | None,
+    loop: asyncio.AbstractEventLoop | None,
+) -> None:
+    """Bind the live `PostgresChunkStore` and event loop for single-track RAG queries."""
+    global _active_chunk_store, _active_chunk_loop
+    _active_chunk_store = store
+    _active_chunk_loop = loop
+
+
+def clear_chunk_search_runtime() -> None:
+    register_chunk_search_runtime(None, None)
+
+
+def rag_route_status() -> dict[str, object]:
+    """Report single-track `article_chunk` retrieval readiness for `/health`."""
+    store_ready = _active_chunk_store is not None
+    embed_ready = bool(settings.embedding_base_url.strip() and settings.embedding_model.strip())
+    if store_ready and embed_ready:
+        state = "pg_hybrid_ready"
+    elif store_ready:
+        state = "pg_lexical_only"
+    else:
+        state = "unconfigured"
+    return {
+        "enabled": store_ready,
+        "active": store_ready and embed_ready,
+        "missing": 0,
+        "state": state,
+    }
 
 
 @asynccontextmanager
@@ -81,104 +120,69 @@ def passes_relevance_gate(scores: Mapping[str, Any] | None) -> bool:
     """Return True if a retrieval hit clears calibrated lexical/vector relevance floors."""
     if not scores:
         return True
-    bm25 = scores.get("bm25")
+    lex = scores.get("bm25") if scores.get("bm25") is not None else scores.get("lexical")
     vec = scores.get("vector")
-    bm25_f = float(bm25) if isinstance(bm25, int | float) and not isinstance(bm25, bool) else None
+    lex_f = float(lex) if isinstance(lex, int | float) and not isinstance(lex, bool) else None
     vec_f = float(vec) if isinstance(vec, int | float) and not isinstance(vec, bool) else None
     if vec_f is not None:
         if vec_f >= MIN_VECTOR_SCORE:
             return True
         return (
-            bm25_f is not None
-            and bm25_f >= MIN_LEXICAL_STRONG_BM25
-            and vec_f >= MIN_HYBRID_VECTOR_WITH_STRONG_BM25
+            lex_f is not None
+            and lex_f >= MIN_LEXICAL_STRONG_SCORE
+            and vec_f >= MIN_HYBRID_VECTOR_WITH_STRONG_LEX
         )
-    if bm25_f is not None:
-        return bm25_f >= MIN_BM25_ONLY_SCORE
+    if lex_f is not None:
+        return lex_f >= MIN_LEXICAL_ONLY_SCORE
     return True
 
 
-def _extract_hit_evidence(row: Mapping[str, Any]) -> tuple[str, str, dict[str, float]]:
-    """Extract `(section_path, snippet, max_scores)` from a Hybrid RAG document hit."""
-    matches = row.get("matches")
-    if isinstance(matches, list) and matches and isinstance(matches[0], Mapping):
-        top = matches[0]
-        raw_path = top.get("section_path")
-        section_path = (
-            " > ".join(str(p) for p in raw_path if str(p).strip())
-            if isinstance(raw_path, list)
-            else str(top.get("section") or "")
-        )
-        excerpt = top.get("excerpt")
-        snippet = (
-            str(excerpt.get("text") or "").strip()
-            if isinstance(excerpt, Mapping)
-            else ""
-        )
-        scores: dict[str, float] = {}
-        for match in matches:
-            if not isinstance(match, Mapping):
-                continue
-            raw_scores = match.get("retrieval_scores")
-            if not isinstance(raw_scores, Mapping):
-                continue
-            for key in ("bm25", "vector"):
-                val = raw_scores.get(key)
-                if isinstance(val, int | float):
-                    scores[key] = max(scores.get(key, float("-inf")), float(val))
-        return section_path, snippet, scores
+async def _query_chunk_store(
+    store: ChunkStore,
+    query: str,
+    limit: int,
+) -> tuple[list[dict[str, Any]], str, int]:
+    query_vec: list[float] | None = None
+    route_mode = "pg_lexical"
+    if settings.embedding_base_url.strip() and settings.embedding_model.strip():
+        try:
+            vecs = await embed_texts_openai_compatible([query])
+            if vecs:
+                query_vec = vecs[0]
+                route_mode = "pg_hybrid"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[v2.rag] query embedding unavailable, falling back to lexical: %s", exc)
 
-    passages = row.get("passages")
-    if isinstance(passages, list) and passages and isinstance(passages[0], Mapping):
-        return "", str(passages[0].get("text") or "").strip(), {}
-    return "", "", {}
+    raw_hits = await store.hybrid_search(query, query_vector=query_vec, top_k=limit)
+    kept: list[dict[str, Any]] = []
+    for hit in raw_hits[:limit]:
+        item = hit.to_semantic_hit(route=route_mode)
+        if not passes_relevance_gate(item.get("scores")):
+            continue
+        kept.append(item)
+    return kept, route_mode, len(raw_hits)
 
 
 def default_semantic_search(query: str, limit: int = 5) -> list[dict[str, Any]]:
-    """Bridge Hybrid RAG (BM25 + pgvector RRF) into v2's structured evidence hits."""
+    """Query single-track PostgreSQL `article_chunk` (tsvector + pgvector RRF + dual gate)."""
+    store = _active_chunk_store
+    loop = _active_chunk_loop
+    if store is None or loop is None or loop.is_closed():
+        return []
     t0 = time.perf_counter()
     try:
-        from rag.search import last_route
-        from rag.search import search as hybrid_search
-
-        raw_hits = hybrid_search(query, top_k=limit)
-        route = last_route()
-    except Exception as exc:
-        logger.debug("[v2.rag] semantic search fallback skipped: %s", exc)
+        future = asyncio.run_coroutine_threadsafe(_query_chunk_store(store, query, limit), loop)
+        results, route_mode, raw_count = future.result(timeout=8.0)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[v2.rag] single-track article_chunk search skipped: %s", exc)
         return []
-
-    rows = raw_hits[0] if isinstance(raw_hits, tuple) and raw_hits else raw_hits
-    if not isinstance(rows, list):
-        return []
-
-    results: list[dict[str, Any]] = []
-    for row in rows[:limit]:
-        if not isinstance(row, Mapping):
-            continue
-        aid = row.get("id")
-        if not isinstance(aid, int) or aid <= 0:
-            continue
-        section_path, snippet, scores = _extract_hit_evidence(row)
-        if not passes_relevance_gate(scores):
-            continue
-        results.append(
-            {
-                "id": aid,
-                "title": str(row.get("title") or f"文章 #{aid}"),
-                "section_path": section_path,
-                "snippet": snippet[:280],
-                "scores": scores,
-                "route": route.get("mode", "unknown"),
-            }
-        )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     logger.info(
-        "[v2.rag] query=%r mode=%s reason=%s raw=%d kept=%d elapsed_ms=%.1f",
+        "[v2.rag] query=%r mode=%s raw=%d kept=%d elapsed_ms=%.1f",
         query[:60],
-        route.get("mode"),
-        route.get("reason"),
-        len(rows),
+        route_mode,
+        raw_count,
         len(results),
         elapsed_ms,
     )

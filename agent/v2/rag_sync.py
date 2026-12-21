@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
+
+_active_rag_worker: Any = None
+_active_rag_loop: asyncio.AbstractEventLoop | None = None
+
+
+def register_rag_worker(worker: Any, loop: asyncio.AbstractEventLoop | None) -> None:
+    """Bind the live `IncrementalRagWorker` so HMAC webhooks trigger immediate outbox sync."""
+    global _active_rag_worker, _active_rag_loop
+    _active_rag_worker = worker
+    _active_rag_loop = loop
+
+
+def clear_rag_worker() -> None:
+    register_rag_worker(None, None)
 
 
 class RagWebhookEvent(BaseModel):
@@ -42,19 +57,28 @@ def verify_signature(body: bytes, signature_header: str, *, secret: str | None =
 
 
 def handle_rag_event(payload: RagWebhookEvent) -> dict[str, object]:
-    """Invalidate the cached RAG corpus and trigger async lexical + vector refresh."""
+    """Schedule immediate single-track `article_chunk` incremental sync on HMAC webhook."""
     refreshed = False
-    try:
-        from rag.search import invalidate_corpus
-
-        invalidate_corpus()
-        refreshed = True
-    except Exception as exc:
-        logger.warning(
-            "[v2.rag_sync] corpus refresh trigger skipped for article %s: %s",
-            payload.article_id,
-            exc,
-        )
+    worker = _active_rag_worker
+    loop = _active_rag_loop
+    if worker is not None and loop is not None and not loop.is_closed():
+        try:
+            running: asyncio.AbstractEventLoop | None = None
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                loop.create_task(worker.sync_once())
+            else:
+                asyncio.run_coroutine_threadsafe(worker.sync_once(), loop)
+            refreshed = True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[v2.rag_sync] immediate sync schedule failed for article %s: %s",
+                payload.article_id,
+                exc,
+            )
     logger.info(
         "[v2.rag_sync] accepted %s event for article_id=%s updated_at=%s refreshed=%s",
         payload.event,

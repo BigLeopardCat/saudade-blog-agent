@@ -192,7 +192,12 @@ def test_extract_section_ignores_code_fences() -> None:
     assert "下一节" not in section
 
 
-def test_rag_webhook_hmac_verification() -> None:
+@pytest.mark.anyio
+async def test_rag_webhook_hmac_verification() -> None:
+    import asyncio
+
+    from agent.v2.rag_sync import clear_rag_worker, register_rag_worker
+
     secret = "test-webhook-secret-32-bytes-minimum"
     body = json.dumps(
         {"event": "upsert", "article_id": 42, "updated_at": "2026-12-12T19:00:00"}
@@ -203,10 +208,27 @@ def test_rag_webhook_hmac_verification() -> None:
     assert verify_signature(body, "sha256=deadbeef", secret=secret) is False
     assert verify_signature(body, sig, secret="") is False
 
-    res = handle_rag_event(RagWebhookEvent(event="upsert", article_id=42))
-    assert res["status"] == "accepted"
-    assert res["article_id"] == 42
-    assert res["refresh_scheduled"] is True
+    synced: list[int] = []
+
+    class _DummyWorker:
+        async def sync_once(self) -> None:
+            synced.append(1)
+
+    clear_rag_worker()
+    res_no_worker = handle_rag_event(RagWebhookEvent(event="upsert", article_id=42))
+    assert res_no_worker["status"] == "accepted"
+    assert res_no_worker["refresh_scheduled"] is False
+
+    register_rag_worker(_DummyWorker(), asyncio.get_running_loop())
+    try:
+        res = handle_rag_event(RagWebhookEvent(event="upsert", article_id=42))
+        assert res["status"] == "accepted"
+        assert res["article_id"] == 42
+        assert res["refresh_scheduled"] is True
+        await asyncio.sleep(0)
+        assert synced == [1]
+    finally:
+        clear_rag_worker()
 
 
 @pytest.mark.anyio
@@ -255,12 +277,12 @@ async def test_search_articles_prioritizes_hybrid_rag_with_section_path() -> Non
 
     assert passes_relevance_gate({"vector": 0.62}) is True
     assert passes_relevance_gate({"vector": 0.35}) is False
-    assert passes_relevance_gate({"bm25": 0.9}) is False
-    assert passes_relevance_gate({"bm25": 2.1}) is True
-    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.31}) is False
-    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.55}) is False
-    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.56}) is True
-    assert passes_relevance_gate({"bm25": 5.0, "vector": 0.42}) is True
+    assert passes_relevance_gate({"bm25": 0.4}) is False
+    assert passes_relevance_gate({"bm25": 0.8}) is True
+    assert passes_relevance_gate({"bm25": 0.3, "vector": 0.58}) is False
+    assert passes_relevance_gate({"bm25": 0.3, "vector": 0.60}) is True
+    assert passes_relevance_gate({"bm25": 0.6, "vector": 0.49}) is False
+    assert passes_relevance_gate({"bm25": 0.6, "vector": 0.50}) is True
 
 
 def test_host_base_url_strips_public_suffix_for_internal_loopback(

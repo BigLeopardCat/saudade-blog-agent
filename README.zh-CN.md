@@ -53,7 +53,7 @@ flowchart LR
 - **KV Cache 友好上下文工程与 Observation Masking**：按角色静态绑定工具菜单（0 次 `load_*`）、静态系统前缀 + 尾部动态上下文、步长滞回 **Observation Masking**（按 2 轮分桶折叠历史大工具输出，不破坏前缀缓存）、Token 触发摘要（`SummarizationMiddleware`）、读工具重复调用熔断与悬挂 `tool_call` 自愈。
 - **异步 Run 状态机与可续传 SSE（ADR-0041）**：`POST /runs` 经 `(thread_id, client_turn_id)` 幂等索引与单会话并发锁返回 `202 Accepted`；事件按单调 `seq` 落库 `agent_run_event`，支持 `Last-Event-ID` 零丢字断线续传。
 - **Fail-Closed 写入安全治理与分层脱敏**：短期 `delegation_token` 严格仅在内存 `RunContext` 透传（零落盘进 checkpoint）、三级风险分层（`agent/v2/policy.py`）、Tier 2 强制 `interrupt()` 审批、分层密钥/PII 脱敏中间件（`agent/v2/redaction.py`）与 AI 不可读私密通知、乐观锁防 TOCTOU 与 PostgreSQL 幂等账本（`agent_write_idem`）。
-- **Outbox 增量 Hybrid RAG 与受控自进化飞轮**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件并写入 `pgvector`（`bge-small-zh-v1.5-q8_0`）；查询走 BM25 + 向量 RRF 与帕累托校准双信号门控（**90.0%** 负样本拒答率）。线上 Trace 与用户溯源反馈接入受控 **Badcase 飞轮**（`scripts/ops/harvest_badcases.py`），自动脱敏聚类并产出待审回归用例草案。
+- **Outbox 增量单轨 Hybrid RAG 与受控自进化飞轮**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件写入 PostgreSQL `article_chunk`（`tsvector` + `pgvector` `bge-small-zh-v1.5-q8_0`）；查询走单 SQL 标题加权词法 + 向量 RRF 与帕累托校准双信号门控（**100.0%** 负样本拒答率、**92.3%** Recall@5）。线上 Trace 与用户溯源反馈接入受控 **Badcase 飞轮**（`scripts/ops/harvest_badcases.py`），自动脱敏聚类并产出待审回归用例草案。
 
 ---
 
@@ -70,14 +70,14 @@ flowchart LR
 | **可靠性与忠实度** | 存在 `reply_withdrawn` / `tool_skipped` | **非异常率 100%（82/82）· 工具 47/47（100%）** | **60/60（100.0%）· 链接证据忠实度 100%（0 幻觉）** |
 | **Prompt KV Cache 命中率** | 动态菜单导致前缀失稳 | **全量 73.5% · 多轮中位数 93.0%（峰值 99.1%）** | — |
 
-**36 例 Live `pgvector` 单轨 RAG 消融实测**（[eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)）：
+**36 例 Live 单轨 PostgreSQL `article_chunk` RAG 消融实测**（[eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)）：
 
 | 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | 负样本拒答率 | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bm25` | 80.8% | 92.3% | 96.2% | 0.8846 | 0.8768 | 0.0% | 1.0 |
-| `vector`（`pgvector` `bge-q8`） | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 53.9 |
-| **`hybrid`（BM25 + pgvector RRF）** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.1** |
-| **`hybrid_gated`（帕累托校准生产路径）** | **80.8%** | **88.5%** | 86.5% | **0.8558** | 0.8319 | **90.0%** | **17.9** |
+| `lexical`（PG `tsvector` + 标题加权） | 84.6% | 100.0% | 96.2% | 0.9167 | 0.9014 | 0.0% | 10.8 |
+| `vector`（`pgvector` `bge-q8`） | 69.2% | 88.5% | 98.1% | 0.7981 | 0.8391 | 0.0% | 51.9 |
+| **`hybrid`（单 SQL RRF 融合）** | **84.6%** | **96.2%** | **100.0%** | **0.9135** | **0.9281** | 0.0% | **61.3** |
+| **`hybrid_gated`（帕累托校准生产路径）** | **80.8%** | **88.5%** | **92.3%** | **0.8558** | **0.8654** | **100.0%** | **61.3** |
 
 ---
 

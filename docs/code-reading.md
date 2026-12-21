@@ -33,7 +33,7 @@
 
 ## 检索、评测、自进化飞轮与前端挂件
 
-- **Outbox 增量 Hybrid RAG**：[agent/v2/persistence.py](../agent/v2/persistence.py)（帕累托校准双信号门控 `0.56 / 5.0`）、[rag/search.py](../rag/search.py) 与 [agent/v2/rag_sync.py](../agent/v2/rag_sync.py) 处理 `bm25s` + `pgvector` RRF 混合检索及增量同步。
+- **Outbox 增量单轨 Hybrid RAG**：[agent/v2/persistence.py](../agent/v2/persistence.py)（帕累托校准双信号门控 `0.60 / 0.60 / 0.50`）、[agent/v2/rag/store.py](../agent/v2/rag/store.py)（PostgreSQL `article_chunk` 标题加权 `tsvector` + `pgvector` RRF 单轨检索）、[agent/v2/rag/worker.py](../agent/v2/rag/worker.py) 与 [agent/v2/rag_sync.py](../agent/v2/rag_sync.py)（HMAC Webhook 即时触发 + Outbox 游标兜底）。
 - **黄金评测与 RAG 消融**：[eval/v2/cases.jsonl](../eval/v2/cases.jsonl)（60 题黄金集 + 链接证据忠实度校验）、[eval/v2/rag_cases.jsonl](../eval/v2/rag_cases.jsonl)（36 题单轨 RAG 消融 & `--sweep` 帕累托扫描）与 [scripts/ci/chat_stack.py](../scripts/ci/chat_stack.py)（跨仓 E2E 契约）。
 - **SLO 观测与受控 Badcase 飞轮**：[scripts/ops/trace_slo_report.py](../scripts/ops/trace_slo_report.py)、[scripts/ops/harvest_badcases.py](../scripts/ops/harvest_badcases.py)（线上 Trace/反馈脱敏聚类 → 候选回归用例草案）、[scripts/ops/trace_maintenance.py](../scripts/ops/trace_maintenance.py) 与 [scripts/ops/v1_readiness_check.py](../scripts/ops/v1_readiness_check.py)。
 - **前端 Live2D 挂件**：[frontend/src/chat/stream.js](../frontend/src/chat/stream.js)、[frontend/src/chat/error-feedback.js](../frontend/src/chat/error-feedback.js) 与 [frontend/src/chat/protocol.ts](../frontend/src/chat/protocol.ts) 对接 Run/SSE 流、溯源 ID 与带截图报错反馈。

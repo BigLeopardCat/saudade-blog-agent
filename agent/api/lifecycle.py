@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -13,8 +12,13 @@ from fastapi import FastAPI
 from agent.scheduling.service import DbosSchedulerService, resolve_scheduling_dsn
 from agent.v2.client import BlogV1Client
 from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
-from agent.v2.persistence import open_v2_persistence
+from agent.v2.persistence import (
+    clear_chunk_search_runtime,
+    open_v2_persistence,
+    register_chunk_search_runtime,
+)
 from agent.v2.rag.worker import IncrementalRagWorker
+from agent.v2.rag_sync import clear_rag_worker, register_rag_worker
 from agent.v2.router import ChatSlotPool, V2Runtime
 from agent.v2.runs.settler import HttpRunSettler
 from agent.v2.state import Role
@@ -22,18 +26,9 @@ from agent.v2.steward.store import InMemoryStewardStore, PostgresStewardStore, S
 from agent.v2.watchdog import HealthWatchdog, WatchdogConfig
 from config.settings import settings
 from mcp_servers.blog.server import BlogMcpServer
-from rag import search as rag_search
-from rag import vector_index
 from utils.logging import setup_logging
 
 logger = logging.getLogger(__name__)
-
-
-async def _warm_rag_background() -> None:
-    try:
-        await asyncio.to_thread(rag_search.warm)
-    except Exception:  # noqa: BLE001
-        logger.warning("[v2.lifecycle] RAG warmup skipped or failed", exc_info=True)
 
 
 async def _watchdog_loop(watchdog: HealthWatchdog, interval_s: int) -> None:
@@ -98,9 +93,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("Provider check skipped at startup: %s", exc)
 
-    warm_task: asyncio.Task[None] | None = None
-    rag_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag-vec")
-    vector_index.start_background(rag_executor.submit)
     try:
         async with open_v2_persistence() as (v2_checkpointer, run_store):
             iot_ext = IotMcpExtension()
@@ -143,7 +135,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 client=mcp_client, store=steward_store, extra_tools=mcp_extra
             )
             app.state.mcp_blog_server = mcp_server
-            warm_task = asyncio.create_task(_warm_rag_background())
             bg_tasks: list[asyncio.Task[None]] = []
             rag_worker: IncrementalRagWorker | None = None
             if settings.watchdog_enabled:
@@ -168,19 +159,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         _watchdog_loop(wd, int(settings.watchdog_interval_seconds))
                     )
                 )
-            if settings.rag_incremental_enabled and pool is not None:
+            if pool is not None:
+                loop = asyncio.get_running_loop()
                 rag_worker = IncrementalRagWorker(pool)
-                bg_tasks.append(
-                    asyncio.create_task(
-                        _rag_incremental_loop(
-                            rag_worker, int(settings.rag_incremental_interval_seconds)
+                register_chunk_search_runtime(rag_worker._store, loop)
+                register_rag_worker(rag_worker, loop)
+                if settings.rag_incremental_enabled:
+                    bg_tasks.append(
+                        asyncio.create_task(
+                            _rag_incremental_loop(
+                                rag_worker, int(settings.rag_incremental_interval_seconds)
+                            )
                         )
                     )
-                )
             logger.info("Agent v2 ready (mcp_blog_tools=%d)", len(mcp_server.tool_names))
             try:
                 yield
             finally:
+                clear_chunk_search_runtime()
+                clear_rag_worker()
                 for task in bg_tasks:
                     task.cancel()
                 if bg_tasks:
@@ -190,10 +187,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await mcp_client.aclose()
                 await runtime.aclose()
     finally:
-        if warm_task is not None and not warm_task.done():
-            warm_task.cancel()
-        vector_index.close()
-        rag_executor.shutdown(wait=False, cancel_futures=True)
         app.state.v2_runtime = None
         app.state.runtime = None
         app.state.run_manager = None

@@ -443,9 +443,12 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
         for msg in reversed(messages):
             if isinstance(msg, HumanMessage):
                 return False
-            if isinstance(msg, ToolMessage) and isinstance(msg.content, str):
-                if _TOOL_LIMIT_SENTINEL in msg.content:
-                    return True
+            if (
+                isinstance(msg, ToolMessage)
+                and isinstance(msg.content, str)
+                and _TOOL_LIMIT_SENTINEL in msg.content
+            ):
+                return True
         return False
 
     def wrap_model_call(

@@ -5,10 +5,10 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from agent.v2.rag.chunking import ArticleChunk
-from rag.tokenization import query_features
+from agent.v2.rag.tokenization import query_features
 
 _PG_CHUNK_SCHEMA = """
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -280,10 +280,17 @@ class PostgresChunkStore:
         query_vector: Sequence[float] | None = None,
         top_k: int = 5,
         rrf_k: int = 60,
+        mode: Literal["hybrid", "lexical", "vector"] = "hybrid",
     ) -> list[ChunkHit]:
-        tsq = _build_pg_or_tsquery(query_features(query))
+        use_lex = mode in ("hybrid", "lexical")
+        use_vec = mode in ("hybrid", "vector") and query_vector is not None
+        tsq = _build_pg_or_tsquery(query_features(query)) if use_lex else ""
         cand_limit = max(10, top_k * 4)
-        vec_str = _format_pg_vector(query_vector) if query_vector is not None else None
+        vec_str = (
+            _format_pg_vector(query_vector)
+            if (use_vec and query_vector is not None)
+            else None
+        )
         if not tsq and vec_str is None:
             return []
 
@@ -292,7 +299,17 @@ class PostgresChunkStore:
                 SELECT article_id, chunk_no,
                        ts_rank_cd(tsv, to_tsquery('simple', %s)) AS lex_score,
                        ROW_NUMBER() OVER (
-                           ORDER BY ts_rank_cd(tsv, to_tsquery('simple', %s)) DESC
+                           ORDER BY ts_rank_cd(
+                               setweight(
+                                   to_tsvector(
+                                       'simple',
+                                       coalesce(title, '') || ' '
+                                       || array_to_string(heading_path, ' ')
+                                   ),
+                                   'A'
+                               ) || setweight(tsv, 'C'),
+                               to_tsquery('simple', %s)
+                           ) DESC
                        ) AS lex_rank
                 FROM article_chunk
                 WHERE %s <> '' AND tsv @@ to_tsquery('simple', %s)

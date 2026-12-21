@@ -6,7 +6,7 @@ Agent v2 的核心代码控制在 ~3,600 行以内，无需穿梭多层自定义
 
 1. [agent/v2/router.py](https://github.com/BigLeopardCat/saudade-blog-agent/blob/main/agent/v2/router.py)：看 `/v2/chat/stream` 如何校验 `X-Agent-Assertion`、申请 `ChatSlotPool` 并发槽位并流式透传 `graph.astream()`。
 2. [agent/v2/prompt.py](https://github.com/BigLeopardCat/saudade-blog-agent/blob/main/agent/v2/prompt.py) 与 [agent/v2/graph.py](https://github.com/BigLeopardCat/saudade-blog-agent/blob/main/agent/v2/graph.py)：看静态角色 System Prompt + 滞回窗口如何保住多轮 KV Prompt Cache。
-3. [agent/v2/tools/public.py](https://github.com/BigLeopardCat/saudade-blog-agent/blob/main/agent/v2/tools/public.py) 与 [rag/search.py](https://github.com/BigLeopardCat/saudade-blog-agent/blob/main/rag/search.py)：看 `search_articles` 如何并发执行关键词 API + 线程隔离的 `bm25s` / `pgvector` RRF 混合检索，以及 `read_article` 如何按文章长度自动切换全文与目录/章节精读。
+3. [agent/v2/tools/public.py](https://github.com/BigLeopardCat/saudade-blog-agent/blob/main/agent/v2/tools/public.py) 与 [agent/v2/rag/store.py](https://github.com/BigLeopardCat/saudade-blog-agent/blob/main/agent/v2/rag/store.py)：看 `search_articles` 如何并发执行关键词 API + 单轨 PostgreSQL `article_chunk`（标题加权 `tsvector` + `pgvector` RRF + 帕累托双信号门控）混合检索，以及 `read_article` 如何按文章长度自动切换全文与目录/章节精读。
 
 ## 练习二：一次 Tier 2 HITL 确认与幂等写入
 

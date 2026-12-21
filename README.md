@@ -53,7 +53,7 @@ flowchart LR
 - **KV-Cache-First Context & Observation Masking**: role-scoped static tool menus (0 `load_*` calls), fixed system prefix with dynamic tail context, stride-hysteresis **Observation Masking** (folding stale `ToolMessage` payloads in 2-turn buckets without breaking prompt prefixes), token-triggered `SummarizationMiddleware`, read-tool loop deduplication, and automatic dangling `tool_call` repair.
 - **Decoupled Run & Resumable SSE (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run lock; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay.
 - **Fail-Closed Write Governance & Tiered Redaction**: short-lived `delegation_token` kept strictly in transient `RunContext` (never serialized into checkpoints), 3-tier risk classification (`agent/v2/policy.py`), native `interrupt()` / `Command(resume=...)` for Tier 2 writes, tiered secret/PII redaction (`agent/v2/redaction.py`) with AI-unreadable private notifications, optimistic version checks, and PostgreSQL idempotency ledger (`agent_write_idem`).
-- **Incremental Outbox Hybrid RAG & Eval Flywheel**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into `pgvector` (`article_chunk`) using local `bge-small-zh-v1.5-q8_0`; queries fuse BM25 + vector via RRF and filter noise through a Pareto-calibrated dual-signal relevance gate (**90.0%** negative rejection). Production traces + user feedback feed a controlled **Badcase Flywheel** (`scripts/ops/harvest_badcases.py`) that clusters anomalies and drafts review-ready golden regression cases.
+- **Incremental Outbox Single-Track Hybrid RAG & Eval Flywheel**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into PostgreSQL `article_chunk` (`tsvector` + `pgvector` `bge-small-zh-v1.5-q8_0`); queries run single-SQL title/heading-weighted lexical + vector RRF and filter noise through a Pareto-calibrated dual-signal relevance gate (**100.0%** negative rejection, **92.3%** Recall@5). Production traces + user feedback feed a controlled **Badcase Flywheel** (`scripts/ops/harvest_badcases.py`) that clusters anomalies and drafts review-ready golden regression cases.
 
 ---
 
@@ -70,14 +70,14 @@ Comparing **v0.3 production baseline** (3,685 sessions, [baseline-v0.3.md](docs/
 | **Reliability & Faithfulness** | Frequent `reply_withdrawn` / `tool_skipped` | **100% non-error (82/82) · 47/47 tools (100%)** | **60/60 (100.0%) · 100% link grounding (0 hallucinations)** |
 | **Prompt KV Cache Hit Rate** | Unstable (dynamic menus) | **73.5% total · 93.0% multi-turn median (99.1% peak)** | — |
 
-**36-Case Live `pgvector` RAG Ablation** ([eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)):
+**36-Case Live Single-Track PostgreSQL `article_chunk` RAG Ablation** ([eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)):
 
 | Mode | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | Negative Rejection | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bm25` | 80.8% | 92.3% | 96.2% | 0.8846 | 0.8768 | 0.0% | 1.0 |
-| `vector` (`pgvector` `bge-q8`) | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 53.9 |
-| **`hybrid` (BM25 + pgvector RRF)** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.1** |
-| **`hybrid_gated` (Pareto-tuned prod)** | **80.8%** | **88.5%** | 86.5% | **0.8558** | 0.8319 | **90.0%** | **17.9** |
+| `lexical` (PG `tsvector` + title weight) | 84.6% | 100.0% | 96.2% | 0.9167 | 0.9014 | 0.0% | 10.8 |
+| `vector` (`pgvector` `bge-q8`) | 69.2% | 88.5% | 98.1% | 0.7981 | 0.8391 | 0.0% | 51.9 |
+| **`hybrid` (single-SQL RRF)** | **84.6%** | **96.2%** | **100.0%** | **0.9135** | **0.9281** | 0.0% | **61.3** |
+| **`hybrid_gated` (Pareto-tuned prod)** | **80.8%** | **88.5%** | **92.3%** | **0.8558** | **0.8654** | **100.0%** | **61.3** |
 
 ---
 

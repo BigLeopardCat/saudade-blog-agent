@@ -52,9 +52,9 @@ jobs:
             --select E,F,I,W,B,UP,SIM,ASYNC,C901,PLR0915 \
             --config 'lint.mccabe.max-complexity=12' \
             --config 'lint.pylint.max-statements=50' \
-            agent/v2 mcp_servers eval/v2 tests/v2
+            agent/v2 agent/scheduling mcp_servers eval/v2 tests/v2 scripts/ops/harvest_badcases.py
           uv run --frozen mypy --strict --explicit-package-bases \
-            --ignore-missing-imports agent/v2 mcp_servers eval/v2
+            --ignore-missing-imports agent/v2 agent/scheduling mcp_servers eval/v2 scripts/ops/harvest_badcases.py
 
       - name: Offline golden harness, RAG metrics & doc link checks
         run: uv run --frozen pytest -q tests/v2 tests/test_docs_links.py

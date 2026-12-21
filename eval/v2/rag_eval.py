@@ -1,11 +1,11 @@
-"""Single-track RAG retrieval & ablation evaluation harness for Saudade Agent v2.
+"""Single-track PostgreSQL `article_chunk` RAG ablation & Pareto gate sweep harness.
 
-Evaluates the live/loaded `RagIndex` across 4 retrieval configurations on the exact
-same corpus snapshot:
-  - bm25:         pure lexical BM25 + domain synonym expansion
-  - vector:       pure pgvector dense similarity (bge-small-zh-v1.5-q8_0)
-  - hybrid:       BM25 + pgvector RRF fusion (raw)
-  - hybrid_gated: production v2 path (Hybrid RRF + calibrated relevance floor)
+Evaluates the live `PostgresChunkStore` across 4 retrieval configurations on the exact
+same PostgreSQL `article_chunk` snapshot:
+  - lexical:      pure PostgreSQL `tsvector` (`jieba` + English stemming + title/heading boost)
+  - vector:       pure `pgvector` dense cosine similarity (`bge-small-zh-v1.5-q8_0`)
+  - hybrid:       title-weighted lexical + `pgvector` RRF fusion (raw)
+  - hybrid_gated: production v2 path (Hybrid RRF + Pareto-calibrated dual-signal gate)
 
 Metrics: HitRate@1, HitRate@3, Recall@5, MRR@10, NDCG@5, Negative Rejection Rate,
 and P50 / P95 retrieval latency (ms).
@@ -14,6 +14,7 @@ and P50 / P95 retrieval latency (ms).
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import statistics
@@ -23,9 +24,21 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from agent.v2.persistence import _extract_hit_evidence, passes_relevance_gate
+from agent.v2.persistence import passes_relevance_gate
+from agent.v2.rag.store import ChunkHit, PostgresChunkStore
+from agent.v2.rag.worker import embed_texts_openai_compatible
+from config.settings import settings
 
 DEFAULT_RAG_CASES_PATH = Path(__file__).with_name("rag_cases.jsonl")
+
+DEFAULT_GATE_SWEEP: tuple[tuple[float, float, float], ...] = (
+    (0.0, 0.0, 0.0),
+    (0.56, 0.50, 0.45),
+    (0.58, 0.60, 0.48),
+    (0.60, 0.60, 0.50),
+    (0.62, 0.80, 0.50),
+    (0.65, 1.00, 0.52),
+)
 
 
 @dataclass(frozen=True)
@@ -153,20 +166,7 @@ def _percentile(values: Sequence[float], p: float) -> float:
     return round(ordered[idx], 2)
 
 
-def evaluate_retriever(
-    mode: str,
-    cases: Sequence[RagEvalCase],
-    search_fn: Callable[[str, int], list[int]],
-    *,
-    top_k: int = 10,
-) -> ModeSummary:
-    outcomes: list[CaseRetrievalMetrics] = []
-    for case in cases:
-        t0 = time.perf_counter()
-        ids = search_fn(case.query, top_k)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        outcomes.append(_score_case(case, ids, elapsed_ms))
-
+def _summarize(mode: str, outcomes: Sequence[CaseRetrievalMetrics]) -> ModeSummary:
     pos = [o for o in outcomes if o.expected_ids]
     neg = [o for o in outcomes if not o.expected_ids]
     latencies = [o.latency_ms for o in outcomes]
@@ -195,113 +195,160 @@ def evaluate_retriever(
     )
 
 
-def _passes_custom_gate(
-    scores: dict[str, float],
+def evaluate_retriever(
+    mode: str,
+    cases: Sequence[RagEvalCase],
+    search_fn: Callable[[str, int], list[int]],
     *,
-    min_bm25: float,
-    min_vector: float,
-    min_hybrid_vec: float = 0.42,
+    top_k: int = 10,
+) -> ModeSummary:
+    outcomes: list[CaseRetrievalMetrics] = []
+    for case in cases:
+        t0 = time.perf_counter()
+        ids = search_fn(case.query, top_k)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        outcomes.append(_score_case(case, ids, elapsed_ms))
+    return _summarize(mode, outcomes)
+
+
+def _passes_custom_gate(
+    hit: ChunkHit,
+    *,
+    min_vec: float,
+    min_lex: float,
+    hybrid_vec: float,
 ) -> bool:
-    bm25 = scores.get("bm25")
-    vec = scores.get("vector")
-    if vec is not None:
-        if vec >= min_vector:
+    if min_vec <= 0.0 and min_lex <= 0.0:
+        return True
+    if hit.vector_score is not None:
+        if hit.vector_score >= min_vec:
             return True
-        return bm25 is not None and bm25 >= min_bm25 and vec >= min_hybrid_vec
-    if bm25 is not None:
-        return bm25 >= 2.0
+        return (
+            hit.lexical_score is not None
+            and hit.lexical_score >= min_lex
+            and hit.vector_score >= hybrid_vec
+        )
+    if hit.lexical_score is not None:
+        return hit.lexical_score >= min_lex
     return True
 
 
-def _extract_ids(
-    rows: Sequence[dict[str, Any]] | None,
+def _extract_hit_ids(
+    hits: Sequence[ChunkHit],
     *,
     gated: bool = False,
-    min_bm25: float | None = None,
-    min_vector: float | None = None,
+    custom_gate: tuple[float, float, float] | None = None,
 ) -> list[int]:
     ids: list[int] = []
-    for row in rows or ():
-        aid = row.get("id")
-        if not isinstance(aid, int) or aid <= 0:
-            continue
-        if gated:
-            _, _, scores = _extract_hit_evidence(row)
-            if min_bm25 is None and min_vector is None:
-                if not passes_relevance_gate(scores):
-                    continue
-            elif not _passes_custom_gate(
-                scores,
-                min_bm25=4.5 if min_bm25 is None else min_bm25,
-                min_vector=0.53 if min_vector is None else min_vector,
-            ):
+    for hit in hits:
+        if custom_gate is not None:
+            mv, ml, hv = custom_gate
+            if not _passes_custom_gate(hit, min_vec=mv, min_lex=ml, hybrid_vec=hv):
                 continue
-        ids.append(aid)
+        elif gated:
+            scores = hit.to_semantic_hit().get("scores")
+            if not passes_relevance_gate(scores):
+                continue
+        ids.append(hit.article_id)
     return ids
 
 
-DEFAULT_GATE_SWEEP: tuple[tuple[float, float], ...] = (
-    (0.0, 0.0),
-    (3.5, 0.48),
-    (4.0, 0.50),
-    (4.5, 0.53),
-    (5.0, 0.56),
-    (5.5, 0.60),
-)
+async def _collect_pg_runs(
+    cases: Sequence[RagEvalCase],
+    *,
+    top_k: int,
+    modes: Sequence[str],
+) -> dict[str, list[tuple[RagEvalCase, list[ChunkHit], float]]]:
+    from psycopg import AsyncConnection
+    from psycopg.rows import DictRow, dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    dsn = settings.checkpoint_dsn.strip()
+    if not dsn:
+        raise RuntimeError("CHECKPOINT_DSN must be configured to run live PostgreSQL RAG eval")
+
+    pool: AsyncConnectionPool[AsyncConnection[DictRow]] = AsyncConnectionPool(
+        conninfo=dsn,
+        connection_class=AsyncConnection[DictRow],
+        min_size=1,
+        max_size=4,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        open=False,
+    )
+    results: dict[str, list[tuple[RagEvalCase, list[ChunkHit], float]]] = {m: [] for m in modes}
+    async with pool:
+        await pool.open(wait=True, timeout=10.0)
+        store = PostgresChunkStore(pool)
+        for case in cases:
+            t_emb = time.perf_counter()
+            vecs = await embed_texts_openai_compatible([case.query])
+            emb_ms = (time.perf_counter() - t_emb) * 1000.0
+            qvec = vecs[0] if vecs else None
+            for mode in modes:
+                t0 = time.perf_counter()
+                if mode == "lexical":
+                    hits = await store.hybrid_search(case.query, top_k=top_k, mode="lexical")
+                    elapsed = (time.perf_counter() - t0) * 1000.0
+                elif mode == "vector":
+                    hits = await store.hybrid_search(
+                        case.query, query_vector=qvec, top_k=top_k, mode="vector"
+                    )
+                    elapsed = emb_ms + (time.perf_counter() - t0) * 1000.0
+                else:
+                    hits = await store.hybrid_search(
+                        case.query, query_vector=qvec, top_k=top_k, mode="hybrid"
+                    )
+                    elapsed = emb_ms + (time.perf_counter() - t0) * 1000.0
+                results[mode].append((case, hits, elapsed))
+    return results
+
+
+def run_ablation(cases: Sequence[RagEvalCase], *, top_k: int = 10) -> list[ModeSummary]:
+    collected = asyncio.run(
+        _collect_pg_runs(cases, top_k=top_k, modes=("lexical", "vector", "hybrid"))
+    )
+    summaries: list[ModeSummary] = []
+    for mode in ("lexical", "vector", "hybrid"):
+        outcomes = [
+            _score_case(case, _extract_hit_ids(hits), elapsed)
+            for case, hits, elapsed in collected[mode]
+        ]
+        summaries.append(_summarize(mode, outcomes))
+    gated_outcomes = [
+        _score_case(case, _extract_hit_ids(hits, gated=True), elapsed)
+        for case, hits, elapsed in collected["hybrid"]
+    ]
+    summaries.append(_summarize("hybrid_gated", gated_outcomes))
+    return summaries
 
 
 def run_gate_sweep(
     cases: Sequence[RagEvalCase],
     *,
-    grid: Sequence[tuple[float, float]] = DEFAULT_GATE_SWEEP,
+    grid: Sequence[tuple[float, float, float]] = DEFAULT_GATE_SWEEP,
     top_k: int = 10,
 ) -> list[ModeSummary]:
-    """Sweep dual-signal `(min_bm25, min_vector)` floors to chart Recall vs Rejection."""
-    from rag import search as rag_search
-
-    idx = rag_search.get_index()
-    idx.build()
-    cached_rows = {case.query: idx.search(case.query, top_k) for case in cases}
-    results: list[ModeSummary] = []
-    for min_bm25, min_vec in grid:
+    """Sweep dual-signal `(min_vec, min_lex, hybrid_vec)` floors on `article_chunk`."""
+    collected = asyncio.run(_collect_pg_runs(cases, top_k=top_k, modes=("hybrid",)))
+    rows = collected["hybrid"]
+    summaries: list[ModeSummary] = []
+    for mv, ml, hv in grid:
         label = (
             "raw_hybrid (no gate)"
-            if min_bm25 == 0.0 and min_vec == 0.0
-            else f"gate (vec>={min_vec:.2f} | bm25>={min_bm25:.1f}&vec>=0.42)"
+            if mv <= 0.0 and ml <= 0.0
+            else f"gate (vec>={mv:.2f} | lex>={ml:.1f}&vec>={hv:.2f})"
         )
-        results.append(
-            evaluate_retriever(
-                label,
-                cases,
-                lambda q, _k, mb=min_bm25, mv=min_vec: _extract_ids(  # type: ignore[misc]
-                    cached_rows[q],
-                    gated=not (mb == 0.0 and mv == 0.0),
-                    min_bm25=mb,
-                    min_vector=mv,
-                ),
-                top_k=top_k,
-            )
-        )
-    return results
-
-
-def run_ablation(cases: Sequence[RagEvalCase], *, top_k: int = 10) -> list[ModeSummary]:
-    from rag import search as rag_search
-
-    idx = rag_search.get_index()
-    idx.build()
-    retrievers: list[tuple[str, Callable[[str, int], list[int]]]] = [
-        ("bm25", lambda q, k: _extract_ids(idx._lexical_ranked(q, k))),
-        ("vector", lambda q, k: _extract_ids(idx._vector_ranked(q, k)[0])),
-        ("hybrid", lambda q, k: _extract_ids(idx.search(q, k))),
-        ("hybrid_gated", lambda q, k: _extract_ids(idx.search(q, k), gated=True)),
-    ]
-    return [evaluate_retriever(mode, cases, fn, top_k=top_k) for mode, fn in retrievers]
+        outcomes = [
+            _score_case(case, _extract_hit_ids(hits, custom_gate=(mv, ml, hv)), elapsed)
+            for case, hits, elapsed in rows
+        ]
+        summaries.append(_summarize(label, outcomes))
+    return summaries
 
 
 def render_markdown(summaries: Sequence[ModeSummary]) -> str:
     lines = [
-        "# Saudade Agent v2 单轨 RAG 检索消融评测报告",
+        "# Saudade Agent v2 单轨 PostgreSQL `article_chunk` RAG 消融评测报告",
         "",
         (
             "| 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | "
@@ -319,7 +366,7 @@ def render_markdown(summaries: Sequence[ModeSummary]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run v2 single-track RAG retrieval ablation eval.")
+    parser = argparse.ArgumentParser(description="Run single-track PostgreSQL RAG ablation eval.")
     parser.add_argument("--cases", type=Path, default=DEFAULT_RAG_CASES_PATH)
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument(

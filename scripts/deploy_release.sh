@@ -45,8 +45,8 @@ if [[ -n "${DEPLOY_RUNTIME_STATE:-}" ]]; then
   done
 fi
 (cd "$release" && SAUDADE_IGNORE_ENV_FILE=1 .venv/bin/python -c 'from agent.main import app; assert app.state.runtime is None')
-# Validate the configured local tokenizer before activating a release; no model request.
-(cd "$release" && .venv/bin/python -c 'from config.settings import settings; from rag.embedding_inputs import active_profile; active_profile() if settings.embedding_profile else None')
+# Verify single-track PostgreSQL RAG modules import cleanly; no network or model request.
+(cd "$release" && SAUDADE_IGNORE_ENV_FILE=1 .venv/bin/python -c 'from agent.v2.rag.store import PostgresChunkStore; from agent.v2.rag.worker import IncrementalRagWorker; assert PostgresChunkStore and IncrementalRagWorker')
 if [[ -n "${DEPLOY_SERVICE_GROUP:-}" ]]; then
   chgrp -hR -- "$DEPLOY_SERVICE_GROUP" "$release"
   chmod -R g+rX,g-w,o-rwx -- "$release"
