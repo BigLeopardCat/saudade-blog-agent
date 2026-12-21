@@ -1101,10 +1101,15 @@
 #waifu-chat .chat-support-star.active { color: #f5a623; }
 #waifu-chat .chat-support-star:hover:not(:disabled) { transform: scale(1.14); }
 #waifu-chat .chat-support-score-hint { margin-left: 6px; font-size: 12px; color: var(--chat-muted); }
-#waifu-chat .chat-support-input {
+#waifu-chat .chat-support-section { display: grid; gap: 8px; }
+#waifu-chat .chat-support-input,
+#waifu-chat .chat-support-textarea {
   width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 8px;
   border: 1px solid var(--chat-line); background: var(--chat-paper); color: var(--chat-ink); font-size: 12px;
+  font-family: inherit;
 }
+#waifu-chat .chat-support-textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
+#waifu-chat .chat-support-trace { font-size: 11px; color: var(--chat-muted); word-break: break-all; }
 #waifu-chat .chat-support-status { font-size: 12px; color: var(--chat-muted); min-height: 0; }
 #waifu-chat .chat-support-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 #waifu-chat .chat-support-btn {

@@ -24,7 +24,7 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
                 navUrl = window.location.origin + navUrl;
             const isDirect = c.mode !== 'confirm';
             const BLOG_ROUTES = [
-                /^\/$/, /^\/about\/?$/, /^\/guestbook\/?$/, /^\/talk\/?$/, /^\/times\/?$/, /^\/support\/?$/, /^\/login\/?$/,
+                /^\/$/, /^\/about\/?$/, /^\/guestbook\/?$/, /^\/talk\/?$/, /^\/times\/?$/, /^\/support\/?$/, /^\/profile\/?$/, /^\/login\/?$/,
                 /^\/dashboard/, /^\/category\//, /^\/article\//, /^\/device-console\/?$/,
             ];
             const navPath = (() => {
@@ -100,7 +100,11 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
         if (c.kind === 'support_feedback') {
             if (!allowDeferred || !contentSpan)
                 return false;
-            c.__done = mountSupportFeedbackCard(contentSpan, c);
+            const traceId = contentSpan.closest?.('.chat-msg')?.dataset?.traceId || '';
+            c.__done = mountSupportFeedbackCard(contentSpan, c, {
+                convId: roundConvId,
+                traceId,
+            });
             return c.__done;
         }
         c.__done = true;

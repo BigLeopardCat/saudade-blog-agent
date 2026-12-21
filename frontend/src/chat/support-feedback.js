@@ -37,9 +37,15 @@ async function postV1(path, body, token) {
     return { ok: resp.ok, status: resp.status, payload };
 }
 
-export function mountSupportFeedbackCard(container, cmd) {
+export function mountSupportFeedbackCard(container, cmd, traceCtx = null) {
     if (!container || typeof document === 'undefined') return false;
     if (container.querySelector?.('.chat-support-card')) return true;
+
+    const convId = traceCtx?.convId ?? null;
+    const traceId = String(traceCtx?.traceId || '').trim();
+    const pagePath = typeof window !== 'undefined' && window.location
+        ? `${window.location.pathname || '/'}${window.location.search || ''}`
+        : '/';
 
     const card = document.createElement('div');
     card.className = 'chat-support-card';
@@ -59,6 +65,11 @@ export function mountSupportFeedbackCard(container, cmd) {
     }
 
     let selectedScore = 5;
+    let escalateMode = false;
+
+    const rateSection = document.createElement('div');
+    rateSection.className = 'chat-support-section';
+
     const starRow = document.createElement('div');
     starRow.className = 'chat-support-stars';
     starRow.setAttribute('role', 'radiogroup');
@@ -92,14 +103,36 @@ export function mountSupportFeedbackCard(container, cmd) {
     }
     starRow.appendChild(scoreHint);
     paintStars(5);
-    card.appendChild(starRow);
+    rateSection.appendChild(starRow);
 
     const commentInput = document.createElement('input');
     commentInput.type = 'text';
     commentInput.maxLength = 500;
     commentInput.className = 'chat-support-input';
     commentInput.placeholder = '写一句评价或建议给泠月喵（可选）';
-    card.appendChild(commentInput);
+    rateSection.appendChild(commentInput);
+    card.appendChild(rateSection);
+
+    const escalateSection = document.createElement('div');
+    escalateSection.className = 'chat-support-section';
+    escalateSection.hidden = true;
+
+    const escalateDesc = document.createElement('textarea');
+    escalateDesc.rows = 3;
+    escalateDesc.maxLength = 2000;
+    escalateDesc.className = 'chat-support-textarea';
+    escalateDesc.placeholder = '请具体说明哪里未解决或希望站长协助的诉求（必填，至少 5 个字）…';
+    escalateSection.appendChild(escalateDesc);
+
+    const traceInfo = document.createElement('div');
+    traceInfo.className = 'chat-support-trace';
+    const traceChips = [];
+    if (convId != null && convId !== '') traceChips.push(`会话 #${convId}`);
+    if (traceId) traceChips.push(`Trace ${traceId}`);
+    traceChips.push(`页面 ${pagePath}`);
+    traceInfo.textContent = `提交时将自动附带溯源：${traceChips.join(' · ')}`;
+    escalateSection.appendChild(traceInfo);
+    card.appendChild(escalateSection);
 
     const statusLine = document.createElement('div');
     statusLine.className = 'chat-support-status';
@@ -118,12 +151,44 @@ export function mountSupportFeedbackCard(container, cmd) {
     escalateBtn.className = 'chat-support-btn';
     escalateBtn.textContent = '未解决 · 转人工工单';
 
+    const backToRateBtn = document.createElement('button');
+    backToRateBtn.type = 'button';
+    backToRateBtn.className = 'chat-support-btn';
+    backToRateBtn.textContent = '返回评分';
+    backToRateBtn.hidden = true;
+
     const setBusy = (busy) => {
         resolveBtn.disabled = busy;
         escalateBtn.disabled = busy;
+        backToRateBtn.disabled = busy;
         commentInput.disabled = busy;
+        escalateDesc.disabled = busy;
         starButtons.forEach((b) => { b.disabled = busy; });
     };
+
+    const switchMode = (toEscalate) => {
+        escalateMode = toEscalate;
+        rateSection.hidden = toEscalate;
+        escalateSection.hidden = !toEscalate;
+        resolveBtn.hidden = toEscalate;
+        backToRateBtn.hidden = !toEscalate;
+        statusLine.textContent = '';
+        if (toEscalate) {
+            title.textContent = '转人工工单 · 请填写未解决的诉求';
+            escalateBtn.textContent = '提交人工工单';
+            escalateBtn.classList.add('primary');
+            if (!escalateDesc.value.trim() && commentInput.value.trim()) {
+                escalateDesc.value = commentInput.value.trim();
+            }
+            escalateDesc.focus?.();
+        } else {
+            title.textContent = '问题已解决？请为泠月喵的服务打分';
+            escalateBtn.textContent = '未解决 · 转人工工单';
+            escalateBtn.classList.remove('primary');
+        }
+    };
+
+    backToRateBtn.addEventListener('click', () => switchMode(false));
 
     resolveBtn.addEventListener('click', async () => {
         const token = typeof localStorage !== 'undefined' ? localStorage.getItem('tokenKey') : null;
@@ -181,23 +246,54 @@ export function mountSupportFeedbackCard(container, cmd) {
     });
 
     escalateBtn.addEventListener('click', async () => {
+        if (!escalateMode) {
+            switchMode(true);
+            return;
+        }
         const token = typeof localStorage !== 'undefined' ? localStorage.getItem('tokenKey') : null;
         if (!token) {
             statusLine.textContent = '请先登录后再提交人工工单。';
             return;
         }
+        const detail = escalateDesc.value.trim();
+        if (detail.length < 5) {
+            statusLine.textContent = '请至少填写 5 个字描述你的诉求，以便管理员快速排查。';
+            escalateDesc.focus?.();
+            return;
+        }
         setBusy(true);
-        statusLine.textContent = '正在转人工工单…';
+        statusLine.textContent = '正在提交人工工单…';
         try {
-            const extra = commentInput.value.trim();
+            const traceLines = [
+                '【用户诉求】',
+                detail,
+                '',
+                '【对话溯源信息】',
+                convId != null && convId !== '' ? `- 会话 ID：#${convId}` : '- 会话 ID：未知',
+                traceId ? `- Trace ID：${traceId}` : '- Trace ID：未捕获',
+                `- 所在页面：${pagePath}`,
+                cmd.subject ? `- 关联主题：${cmd.subject}` : '',
+                cmd.summary ? `- 对话摘要：${cmd.summary}` : '',
+            ].filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== '')).join('\n').slice(0, 3900);
+
+            const subject = String(
+                cmd.subject
+                    ? `未解决转人工：${cmd.subject}`
+                    : `未解决转人工：${detail.split('\n')[0]}`,
+            ).slice(0, 120);
+
             const res = cmd.case_id
-                ? await postV1(`/api/v1/me/support/cases/${cmd.case_id}/action`, { action: 'escalate' }, token)
+                ? await postV1(
+                    `/api/v1/me/support/cases/${cmd.case_id}/action`,
+                    { action: 'escalate', body: traceLines },
+                    token,
+                )
                 : await postV1(
                     '/api/v1/me/support/cases',
                     {
                         kind: 'ticket',
-                        subject: String(cmd.subject || '人工协助工单').slice(0, 120),
-                        body: String(extra || cmd.summary || cmd.subject || '用户在对话中申请转人工跟进').slice(0, 4000),
+                        subject,
+                        body: traceLines,
                     },
                     token,
                 );
@@ -211,8 +307,8 @@ export function mountSupportFeedbackCard(container, cmd) {
             const done = document.createElement('div');
             done.className = 'chat-support-done';
             done.textContent = cid
-                ? `已转为人工工单 #${cid}，管理员回复后会通过站内通知提醒你。`
-                : '已提交人工工单，管理员回复后会通过站内通知提醒你。';
+                ? `已转为人工工单 #${cid}（已附带诉求与溯源信息），管理员回复后会通过站内通知提醒你。`
+                : '已提交人工工单（已附带诉求与溯源信息），管理员回复后会通过站内通知提醒你。';
             card.appendChild(done);
         } catch (_) {
             statusLine.textContent = '网络异常，请稍后再试。';
@@ -222,6 +318,7 @@ export function mountSupportFeedbackCard(container, cmd) {
 
     actions.appendChild(resolveBtn);
     actions.appendChild(escalateBtn);
+    actions.appendChild(backToRateBtn);
     card.appendChild(actions);
     container.appendChild(card);
     return true;
