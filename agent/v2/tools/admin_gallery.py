@@ -112,10 +112,14 @@ def _format_gallery_snapshot(data: dict[str, Any]) -> str:
         desc_part = f" — {desc[:80]}" if desc else ""
         lines.append(
             f"- 图片 #{img.get('id')} [{img.get('storage', '?')}] {title}{star}"
-            f" | 目录: {folder_label}{desc_part} | `{img.get('url', '')}`"
+            f" | 目录: {folder_label}{desc_part} | URL: {img.get('url', '')}"
         )
     if data.get("next_cursor"):
         lines.append(f"\n（还有更多图片，下页游标 before={data['next_cursor']}）")
+    lines.append(
+        "\n提示：向用户展示图片时请保留完整原始 URL，写成 Markdown 图片 `![标题](完整URL)` "
+        "并附可点击链接 `[查看原图](完整URL)`，勿去掉域名前缀、勿用反引号包裹 URL。"
+    )
     return "\n".join(lines)
 
 

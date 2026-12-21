@@ -128,6 +128,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         articleIdsToRefresh: [...new Set((opts.confirmAsk?.article_ids_to_refresh
                                 || opts.resumeInvalidation?.articleIdsToRefresh || [])
                                 .filter(id => Number.isSafeInteger(id) && id > 0))],
+                        mutatedTools: [...new Set((opts.resumeInvalidation?.mutatedTools || []).filter(t => typeof t === 'string' && t))],
                     },
                     taskId: opts.resumeTask || (opts.confirmAsk || {}).task_id || roundId,
                     turnId: (opts.imageEvent || opts.taskEvent) ? roundId : silent
@@ -676,7 +677,14 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                 syncAsk();
                         }, 0);
                         try {
-                            window.dispatchEvent(new CustomEvent('agent-turn-done', { detail: roundState.invalidation }));
+                            const detail = {
+                                ...roundState.invalidation,
+                                mutatedTools: [...new Set([
+                                    ...(roundState.invalidation.mutatedTools || []),
+                                    ...(reply.mutatedTools || []),
+                                ])],
+                            };
+                            window.dispatchEvent(new CustomEvent('agent-turn-done', { detail }));
                         }
                         catch (e) { }
                     }

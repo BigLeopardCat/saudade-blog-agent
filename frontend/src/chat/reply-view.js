@@ -1,6 +1,6 @@
 import {ui} from './locale.js';
-/** @returns {{text: string, steps: import('./host').ProgressStep[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null}} */
-export function createReplyState() { return { text: '', steps: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null }; }
+/** @returns {{text: string, steps: import('./host').ProgressStep[], mutatedTools: string[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null}} */
+export function createReplyState() { return { text: '', steps: [], mutatedTools: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null }; }
 export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle, onBubble, handleControl, onAccepted = undefined }) {
     const { messages } = ctx.dom;
     const { scrollToBottom, broadcast, makeProcessBox, getCollapsePref, setCollapsePref } = engine;
@@ -128,6 +128,8 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
             return;
         }
         if (type === 'progress') {
+            if (ev.tool && ev.status !== 'error' && !state.mutatedTools.includes(ev.tool))
+                state.mutatedTools.push(ev.tool);
             if (typeof data === 'string')
                 addStep('step', data);
             else {

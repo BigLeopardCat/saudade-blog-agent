@@ -45,7 +45,7 @@ interface ApprovalRequest {
 export type ChatEvent =
   | {type: 'text'; data: string; seq?: number}
   | {type: 'error'; data: string; code?: string; traceId?: string; seq?: number}
-  | {type: 'progress'; data: string | {text: string; work: Work}; seq?: number}
+  | {type: 'progress'; data: string | {text: string; work: Work}; tool?: string; status?: string; seq?: number}
   | {type: 'done' | 'accepted'; data: {traceId?: string}; seq?: number}
   | {type: 'text_reset' | 'cancelled'; data: Record<string, never>; seq?: number}
   | {type: 'confirmation'; data: Confirmation; seq?: number}
@@ -139,7 +139,12 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
   }
   if (event === 'tool_end' && object(value) && typeof value.tool === 'string' && typeof value.status === 'string') {
     const label = toolLabel(value.tool);
-    return attach({type: 'progress', data: `${value.status === 'error' ? '执行失败' : '已完成'}：${label}`});
+    return attach({
+      type: 'progress',
+      data: `${value.status === 'error' ? '执行失败' : '已完成'}：${label}`,
+      tool: value.tool,
+      status: value.status,
+    });
   }
   if (event === 'client_action' && object(value)
       && ['navigate', 'theme', 'effect', 'scroll', 'support_feedback'].includes(String(value.action))) {
