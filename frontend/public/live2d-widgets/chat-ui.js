@@ -170,16 +170,19 @@
       messages.querySelectorAll('.chat-msg-err-note, .chat-msg-failed-note').forEach(node => {
         const scope = node.closest('.chat-msg') || node;
         if (scope.querySelector('.chat-feedback-btn')) return;
+        const errText = node.dataset?.errMsg || node.textContent?.trim() || '';
+        if (node.classList.contains('chat-msg-err-note') && errText === '已停止生成') {
+          if (messages.querySelector('.chat-msg-failed-note')) return;
+        }
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'chat-retry-btn chat-feedback-btn chat-err-feedback-inline';
+        btn.className = 'chat-feedback-btn chat-err-feedback-inline';
         ui.text(btn, '⚑ 反馈异常', {});
         btn.addEventListener('click', () => {
           const traceId = node.dataset?.traceId
             || scope.dataset?.traceId
             || (scope.querySelector('.chat-msg-trace-tag')?.textContent || '').replace(/^.*Trace\s*/i, '').trim()
             || '';
-          const errText = node.dataset?.errMsg || node.textContent?.trim() || '';
           const contentEl = scope.querySelector('.msg-text');
           ctx.ui.openErrorFeedback?.({
             source: 'chat_error',
@@ -190,7 +193,17 @@
             replyExcerpt: contentEl ? copyText(contentEl).slice(0, 360) : '',
           });
         });
-        node.appendChild(btn);
+        if (node.classList.contains('chat-msg-err-note') && node.parentNode) {
+          let metaBar = node.parentNode.querySelector('.chat-msg-err-meta');
+          if (!metaBar) {
+            metaBar = document.createElement('div');
+            metaBar.className = 'chat-msg-err-meta';
+            node.parentNode.appendChild(metaBar);
+          }
+          metaBar.appendChild(btn);
+        } else {
+          node.appendChild(btn);
+        }
       });
     };
     function refresh() {

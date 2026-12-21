@@ -103,7 +103,7 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
         ui.text(editBtn, "✎ 编辑", {});
         const feedbackBtn = document.createElement('button');
         feedbackBtn.type = 'button';
-        feedbackBtn.className = 'chat-retry-btn chat-feedback-btn';
+        feedbackBtn.className = 'chat-feedback-btn';
         ui.text(feedbackBtn, "⚑ 反馈异常", {});
         feedbackBtn.addEventListener('click', () => {
             const errNote = contentSpan?.querySelector('.chat-msg-err-note')?.textContent || meta.errMsg || '';

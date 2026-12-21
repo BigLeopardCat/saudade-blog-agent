@@ -191,42 +191,46 @@ export function renderFailed(applyMsg, span, errMsg, partial, meta = null) {
         note.dataset.errMsg = String(errMsg || '');
         if (meta?.traceId) note.dataset.traceId = String(meta.traceId);
         if (meta?.errorCode) note.dataset.errorCode = String(meta.errorCode);
-        const textSpan = document.createElement('span');
-        textSpan.textContent = errMsg;
-        note.appendChild(textSpan);
+        note.textContent = errMsg;
+        span.appendChild(note);
         const traceParts = [];
         if (meta?.convId != null && meta.convId !== '') traceParts.push(`#${meta.convId}`);
         if (meta?.traceId) traceParts.push(`Trace ${meta.traceId}`);
-        if (traceParts.length) {
-            const tag = document.createElement('span');
-            tag.className = 'chat-msg-trace-tag';
-            tag.textContent = traceParts.join(' · ');
-            tag.title = '点击复制溯源标识';
-            tag.addEventListener('click', () => {
-                navigator.clipboard?.writeText(traceParts.join(' ')).catch(() => { });
-            });
-            note.appendChild(tag);
-        }
-        if (meta?.includeInlineFeedback && typeof meta.onFeedback === 'function') {
-            const fbBtn = document.createElement('button');
-            fbBtn.type = 'button';
-            fbBtn.className = 'chat-retry-btn chat-feedback-btn chat-err-feedback-inline';
-            fbBtn.textContent = '⚑ 反馈异常';
-            fbBtn.addEventListener('click', () => {
-                meta.onFeedback({
-                    source: 'chat_error',
-                    convId: meta.convId,
-                    turnId: meta.turnId || '',
-                    traceId: meta.traceId || '',
-                    errorCode: meta.errorCode || '',
-                    errorMessage: errMsg || '',
-                    userPrompt: meta.userPrompt || '',
-                    replyExcerpt: partial || '',
+        const needInlineFeedback = !!(meta?.includeInlineFeedback && typeof meta.onFeedback === 'function');
+        if (traceParts.length || needInlineFeedback) {
+            const metaBar = document.createElement('div');
+            metaBar.className = 'chat-msg-err-meta';
+            if (traceParts.length) {
+                const tag = document.createElement('span');
+                tag.className = 'chat-msg-trace-tag';
+                tag.textContent = traceParts.join(' · ');
+                tag.title = '点击复制溯源标识';
+                tag.addEventListener('click', () => {
+                    navigator.clipboard?.writeText(traceParts.join(' ')).catch(() => { });
                 });
-            });
-            note.appendChild(fbBtn);
+                metaBar.appendChild(tag);
+            }
+            if (needInlineFeedback) {
+                const fbBtn = document.createElement('button');
+                fbBtn.type = 'button';
+                fbBtn.className = 'chat-feedback-btn chat-err-feedback-inline';
+                fbBtn.textContent = '⚑ 反馈异常';
+                fbBtn.addEventListener('click', () => {
+                    meta.onFeedback({
+                        source: 'chat_error',
+                        convId: meta.convId,
+                        turnId: meta.turnId || '',
+                        traceId: meta.traceId || '',
+                        errorCode: meta.errorCode || '',
+                        errorMessage: errMsg || '',
+                        userPrompt: meta.userPrompt || '',
+                        replyExcerpt: partial || '',
+                    });
+                });
+                metaBar.appendChild(fbBtn);
+            }
+            span.appendChild(metaBar);
         }
-        span.appendChild(note);
     }
     catch (e2) {
         try {

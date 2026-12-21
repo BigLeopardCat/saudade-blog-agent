@@ -715,7 +715,8 @@
   margin-top: 6px;
   flex-wrap: wrap;   /* 提示语（.chat-retry-hint）独占一行，别挤在两个按钮中间 */
 }
-.chat-retry-btn {
+.chat-retry-btn,
+.chat-feedback-btn {
   background: none;
   border: 1px solid #ddd;
   color: #888;
@@ -725,11 +726,13 @@
   cursor: pointer;
   line-height: 1.6;
 }
-.chat-retry-btn:hover {
+.chat-retry-btn:hover,
+.chat-feedback-btn:hover {
   border-color: #999;
   color: #333;
 }
-.chat-retry-btn:disabled {
+.chat-retry-btn:disabled,
+.chat-feedback-btn:disabled {
   opacity: .5;
   cursor: default;
 }
