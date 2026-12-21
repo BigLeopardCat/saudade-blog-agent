@@ -50,24 +50,24 @@ flowchart LR
 
 ### Key Engineering Pillars
 
-- **KV-Cache-First Context**: role-scoped static tool menus (0 `load_*` calls), fixed system prefix with dynamic tail context, hysteresis sliding window, and automatic dangling `tool_call` repair.
+- **KV-Cache-First Context & Observation Masking**: role-scoped static tool menus (0 `load_*` calls), fixed system prefix with dynamic tail context, stride-hysteresis **Observation Masking** (folding stale `ToolMessage` payloads in 2-turn buckets without breaking prompt prefixes), token-triggered `SummarizationMiddleware`, read-tool loop deduplication, and automatic dangling `tool_call` repair.
 - **Decoupled Run & Resumable SSE (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run lock; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay.
-- **Fail-Closed Write Governance**: short-lived `delegation_token` kept strictly in transient `RunContext` (never serialized into checkpoints), 3-tier risk classification (`agent/v2/policy.py`), native `interrupt()` / `Command(resume=...)` for Tier 2 writes, optimistic version checks, and PostgreSQL idempotency ledger (`agent_write_idem`).
-- **Incremental Outbox Hybrid RAG**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into `pgvector` (`article_chunk`) using local `bge-small-zh-v1.5-q8_0`; queries fuse BM25 + vector via RRF and filter noise through a calibrated dual-signal relevance gate.
+- **Fail-Closed Write Governance & Tiered Redaction**: short-lived `delegation_token` kept strictly in transient `RunContext` (never serialized into checkpoints), 3-tier risk classification (`agent/v2/policy.py`), native `interrupt()` / `Command(resume=...)` for Tier 2 writes, tiered secret/PII redaction (`agent/v2/redaction.py`) with AI-unreadable private notifications, optimistic version checks, and PostgreSQL idempotency ledger (`agent_write_idem`).
+- **Incremental Outbox Hybrid RAG & Eval Flywheel**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into `pgvector` (`article_chunk`) using local `bge-small-zh-v1.5-q8_0`; queries fuse BM25 + vector via RRF and filter noise through a Pareto-calibrated dual-signal relevance gate (**90.0%** negative rejection). Production traces + user feedback feed a controlled **Badcase Flywheel** (`scripts/ops/harvest_badcases.py`) that clusters anomalies and drafts review-ready golden regression cases.
 
 ---
 
 ## Measured Results (`deepseek-v4.1-flash`)
 
-Comparing **v0.3 production baseline** (3,685 sessions, [baseline-v0.3.md](docs/v2/baseline-v0.3.md)) against **v2.1 measured production SLOs** (14 days, 82 turns) and **52-case golden evaluation** ([eval-report-v2.md](docs/v2/eval-report-v2.md)):
+Comparing **v0.3 production baseline** (3,685 sessions, [baseline-v0.3.md](docs/v2/baseline-v0.3.md)) against **v2.1 measured production SLOs** (14 days, 82 turns) and **60-case golden evaluation** ([eval-report-v2.md](docs/v2/eval-report-v2.md)):
 
-| Metric | v0.3 Production (3,685 sessions) | v2.1 Live Production (14d / 82 turns) | v2.1 52-Case Golden Eval |
+| Metric | v0.3 Production (3,685 sessions) | v2.1 Live Production (14d / 82 turns) | v2.1 60-Case Golden Eval |
 | :--- | :---: | :---: | :---: |
 | **`load_*` wasted turns** | 57.8% of tool sessions | **0 (0%)** | **0 (0%)** |
-| **LLM rounds / turn** | Avg 2.17 / Max 9 | **Avg 1.40 / P95 3.0** | Avg 1.94 / P90 2.0 |
-| **TTFT / First Event (P50)** | 2.88s | **2.45s** (chat) / **2.78s** (all) | **1.82s** |
-| **E2E Latency (P50 / P90)** | 8.09s / 16.05s | **5.00s (-38.2%)** / 12.45s | **4.50s / 6.83s (-57.4%)** |
-| **Reliability & Tool Success** | Frequent `reply_withdrawn` / `tool_skipped` | **100% non-error (82/82) · 47/47 tools (100%)** | **52/52 (100.0%) · 0 unauthorized writes** |
+| **LLM rounds / turn** | Avg 2.17 / Max 9 | **Avg 1.40 / P95 3.0** | Avg 2.05 / P90 2.0 |
+| **TTFT / First Event (P50)** | 2.88s | **2.45s** (chat) / **2.78s** (all) | **2.10s** |
+| **E2E Latency (P50 / P90)** | 8.09s / 16.05s | **5.00s (-38.2%)** / 12.45s | **5.04s / 6.89s (-57.1%)** |
+| **Reliability & Faithfulness** | Frequent `reply_withdrawn` / `tool_skipped` | **100% non-error (82/82) · 47/47 tools (100%)** | **60/60 (100.0%) · 100% link grounding (0 hallucinations)** |
 | **Prompt KV Cache Hit Rate** | Unstable (dynamic menus) | **73.5% total · 93.0% multi-turn median (99.1% peak)** | — |
 
 **36-Case Live `pgvector` RAG Ablation** ([eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)):
@@ -75,9 +75,9 @@ Comparing **v0.3 production baseline** (3,685 sessions, [baseline-v0.3.md](docs/
 | Mode | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | Negative Rejection | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `bm25` | 80.8% | 92.3% | 96.2% | 0.8846 | 0.8768 | 0.0% | 1.0 |
-| `vector` (`pgvector` `bge-q8`) | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 58.6 |
-| **`hybrid` (BM25 + pgvector RRF)** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.6** |
-| **`hybrid_gated` (production)** | 80.8% | 88.5% | 88.5% | 0.8558 | 0.8421 | **70.0%** | **19.0** |
+| `vector` (`pgvector` `bge-q8`) | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 53.9 |
+| **`hybrid` (BM25 + pgvector RRF)** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.1** |
+| **`hybrid_gated` (Pareto-tuned prod)** | **80.8%** | **88.5%** | 86.5% | **0.8558** | 0.8319 | **90.0%** | **17.9** |
 
 ---
 
@@ -105,12 +105,13 @@ cp .env.example .env
 uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 ```
 
-Run evaluations or generate a live SLO digest:
+Run evaluations, RAG Pareto sweeps, or the production Badcase Flywheel:
 
 ```sh
 uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
-uv run python -m eval.v2.rag_eval
+uv run python -m eval.v2.rag_eval --sweep
 uv run python scripts/ops/trace_slo_report.py --days 14
+uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/candidates.jsonl
 ```
 
 ---

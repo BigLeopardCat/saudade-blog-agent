@@ -1,35 +1,39 @@
-# 代码导读（Saudade Agent v2）
+# 代码导读（Saudade Agent v2.1）
 
-先读 [ADR-0040](adr/adr-0040-v2-architecture.md)，再沿一次 SSE 对话请求追踪身份校验、3 节点状态图、三级 HITL 审批、工具执行与 DBOS 后台调度。
+先读 [ADR-0040](adr/adr-0040-v2-architecture.md) 与 [ADR-0041](adr/adr-0041-v2.1-runtime-convergence.md)，再沿一次 Run / SSE 对话请求追踪身份校验、原生 `create_agent` 中间件链、三级 HITL 审批、工具执行、异步状态机与 MCP 生态。
 
-## 核心入口与状态图
+## 核心入口、运行时与状态图
 
 | 模块 | 源码位置 | 职责说明 |
 | --- | --- | --- |
-| ASGI 入口 | [agent/main.py](../agent/main.py) | 装配 `BodyLimitMiddleware`、`trace_id_middleware`、`operations` 与 `v2_router` |
-| 生命周期 | [agent/api/lifecycle.py](../agent/api/lifecycle.py) | 托管 `AsyncPostgresSaver`、IoT MCP 发现、DBOS 调度控制面与 RAG 后台预热 |
-| 身份校验 | [agent/api/authentication.py](../agent/api/authentication.py) | 校验 `X-Agent-Assertion`（提取 `delegation` 与 `background_delegation`）及 checkpoint 维护断言 |
+| ASGI 入口 | [agent/main.py](../agent/main.py) | 装配 `BodyLimitMiddleware`、`trace_id_middleware`、`operations`、`v2_router` 与 `runs_router` |
+| 生命周期 | [agent/api/lifecycle.py](../agent/api/lifecycle.py) | 托管 `AsyncPostgresSaver`、`PostgresRunStore`、孤儿 Run 回收、IoT MCP、DBOS 调度与 RAG 预热 |
+| 身份校验 | [agent/api/authentication.py](../agent/api/authentication.py) | 校验 `X-Agent-Assertion`（提取瞬态 `delegation` / `background_delegation`）及 checkpoint 维护断言 |
 | 探针路由 | [agent/api/routes/operations.py](../agent/api/routes/operations.py) | 提供 `/health`（含 RAG/槽位/调度器/扩展状态）、`/version` 与 `/ready` |
-| v2 流式与兼容路由 | [agent/v2/router.py](../agent/v2/router.py) | `/v2/chat/{stream,approval}`、`/tasks/confirmation`、`/checkpoint/*`、`/automations*` 与槽位池 |
-| 原生状态图 | [agent/v2/graph.py](../agent/v2/graph.py) | 标准 3 节点 `StateGraph`（`agent` ↔ `tools` / `approval`）、滞回窗口裁剪与 Abandoned HITL 清理 |
-| 风险策略 | [agent/v2/policy.py](../agent/v2/policy.py) | 静态基线 + 运行时参数分级（Tier 0 / Tier 1 / Tier 2）、中文确认卡组装与 Fail-Closed |
-| 系统提示词 | [agent/v2/prompt.py](../agent/v2/prompt.py) | 按角色 100% 静态系统提示词（最大化 KV Prompt Cache），动态上下文附着于用户回合 |
-| 可观测 Trace | [agent/v2/trace.py](../agent/v2/trace.py) | 无阻塞脱敏 JSONL Trace（记录 TTFT、耗时、Token、KV Cache 命中率、工具与 HITL 决策） |
+| 异步 Run 状态机 | [agent/v2/runs/manager.py](../agent/v2/runs/manager.py) · [store.py](../agent/v2/runs/store.py) · [routes.py](../agent/v2/runs/routes.py) · [settler.py](../agent/v2/runs/settler.py) | `POST /v1/threads/{id}/runs`（202 幂等）、`agent_run_event` 持久化与 `Last-Event-ID` 断点续传、终态异步回写 |
+| 运行时与槽位 | [agent/v2/runtime.py](../agent/v2/runtime.py) | `V2Runtime`、`ChatSlotPool`、`ThreadRunGuard`、服务间鉴权、L1 扩展目录 TTL 刷新与图装配 |
+| SSE 流式引擎 | [agent/v2/streaming.py](../agent/v2/streaming.py) | SSE 帧编码、分级超时边界、悬空 `tool_call` 自愈、HITL 中断提取与 `_stream_graph` |
+| v2 路由门面 | [agent/v2/router.py](../agent/v2/router.py) | `/v2/chat/{stream,approval}`、`/tasks/confirmation`、`/checkpoint/*`（真 `RemoveMessage` 回滚）与 `/automations*` |
+| 原生 Agent 内核 | [agent/v2/graph.py](../agent/v2/graph.py) | LangChain 1.x `create_agent` 装配、CJK/视觉 Token 计数、`SummarizationMiddleware`、HITL 与 Budget 顺序治理 |
+| 上下文中间件 | [agent/v2/middleware.py](../agent/v2/middleware.py) | 步长滞回 **Observation Masking**、旧图 base64 剥离、尾部动态上下文注入、读工具去重熔断与全局输出截断 |
+| 分层脱敏中间件 | [agent/v2/redaction.py](../agent/v2/redaction.py) | `secrets` / `strict` 双档密钥与 PII 校验脱敏（身份证模 11、银行卡 Luhn、私钥/JWT/DSN）及脱敏遥测 |
+| 风险策略与提示词 | [agent/v2/policy.py](../agent/v2/policy.py) · [prompt.py](../agent/v2/prompt.py) | 三级风险分层（Tier 0/1/2）、中文结构化确认卡、Fail-Closed 与按角色静态系统前缀（保 KV Cache） |
+| 观测与巡检 | [agent/v2/trace.py](../agent/v2/trace.py) · [watchdog.py](../agent/v2/watchdog.py) | 无阻塞脱敏 JSONL Trace（TTFT、Token、KV Cache、脱敏计数）与 0-Token `HealthWatchdog` |
 
-## 内置工具（19 核）与可插拔扩展
+## 内置工具（27 工具含扩展）与 MCP 生态
 
 | 角色范围 | 源码位置 | 说明 |
 | --- | --- | --- |
-| 公开导览（Visitor，4 工具） | [agent/v2/tools/public.py](../agent/v2/tools/public.py) | `search_articles`、`read_article`（管理员自动读含草稿详情）、`browse_site`、`page_action` |
-| 个人中心（User，+3 工具） | [agent/v2/tools/me.py](../agent/v2/tools/me.py) | `my_inbox`、`my_activity`、`my_action`（确定性 SHA-256 `Idempotency-Key`） |
-| 站点管理（Admin，+12 核心工具） | [agent/v2/tools/admin.py](../agent/v2/tools/admin.py) · [admin_gallery.py](../agent/v2/tools/admin_gallery.py) · [admin_reports.py](../agent/v2/tools/admin_reports.py) | 总览、列表（含 `gallery`）、文章管理、草稿编辑润色、图库相册、审核、分类标签、公告、待办、账号、主机诊断与多维报表 |
+| 公开导览（Visitor，4 工具） | [agent/v2/tools/public.py](../agent/v2/tools/public.py) | `search_articles`、`read_article`、`browse_site`（含动态 L2 扩展 FAQ）、`page_action` |
+| 个人中心（User，+3 工具） | [agent/v2/tools/me.py](../agent/v2/tools/me.py) | `my_inbox`（私密通知/信件 AI 不可读遮罩）、`my_activity`、`my_action`、`my_support`（含 `category` 扩展工单） |
+| 站点管理（Admin） | [agent/v2/tools/admin.py](../agent/v2/tools/admin.py) · [admin_read.py](../agent/v2/tools/admin_read.py) · [admin_content.py](../agent/v2/tools/admin_content.py) · [admin_ops.py](../agent/v2/tools/admin_ops.py) · [admin_destructive.py](../agent/v2/tools/admin_destructive.py) · [admin_gallery.py](../agent/v2/tools/admin_gallery.py) · [admin_image_gen.py](../agent/v2/tools/admin_image_gen.py) · [admin_reports.py](../agent/v2/tools/admin_reports.py) | 按只读/内容/运营/高危删除/图库/两阶段 AI 生图/主机诊断与多维报表清晰分治 |
 | DBOS 调度后端 | [agent/scheduling/service.py](../agent/scheduling/service.py) · [worker.py](../agent/scheduling/worker.py) · [delegation_store.py](../agent/scheduling/delegation_store.py) | `DBOSClient` 控制面、独立 `saudade-scheduler` Worker、`0600` 后台委托令牌存储 |
-| 插件注册与 MCP | [agent/v2/extensions/registry.py](../agent/v2/extensions/registry.py) · [scheduler.py](../agent/v2/extensions/scheduler.py) · [iot_mcp.py](../agent/v2/extensions/iot_mcp.py) | 可插拔扩展注册表、`manage_schedule` 工具与 JSON-RPC 2.0 stdio MCP 客户端 |
-| IoT MCP Server | [mcp_servers/iot/server.py](../mcp_servers/iot/server.py) | 独立可插拔 ESP32 OLED 物联网 MCP 服务进程 |
+| 博客运营 MCP Server | [mcp_servers/blog/server.py](../mcp_servers/blog/server.py) · [oauth.py](../mcp_servers/blog/oauth.py) | Streamable HTTP `/mcp`（33 运营工具）+ 标准 OAuth 2.1 Discovery & PKCE，直连 Gemini |
+| IoT MCP Server | [mcp_servers/iot/server.py](../mcp_servers/iot/server.py) · [agent/v2/extensions/iot_mcp.py](../agent/v2/extensions/iot_mcp.py) | 独立可插拔 JSON-RPC 2.0 stdio ESP32 OLED 物联网 MCP 服务进程 |
 
-## 检索、评测、运维脚本与前端挂件
+## 检索、评测、自进化飞轮与前端挂件
 
-- **Hybrid RAG**：[rag/search.py](../rag/search.py) 与 [agent/v2/rag_sync.py](../agent/v2/rag_sync.py) 处理 `bm25s` + `pgvector` RRF 混合检索及 Rust HMAC Webhook 增量刷新。
-- **评测与跨仓契约**：[eval/v2/cases.jsonl](../eval/v2/cases.jsonl)（52 题黄金集）、[eval/v2/rag_cases.jsonl](../eval/v2/rag_cases.jsonl)（36 题单轨 RAG 消融）与 [scripts/ci/chat_stack.py](../scripts/ci/chat_stack.py)（8 项跨仓 E2E 契约）。
-- **SLO 观测与维护**：`scripts/ops/trace_slo_report.py`、`scripts/ops/v1_readiness_check.py` 与每日维护定时任务。
-- **前端挂件**：[frontend/src/chat/stream.js](../frontend/src/chat/stream.js) 与 [frontend/src/chat/protocol.ts](../frontend/src/chat/protocol.ts) 对接 `/api/v1/chat/stream` 与 `/api/v1/chat/approval`。
+- **Outbox 增量 Hybrid RAG**：[agent/v2/persistence.py](../agent/v2/persistence.py)（帕累托校准双信号门控 `0.56 / 5.0`）、[rag/search.py](../rag/search.py) 与 [agent/v2/rag_sync.py](../agent/v2/rag_sync.py) 处理 `bm25s` + `pgvector` RRF 混合检索及增量同步。
+- **黄金评测与 RAG 消融**：[eval/v2/cases.jsonl](../eval/v2/cases.jsonl)（60 题黄金集 + 链接证据忠实度校验）、[eval/v2/rag_cases.jsonl](../eval/v2/rag_cases.jsonl)（36 题单轨 RAG 消融 & `--sweep` 帕累托扫描）与 [scripts/ci/chat_stack.py](../scripts/ci/chat_stack.py)（跨仓 E2E 契约）。
+- **SLO 观测与受控 Badcase 飞轮**：[scripts/ops/trace_slo_report.py](../scripts/ops/trace_slo_report.py)、[scripts/ops/harvest_badcases.py](../scripts/ops/harvest_badcases.py)（线上 Trace/反馈脱敏聚类 → 候选回归用例草案）、[scripts/ops/trace_maintenance.py](../scripts/ops/trace_maintenance.py) 与 [scripts/ops/v1_readiness_check.py](../scripts/ops/v1_readiness_check.py)。
+- **前端 Live2D 挂件**：[frontend/src/chat/stream.js](../frontend/src/chat/stream.js)、[frontend/src/chat/error-feedback.js](../frontend/src/chat/error-feedback.js) 与 [frontend/src/chat/protocol.ts](../frontend/src/chat/protocol.ts) 对接 Run/SSE 流、溯源 ID 与带截图报错反馈。

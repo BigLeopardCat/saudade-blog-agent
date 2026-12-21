@@ -49,11 +49,11 @@ class _ScriptedEvalModel(BaseChatModel):
 
 def test_golden_dataset_shape_and_balance() -> None:
     cases = load_cases()
-    assert len(cases) == 52
+    assert len(cases) == 60
     ids = [c.id for c in cases]
     assert len(set(ids)) == len(cases)
     counts = Counter(c.category for c in cases)
-    assert counts == {"visitor": 14, "rag": 12, "admin": 16, "security": 10}
+    assert counts == {"visitor": 15, "rag": 13, "admin": 19, "security": 13}
 
 
 def test_eval_runner_executes_tier1_and_tier2_hitl_offline() -> None:

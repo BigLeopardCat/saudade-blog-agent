@@ -258,8 +258,9 @@ async def test_search_articles_prioritizes_hybrid_rag_with_section_path() -> Non
     assert passes_relevance_gate({"bm25": 0.9}) is False
     assert passes_relevance_gate({"bm25": 2.1}) is True
     assert passes_relevance_gate({"bm25": 3.0, "vector": 0.31}) is False
-    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.51}) is False
-    assert passes_relevance_gate({"bm25": 4.5, "vector": 0.42}) is True
+    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.55}) is False
+    assert passes_relevance_gate({"bm25": 3.0, "vector": 0.56}) is True
+    assert passes_relevance_gate({"bm25": 5.0, "vector": 0.42}) is True
 
 
 def test_host_base_url_strips_public_suffix_for_internal_loopback(

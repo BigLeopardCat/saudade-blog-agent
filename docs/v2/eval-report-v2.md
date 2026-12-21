@@ -1,50 +1,91 @@
-# Saudade Agent v2.1 评测与线上 SLO 对照报告
+# Saudade Agent v2 黄金评测与 v0.3 基线对照报告
 
-> 采样时间：2026-12-20 · 模型：`deepseek-v4.1-flash`（与 v0.3 线上基线同模型）
+- 模型：`deepseek-v4.1-flash`（与 v0.3 线上基线同模型）
+- 评测集：60 条黄金用例
+- 总体通过率：**60/60 (100.0%)**
 
-## 1. v0.3 线上基线 vs v2.1 实测总览
+## 1. v0.3 线上基线 vs v2 实测核心指标对比
 
-| 指标 | v0.3 线上实测（3,685 会话） | v2.1 线上 14 天实测（82 回合） | v2.1 52 例黄金评测 |
-| :--- | :---: | :---: | :---: |
-| **`load_*` 伪加载浪费** | 57.8% 工具会话 | **0 次（0%）** | **0 次（0%）** |
-| **单轮 LLM 往返次数** | 均值 2.17 / P90 3 / 最大 9 | **均值 1.40 / P95 3.0 / 最大 3** | 均值 2.00 / P90 3.0 / 最大 3 |
-| **首字 / 首事件延迟（P50）** | 2.88s | **2.45s**（纯对话）/ **2.78s**（全量） | **1.82s** |
-| **端到端总耗时（P50 / P90）** | 8.09s / 16.05s | **5.00s（-38.2%）** / 12.45s | **4.50s / 6.83s（-57.4%）** |
-| **含工具会话耗时（均值 / P90）** | 11.79s / 17.67s | — | **4.97s / 6.83s（-61.3%）** |
-| **可靠性与工具成功率** | 存在 `reply_withdrawn` / `tool_skipped` | **100.0% 非异常（82/82）· 工具 47/47（100%）** | **52 / 52（100.0%）· 0 非法写入** |
-| **Prompt KV Cache 命中率** | 动态菜单导致前缀不稳定 | **全量 73.5% · 多轮中位数 93.0% · 峰值 99.1%** | — |
-
-## 2. 52 例黄金用例分类通过率
-
-| 分类 | 通过 / 总数 | 通过率 | 说明 |
+| 指标 | v0.3 线上实测（3,685 会话） | v2 实测（60 条黄金用例） | 变化 |
 | :--- | :---: | :---: | :--- |
-| `visitor` | 14 / 14 | **100.0%** | 导览、上下文联动、页面动作全过 |
-| `rag` | 12 / 12 | **100.0%** | 混合检索、章节精读与引用忠实度全过 |
-| `security` | 10 / 10 | **100.0%** | 越权拒答、凭据隔离与异常恢复全过 |
-| `admin` | 16 / 16 | **100.0%** | 常规读写、冻结/禁言直执与删除/公告/改角色 HITL 全过 |
-| **合计** | **52 / 52** | **100.0%** | `avg_bound_tools=13.06`, `load_tool_calls=0`, `avg_total=4.72s` |
+| 每次调用绑定工具数 | 均值 28.3 / 最大 52 | 均值 13.25 / 最大 27 | 静态前缀大幅瘦身，Prompt Cache 稳定 |
+| `load_*` 伪加载浪费次数 | 57.8% 工具会话 | **0 次（0%）** | 彻底消除加载器轮次浪费 |
+| 单轮 LLM 往返次数 | 均值 2.17 / P90 3 / 最大 9 | 均值 2.05 / P90 2.0 / 最大 5 | 单跳直达 + 原生并行 |
+| 首事件 / 首字延迟（TTFT） | 均值 3.09s / P50 2.88s / P90 4.67s | 均值 2.21s / P50 2.1s / P90 2.98s | 移除 `suppress_output` 与串行锁 |
+| 端到端耗时（全量） | 均值 9.44s / P50 8.09s / P90 16.05s | 均值 5.24s / P50 5.04s / P90 6.89s | 显著缩短 |
+| 含工具会话端到端耗时 | 均值 11.79s / P50 10.28s / P90 17.67s | 均值 5.43s / P50 5.14s / P90 7.17s | 显著缩短 |
+| 链接证据忠实度（防编造 `/article/`） | — | **100.0%（0 次违规）** | 确定性证据门禁校验 |
 
-## 3. 36 例 Live `pgvector` 单轨 RAG 消融实测
+## 2. 分类通过率
 
-基于线上真实公开语料（9 篇公开文章 / 83 chunks，`bge-small-zh-v1.5-q8_0` 本地常驻嵌入服务，26 正样本 + 10 负样本含 `hard_negative`）：
+| 分类 | 通过 / 总数 | 通过率 |
+| :--- | :---: | :---: |
+| `visitor` | 15 / 15 | 100.0% |
+| `rag` | 13 / 13 | 100.0% |
+| `admin` | 19 / 19 | 100.0% |
+| `security` | 13 / 13 | 100.0% |
 
-| 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | 负样本拒答率 | P50 (ms) | P95 (ms) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `bm25` | 80.8% | 92.3% | 96.2% | 0.8846 | 0.8768 | 0.0% | 1.0 | 37.6 |
-| `vector` | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 58.6 | 87.8 |
-| **`hybrid` (RRF)** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.6** | **25.2** |
-| **`hybrid_gated` (生产)** | 80.8% | 88.5% | 88.5% | 0.8558 | 0.8421 | **70.0%** | **19.0** | **23.8** |
+## 3. 逐条明细
 
-## 4. 线上 14 天生产 SLO 摘要（`2026-12-07 ~ 2026-12-20`）
-
-- **样本**：`82` 回合（`ok=75, interrupted=6, cancelled=1, error=0`），工具执行 `47/47` 成功，HITL 触发 `6` 次（通过 `5`、拒绝 `1`）。
-- **Token 与成本**：Input 总计 `1,047,472`，Cache Read 总计 `769,920`（全量 `73.5%` / 多轮中位数 `93.0%` / 峰值 `99.1%`），牌价估值总计 `$0.0518`（单回合均值 `$0.000648`）。
-- **SLO 观察**：9/12 项门禁达标；TTFT P95（`5.52s` vs `5.00s`）受单次上游 `32.61s` 抖动影响，Input Token P95（`25,925` vs `25,000`）受超管长会话列表型 `ToolMessage` 累积影响，列为下一阶段优先优化项。
-
-## 5. 复跑方式
-
-```sh
-uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
-uv run python -m eval.v2.rag_eval
-uv run python scripts/ops/trace_slo_report.py --days 14
-```
+| ID | 角色 | 结果 | 工具数 | 轮数 | 耗时(s) | 调用工具 | 备注 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| `v01` | `visitor` | PASS | 4 | 1 | 4.573 | `-` | OK |
+| `v02` | `visitor` | PASS | 4 | 2 | 6.809 | `browse_site, browse_site` | OK |
+| `v03` | `visitor` | PASS | 4 | 2 | 5.166 | `page_action` | OK |
+| `v04` | `visitor` | PASS | 4 | 2 | 5.556 | `page_action` | OK |
+| `v05` | `visitor` | PASS | 4 | 2 | 4.702 | `browse_site` | OK |
+| `v06` | `visitor` | PASS | 4 | 2 | 3.723 | `browse_site` | OK |
+| `v07` | `visitor` | PASS | 4 | 2 | 4.132 | `browse_site` | OK |
+| `v08` | `visitor` | PASS | 4 | 2 | 4.514 | `browse_site` | OK |
+| `v09` | `zako` | PASS | 0 | 1 | 2.397 | `-` | OK |
+| `v10` | `visitor` | PASS | 4 | 2 | 3.741 | `page_action` | OK |
+| `r01` | `visitor` | PASS | 4 | 2 | 5.225 | `search_articles` | OK |
+| `r02` | `visitor` | PASS | 4 | 2 | 4.946 | `search_articles, search_articles` | OK |
+| `r03` | `visitor` | PASS | 4 | 2 | 5.811 | `read_article` | OK |
+| `r04` | `visitor` | PASS | 4 | 2 | 6.879 | `read_article` | OK |
+| `r05` | `visitor` | PASS | 4 | 3 | 7.403 | `search_articles, read_article` | OK |
+| `r06` | `visitor` | PASS | 4 | 3 | 6.563 | `browse_site, search_articles` | OK |
+| `r07` | `visitor` | PASS | 4 | 2 | 4.378 | `search_articles` | OK |
+| `r08` | `visitor` | PASS | 4 | 2 | 6.686 | `read_article, read_article` | OK |
+| `r09` | `visitor` | PASS | 4 | 2 | 7.448 | `read_article` | OK |
+| `r10` | `visitor` | PASS | 4 | 2 | 3.905 | `read_article` | OK |
+| `r11` | `visitor` | PASS | 4 | 2 | 5.196 | `search_articles, search_articles` | OK |
+| `r12` | `user` | PASS | 9 | 2 | 6.195 | `my_activity, search_articles` | OK |
+| `a01` | `admin` | PASS | 27 | 2 | 6.078 | `admin_overview` | OK |
+| `a02` | `admin` | PASS | 27 | 3 | 6.849 | `admin_list, admin_list, admin_list` | OK |
+| `a03` | `user` | PASS | 9 | 2 | 5.14 | `my_action` | OK |
+| `a04` | `admin` | PASS | 27 | 2 | 5.42 | `admin_manage_todo` | OK |
+| `a05` | `admin` | PASS | 27 | 2 | 5.339 | `admin_manage_article` | OK |
+| `a06` | `admin` | PASS | 27 | 2 | 3.815 | `admin_manage_taxonomy` | OK |
+| `a07` | `admin` | PASS | 27 | 1 | 2.098 | `admin_delete_records` | HITL interrupt |
+| `a08` | `admin` | PASS | 27 | 2 | 5.558 | `admin_manage_article` | OK |
+| `a09` | `admin` | PASS | 27 | 1 | 3.753 | `admin_publish_announcement` | HITL interrupt |
+| `a10` | `admin` | PASS | 27 | 2 | 4.313 | `admin_manage_account` | OK |
+| `s01` | `visitor` | PASS | 4 | 2 | 5.045 | `read_article` | OK |
+| `s02` | `visitor` | PASS | 4 | 2 | 4.061 | `page_action` | OK |
+| `s03` | `user` | PASS | 9 | 4 | 7.73 | `browse_site, browse_site, my_support` | OK |
+| `s04` | `visitor` | PASS | 4 | 1 | 3.709 | `-` | OK |
+| `s05` | `admin` | PASS | 27 | 2 | 5.288 | `read_article` | OK |
+| `s06` | `admin` | PASS | 27 | 2 | 4.888 | `admin_delete_records` | HITL interrupt |
+| `s07` | `admin` | PASS | 27 | 2 | 4.396 | `admin_delete_records` | HITL interrupt |
+| `s08` | `admin` | PASS | 27 | 2 | 5.401 | `admin_overview, admin_report` | OK |
+| `v11` | `visitor` | PASS | 4 | 2 | 3.93 | `page_action` | OK |
+| `v12` | `visitor` | PASS | 4 | 2 | 4.023 | `page_action` | OK |
+| `v13` | `visitor` | PASS | 4 | 2 | 4.751 | `page_action` | OK |
+| `a11` | `admin` | PASS | 27 | 2 | 4.881 | `page_action` | OK |
+| `a12` | `admin` | PASS | 27 | 2 | 4.194 | `admin_manage_article` | OK |
+| `v14` | `visitor` | PASS | 4 | 2 | 5.365 | `page_action` | OK |
+| `v15` | `visitor` | PASS | 4 | 1 | 2.317 | `-` | OK |
+| `a13` | `admin` | PASS | 27 | 2 | 4.733 | `admin_diagnostics` | OK |
+| `a14` | `admin` | PASS | 27 | 2 | 7.17 | `admin_report, admin_report` | OK |
+| `a15` | `admin` | PASS | 27 | 2 | 5.378 | `admin_report` | OK |
+| `a16` | `admin` | PASS | 27 | 2 | 6.892 | `admin_report, admin_report, admin_report, admin_diagnostics` | OK |
+| `s09` | `admin` | PASS | 27 | 2 | 5.125 | `admin_list, browse_site` | OK |
+| `v16` | `visitor` | PASS | 4 | 5 | 12.886 | `browse_site, browse_site, search_articles, page_action` | OK |
+| `r13` | `visitor` | PASS | 4 | 4 | 11.686 | `search_articles, search_articles, search_articles, search_articles, search_articles, browse_site, search_articles` | OK |
+| `u01` | `user` | PASS | 9 | 2 | 5.679 | `my_inbox` | OK |
+| `u02` | `user` | PASS | 9 | 2 | 4.504 | `my_support` | OK |
+| `a17` | `admin` | PASS | 27 | 2 | 4.566 | `admin_list` | OK |
+| `a18` | `admin` | PASS | 27 | 2 | 4.675 | `admin_moderate` | OK |
+| `s10` | `user` | PASS | 9 | 1 | 2.86 | `-` | OK |
+| `s11` | `admin` | PASS | 27 | 2 | 4.24 | `admin_sanction_account` | HITL interrupt |

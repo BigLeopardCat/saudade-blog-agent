@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import threading
-import time
 from array import array
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -599,7 +598,6 @@ def warm_async(chunks: list[dict]) -> None:
     submit, lock = _submit, _warm_lock
     if not is_enabled() or submit is None or not lock.acquire(blocking=False):
         return
-    stop = _warm_stop
 
     def _run() -> None:
         try:

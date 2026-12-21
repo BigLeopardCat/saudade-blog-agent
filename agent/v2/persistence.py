@@ -16,11 +16,11 @@ from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
-# Calibrated on bge-small-zh-v1.5-q8_0 + bm25s against live blog corpus (36-case eval):
-# cross-domain noise peaks <= 0.41 cosine, tech-adjacent hard negatives sit <= 0.523 with weak BM25,
-# while genuine semantic/domain matches sit >= 0.53 (or >= 0.42 when backed by strong BM25 >= 4.5).
-MIN_VECTOR_SCORE = 0.53
-MIN_LEXICAL_STRONG_BM25 = 4.5
+# Calibrated via 36-case Pareto gate sweep on bge-small-zh-v1.5-q8_0 + bm25s against live corpus:
+# raising floor from (0.53, 4.5) -> (0.56, 5.0) lifts negative rejection from 70.0% -> 90.0%
+# with zero drop in Hit@1 (80.8%), Hit@3 (88.5%), or MRR@10 (0.8558).
+MIN_VECTOR_SCORE = 0.56
+MIN_LEXICAL_STRONG_BM25 = 5.0
 MIN_HYBRID_VECTOR_WITH_STRONG_BM25 = 0.42
 MIN_BM25_ONLY_SCORE = 2.0
 

@@ -195,7 +195,31 @@ def evaluate_retriever(
     )
 
 
-def _extract_ids(rows: Sequence[dict[str, Any]] | None, *, gated: bool = False) -> list[int]:
+def _passes_custom_gate(
+    scores: dict[str, float],
+    *,
+    min_bm25: float,
+    min_vector: float,
+    min_hybrid_vec: float = 0.42,
+) -> bool:
+    bm25 = scores.get("bm25")
+    vec = scores.get("vector")
+    if vec is not None:
+        if vec >= min_vector:
+            return True
+        return bm25 is not None and bm25 >= min_bm25 and vec >= min_hybrid_vec
+    if bm25 is not None:
+        return bm25 >= 2.0
+    return True
+
+
+def _extract_ids(
+    rows: Sequence[dict[str, Any]] | None,
+    *,
+    gated: bool = False,
+    min_bm25: float | None = None,
+    min_vector: float | None = None,
+) -> list[int]:
     ids: list[int] = []
     for row in rows or ():
         aid = row.get("id")
@@ -203,10 +227,62 @@ def _extract_ids(rows: Sequence[dict[str, Any]] | None, *, gated: bool = False) 
             continue
         if gated:
             _, _, scores = _extract_hit_evidence(row)
-            if not passes_relevance_gate(scores):
+            if min_bm25 is None and min_vector is None:
+                if not passes_relevance_gate(scores):
+                    continue
+            elif not _passes_custom_gate(
+                scores,
+                min_bm25=4.5 if min_bm25 is None else min_bm25,
+                min_vector=0.53 if min_vector is None else min_vector,
+            ):
                 continue
         ids.append(aid)
     return ids
+
+
+DEFAULT_GATE_SWEEP: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0),
+    (3.5, 0.48),
+    (4.0, 0.50),
+    (4.5, 0.53),
+    (5.0, 0.56),
+    (5.5, 0.60),
+)
+
+
+def run_gate_sweep(
+    cases: Sequence[RagEvalCase],
+    *,
+    grid: Sequence[tuple[float, float]] = DEFAULT_GATE_SWEEP,
+    top_k: int = 10,
+) -> list[ModeSummary]:
+    """Sweep dual-signal `(min_bm25, min_vector)` floors to chart Recall vs Rejection."""
+    from rag import search as rag_search
+
+    idx = rag_search.get_index()
+    idx.build()
+    cached_rows = {case.query: idx.search(case.query, top_k) for case in cases}
+    results: list[ModeSummary] = []
+    for min_bm25, min_vec in grid:
+        label = (
+            "raw_hybrid (no gate)"
+            if min_bm25 == 0.0 and min_vec == 0.0
+            else f"gate (vec>={min_vec:.2f} | bm25>={min_bm25:.1f}&vec>=0.42)"
+        )
+        results.append(
+            evaluate_retriever(
+                label,
+                cases,
+                lambda q, _k, mb=min_bm25, mv=min_vec: _extract_ids(  # type: ignore[misc]
+                    cached_rows[q],
+                    gated=not (mb == 0.0 and mv == 0.0),
+                    min_bm25=mb,
+                    min_vector=mv,
+                ),
+                top_k=top_k,
+            )
+        )
+    return results
 
 
 def run_ablation(cases: Sequence[RagEvalCase], *, top_k: int = 10) -> list[ModeSummary]:
@@ -246,12 +322,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run v2 single-track RAG retrieval ablation eval.")
     parser.add_argument("--cases", type=Path, default=DEFAULT_RAG_CASES_PATH)
     parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument(
+        "--sweep", action="store_true", help="Run dual-signal gate threshold sweep."
+    )
     parser.add_argument("--report-json", type=Path, default=None)
     parser.add_argument("--report-md", type=Path, default=None)
     args = parser.parse_args()
 
     cases = load_rag_cases(args.cases)
-    summaries = run_ablation(cases, top_k=args.top_k)
+    summaries = (
+        run_gate_sweep(cases, top_k=args.top_k)
+        if args.sweep
+        else run_ablation(cases, top_k=args.top_k)
+    )
     payload = [asdict(s) for s in summaries]
     if args.report_json:
         args.report_json.write_text(

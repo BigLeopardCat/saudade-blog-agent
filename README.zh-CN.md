@@ -50,24 +50,24 @@ flowchart LR
 
 ### 四大核心工程支柱
 
-- **KV Cache 友好上下文工程**：按角色静态绑定工具菜单（0 次 `load_*`）、静态系统前缀 + 尾部动态上下文、高/低水位滞回滑窗，以及异常中断后的悬挂 `tool_call` 自愈。
+- **KV Cache 友好上下文工程与 Observation Masking**：按角色静态绑定工具菜单（0 次 `load_*`）、静态系统前缀 + 尾部动态上下文、步长滞回 **Observation Masking**（按 2 轮分桶折叠历史大工具输出，不破坏前缀缓存）、Token 触发摘要（`SummarizationMiddleware`）、读工具重复调用熔断与悬挂 `tool_call` 自愈。
 - **异步 Run 状态机与可续传 SSE（ADR-0041）**：`POST /runs` 经 `(thread_id, client_turn_id)` 幂等索引与单会话并发锁返回 `202 Accepted`；事件按单调 `seq` 落库 `agent_run_event`，支持 `Last-Event-ID` 零丢字断线续传。
-- **Fail-Closed 写入安全治理**：短期 `delegation_token` 严格仅在内存 `RunContext` 透传（零落盘进 checkpoint）、三级风险分层（`agent/v2/policy.py`）、Tier 2 强制 `interrupt()` 审批、乐观锁防 TOCTOU 与 PostgreSQL 幂等账本（`agent_write_idem`）。
-- **Outbox 增量 Hybrid RAG**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件，经本地 `bge-small-zh-v1.5-q8_0` 向量化写入 `pgvector`（`article_chunk`）；查询采用 BM25 + 向量 RRF 融合与校准双信号门控抑制幻觉。
+- **Fail-Closed 写入安全治理与分层脱敏**：短期 `delegation_token` 严格仅在内存 `RunContext` 透传（零落盘进 checkpoint）、三级风险分层（`agent/v2/policy.py`）、Tier 2 强制 `interrupt()` 审批、分层密钥/PII 脱敏中间件（`agent/v2/redaction.py`）与 AI 不可读私密通知、乐观锁防 TOCTOU 与 PostgreSQL 幂等账本（`agent_write_idem`）。
+- **Outbox 增量 Hybrid RAG 与受控自进化飞轮**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件并写入 `pgvector`（`bge-small-zh-v1.5-q8_0`）；查询走 BM25 + 向量 RRF 与帕累托校准双信号门控（**90.0%** 负样本拒答率）。线上 Trace 与用户溯源反馈接入受控 **Badcase 飞轮**（`scripts/ops/harvest_badcases.py`），自动脱敏聚类并产出待审回归用例草案。
 
 ---
 
 ## 实测对比（同模型 `deepseek-v4.1-flash`）
 
-基于 **v0.3 线上基线**（3,685 次会话，[baseline-v0.3.md](docs/v2/baseline-v0.3.md)）与 **v2.1 实测结果**（14 天线上 82 回合 + 52 例黄金评测，[eval-report-v2.md](docs/v2/eval-report-v2.md)）：
+基于 **v0.3 线上基线**（3,685 次会话，[baseline-v0.3.md](docs/v2/baseline-v0.3.md)）与 **v2.1 实测结果**（14 天线上 82 回合 + 60 例黄金评测，[eval-report-v2.md](docs/v2/eval-report-v2.md)）：
 
-| 指标 | v0.3 线上实测（3,685 会话） | v2.1 线上 14 天实测（82 回合） | v2.1 52 例黄金评测 |
+| 指标 | v0.3 线上实测（3,685 会话） | v2.1 线上 14 天实测（82 回合） | v2.1 60 例黄金评测 |
 | :--- | :---: | :---: | :---: |
 | **`load_*` 伪加载浪费** | 占工具会话 57.8% | **0 次（0%）** | **0 次（0%）** |
-| **单轮 LLM 往返次数** | 均值 2.17 / 最大 9 | **均值 1.40 / P95 3.0** | 均值 1.94 / P90 2.0 |
-| **TTFT / 首事件延迟（P50）** | 2.88s | **2.45s**（纯对话）/ **2.78s**（全量） | **1.82s** |
-| **端到端总耗时（P50 / P90）** | 8.09s / 16.05s | **5.00s（-38.2%）** / 12.45s | **4.50s / 6.83s（-57.4%）** |
-| **可靠性与工具成功率** | 存在 `reply_withdrawn` / `tool_skipped` | **非异常率 100%（82/82）· 工具 47/47（100%）** | **52/52（100.0%）· 0 非法写入** |
+| **单轮 LLM 往返次数** | 均值 2.17 / 最大 9 | **均值 1.40 / P95 3.0** | 均值 2.05 / P90 2.0 |
+| **TTFT / 首事件延迟（P50）** | 2.88s | **2.45s**（纯对话）/ **2.78s**（全量） | **2.10s** |
+| **端到端总耗时（P50 / P90）** | 8.09s / 16.05s | **5.00s（-38.2%）** / 12.45s | **5.04s / 6.89s（-57.1%）** |
+| **可靠性与忠实度** | 存在 `reply_withdrawn` / `tool_skipped` | **非异常率 100%（82/82）· 工具 47/47（100%）** | **60/60（100.0%）· 链接证据忠实度 100%（0 幻觉）** |
 | **Prompt KV Cache 命中率** | 动态菜单导致前缀失稳 | **全量 73.5% · 多轮中位数 93.0%（峰值 99.1%）** | — |
 
 **36 例 Live `pgvector` 单轨 RAG 消融实测**（[eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)）：
@@ -75,9 +75,9 @@ flowchart LR
 | 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | 负样本拒答率 | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `bm25` | 80.8% | 92.3% | 96.2% | 0.8846 | 0.8768 | 0.0% | 1.0 |
-| `vector`（`pgvector` `bge-q8`） | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 58.6 |
-| **`hybrid`（BM25 + pgvector RRF）** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.6** |
-| **`hybrid_gated`（生产路径）** | 80.8% | 88.5% | 88.5% | 0.8558 | 0.8421 | **70.0%** | **19.0** |
+| `vector`（`pgvector` `bge-q8`） | 76.9% | 92.3% | 98.1% | 0.8615 | 0.8818 | 0.0% | 53.9 |
+| **`hybrid`（BM25 + pgvector RRF）** | **84.6%** | **96.2%** | **98.1%** | **0.9071** | **0.9115** | 0.0% | **19.1** |
+| **`hybrid_gated`（帕累托校准生产路径）** | **80.8%** | **88.5%** | 86.5% | **0.8558** | 0.8319 | **90.0%** | **17.9** |
 
 ---
 
@@ -105,12 +105,13 @@ cp .env.example .env
 uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 ```
 
-运行实时评测或生成生产 SLO 摘要：
+运行实时评测、RAG 阈值帕累托扫描或生产 Badcase 飞轮：
 
 ```sh
 uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
-uv run python -m eval.v2.rag_eval
+uv run python -m eval.v2.rag_eval --sweep
 uv run python scripts/ops/trace_slo_report.py --days 14
+uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/candidates.jsonl
 ```
 
 ---

@@ -25,10 +25,16 @@
 - **博客运营 MCP Server + OAuth 2.1**：实现标准 Streamable HTTP `/mcp`（33 个受控运营工具，含评论回复、内容健康审计、SLO 日报）与 OAuth 2.1 Discovery & PKCE，支持手机/网页端 Gemini 直接接入；将重型后台反思收敛为 **0-token `HealthWatchdog`**。
 - **凭据安全加固**：完成历史 checkpoint 委托令牌审计清洗与 `AGENT_ASSERTION_SECRET` 轮转，强化凭据仅存瞬态 `RunContext` 的不变量。
 
+### 第四阶段：Context Engineering 加固、`v1.0.0` 发布与受控自进化飞轮（已完成）
+- **`v1.0.0` 正式版本发布**：双仓对齐版本号与 `CHANGELOG.md`，发布 `v1.0.0` 正式 Tag，并将 `saudade-blog-agent` 与 `Saudade-Blog` 解耦为同级独立仓库目录。
+- **10 项 Harness & 上下文工程加固**：HITL/Budget 中间件执行顺序修正、真实 `RemoveMessage` 回合回滚、步长滞回 **Observation Masking**（按 2 轮分桶折叠旧大工具输出）、CJK/视觉 Token 计数摘要、读工具重复调用熔断与全局输出上限截断、分级脱敏中间件（`agent/v2/redaction.py`）与 AI 不可读私密通知、L1/L2 动态扩展目录热发现。
+- **全链路溯源与受控 Badcase 飞轮**：前端对话/404 一键附带 `#conversation_id + trace_id + 截图` 反馈；新增 `scripts/ops/harvest_badcases.py` 自动化脱敏聚类线上坏样本并产出回归候选集；黄金评测扩充至 **60 例（60/60，100% 链接证据忠实度）**；RAG 双信号门控经帕累托扫描校准至 `(0.56, 5.0)`，负样本拒答率从 **70.0% → 90.0%**。
+- **核心模块解耦重构**：将千行 `router.py` 拆分为 `runtime.py` + `streaming.py` + 精简 `router.py`，将 `tools/admin.py` 拆分为 `admin_read.py` + `admin_content.py` + `admin_ops.py` + 门面。
+
 ---
 
 ## 后续演进方向
 
-- **`v1.0.0` 正式版本发布**：双仓对齐版本号与 `CHANGELOG.md`，发布 `v1.0.0` 正式 Tag 与 GitHub Release。
-- **上下文工具结果压缩与门控调优**：对长会话中 2 轮前的列表型 `ToolMessage` 增加紧凑摘要裁剪以进一步压低 P95 Input Token；探索轻量 Reranker 进一步提升 `hard_negative` 拒答率。
+- **受控运营规则记忆（Operational Playbook）**：支持管理员在对话纠偏或 HITL 拒绝带反馈时，经确认沉淀可审计、带上限的运营偏好规则至尾部动态上下文。
+- **轻量 Reranker / 语义 Judge 探索**：在低内存预算下探索蒸馏型轻量重排器进一步提升复杂改写题召回，并扩展可选 LLM-as-a-Judge 质量抽检。
 - **开源社区 MCP 扩展示例**：补充更多轻量化 MCP 集成示例，方便自部署用户按需扩展个人工作流。

@@ -27,6 +27,10 @@ _current_tool_call_id: ContextVar[str] = ContextVar("v2_tool_call_id", default="
 _turn_read_calls: ContextVar[dict[str, int] | None] = ContextVar("v2_turn_read_calls", default=None)
 _KEEP_RECENT_IMAGE_TURNS = 2
 _STALE_IMAGE_PLACEHOLDER = "[历史图片已省略]"
+_OBSERVATION_KEEP_RECENT_TURNS = 2
+_OBSERVATION_MASK_STRIDE = 2
+OBSERVATION_MASK_MIN_CHARS = 800
+_OBSERVATION_PREVIEW_CHARS = 160
 _ABANDONED_TOOL_FALLBACK = "上一轮工具调用未完成，已自动中止。"
 MAX_TOOL_OUTPUT_CHARS = 10_000
 _TOOL_LIMIT_SENTINEL = "Tool call limit exceeded"
@@ -364,8 +368,63 @@ def inject_ephemeral_context(
     return out
 
 
+def _mask_tool_content(tool_name: str, text: str) -> str:
+    first_line = ""
+    for raw_line in text.splitlines():
+        cleaned = raw_line.strip()
+        if cleaned:
+            first_line = cleaned[:_OBSERVATION_PREVIEW_CHARS]
+            break
+    label = tool_name or "tool"
+    preview = f"；摘要: {first_line}" if first_line else ""
+    return (
+        f"[历史工具输出已折叠: {label}, 原长 {len(text)} 字符{preview}。"
+        "若需原文细节可按需重新查询]"
+    )
+
+
+def mask_stale_tool_observations(
+    messages: Sequence[AnyMessage],
+    *,
+    keep_recent_turns: int = _OBSERVATION_KEEP_RECENT_TURNS,
+    stride: int = _OBSERVATION_MASK_STRIDE,
+    min_chars: int = OBSERVATION_MASK_MIN_CHARS,
+) -> list[AnyMessage]:
+    """Fold oversized `ToolMessage` payloads from older turns with stride hysteresis.
+
+    Advancing the mask cutoff in `stride`-turn buckets (rather than every single turn)
+    keeps earlier turns byte-identical across consecutive turns so DeepSeek Prompt KV
+    Cache remains hot while slashing P95 input tokens in long admin/RAG sessions.
+    """
+    out = list(messages)
+    human_indices = [
+        idx
+        for idx, msg in enumerate(out)
+        if isinstance(msg, HumanMessage) and not _is_summarization_message(msg)
+    ]
+    n_turns = len(human_indices)
+    step = max(1, stride)
+    if n_turns < keep_recent_turns + step:
+        return out
+    cutoff_turn = ((n_turns - keep_recent_turns) // step) * step
+    if cutoff_turn <= 0 or cutoff_turn >= n_turns:
+        return out
+    cutoff_msg_idx = human_indices[cutoff_turn]
+    for idx in range(cutoff_msg_idx):
+        msg = out[idx]
+        if (
+            isinstance(msg, ToolMessage)
+            and isinstance(msg.content, str)
+            and len(msg.content) > min_chars
+        ):
+            out[idx] = msg.model_copy(
+                update={"content": _mask_tool_content(str(msg.name or ""), msg.content)}
+            )
+    return out
+
+
 class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
-    """Sanitizes tool sequences, strips stale inline images, and injects ephemeral context."""
+    """Sanitizes tool sequences, masks stale observations/images, and injects ephemeral context."""
 
     @staticmethod
     def _prepare(
@@ -374,6 +433,7 @@ class EphemeralContextMiddleware(AgentMiddleware[Any, RunContext]):
     ) -> list[AnyMessage]:
         prepared = sanitize_model_messages(messages)
         prepared = strip_stale_inline_images(prepared)
+        prepared = mask_stale_tool_observations(prepared)
         if isinstance(ctx, RunContext):
             prepared = inject_ephemeral_context(prepared, ctx)
         return prepared

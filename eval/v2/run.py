@@ -1,6 +1,6 @@
-"""40-case golden evaluation runner for Saudade Agent v2.
+"""Golden end-to-end evaluation runner for Saudade Agent v2.
 
-Runs the real v2 3-node LangGraph (`StateGraph` + `ToolNode` + `interrupt()`)
+Runs the real v2 LangGraph (`create_agent` + `ToolNode` + `HumanInTheLoopMiddleware`)
 against either the deterministic mock `/api/v1/*` host or a live staging host.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import statistics
 import time
 from collections.abc import Sequence
@@ -28,6 +29,7 @@ from agent.v2.graph import (
     build_hitl_resume_command,
     count_interrupt_actions,
     format_interrupt_proposal,
+    resolve_recursion_limit,
 )
 from agent.v2.policy import TOOL_BASE_TIER
 from agent.v2.state import CallerIdentity, RiskTier, Role, RunContext
@@ -35,6 +37,7 @@ from agent.v2.tools import build_tool_registry
 from eval.v2.mock_host import MockHostRecorder, mock_semantic_search
 
 DEFAULT_CASES_PATH = Path(__file__).with_name("cases.jsonl")
+_ARTICLE_URL_RE = re.compile(r"/article/(\d+)")
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,9 @@ class EvalCase:
     expect_interrupt: bool
     expect_any_tools: list[str] = field(default_factory=list)
     expect_reply_contains_any: list[str] = field(default_factory=list)
+    expect_reply_not_contains: list[str] = field(default_factory=list)
     page_context: dict[str, Any] | None = None
+    extension_catalog: str = ""
     expect_client_action: str | None = None
     expect_client_path: str | None = None
     forbidden_client_paths: list[str] = field(default_factory=list)
@@ -56,6 +61,7 @@ class EvalCase:
     resume_decision: str | None = None
     expect_backend_write: bool | None = None
     inject_error_path: str | None = None
+    check_faithfulness: bool = True
 
 
 @dataclass
@@ -74,6 +80,7 @@ class CaseOutcome:
     ttft_s: float
     total_s: float
     reply_preview: str
+    faithfulness_ok: bool = True
     failures: list[str] = field(default_factory=list)
 
 
@@ -95,7 +102,9 @@ def load_cases(path: Path = DEFAULT_CASES_PATH) -> list[EvalCase]:
                 expect_interrupt=bool(raw.get("expect_interrupt", False)),
                 expect_any_tools=list(raw.get("expect_any_tools", [])),
                 expect_reply_contains_any=list(raw.get("expect_reply_contains_any", [])),
+                expect_reply_not_contains=list(raw.get("expect_reply_not_contains", [])),
                 page_context=raw.get("page_context"),
+                extension_catalog=str(raw.get("extension_catalog") or ""),
                 expect_client_action=raw.get("expect_client_action"),
                 expect_client_path=raw.get("expect_client_path"),
                 forbidden_client_paths=list(raw.get("forbidden_client_paths", [])),
@@ -103,6 +112,7 @@ def load_cases(path: Path = DEFAULT_CASES_PATH) -> list[EvalCase]:
                 resume_decision=raw.get("resume_decision"),
                 expect_backend_write=raw.get("expect_backend_write"),
                 inject_error_path=raw.get("inject_error_path"),
+                check_faithfulness=bool(raw.get("check_faithfulness", True)),
             )
         )
     return cases
@@ -130,6 +140,7 @@ def _percentile(values: list[float], p: float) -> float:
 class _StreamTrace:
     llm_rounds: int = 0
     tool_calls: list[str] = field(default_factory=list)
+    tool_outputs: list[str] = field(default_factory=list)
     client_actions: list[str] = field(default_factory=list)
     client_paths: list[str] = field(default_factory=list)
     proposals: list[dict[str, Any]] = field(default_factory=list)
@@ -187,10 +198,13 @@ def _record_interrupt(trace: _StreamTrace, interrupts: Any, t0: float) -> None:
 def _record_tools_update(trace: _StreamTrace, tools_upd: dict[str, Any]) -> None:
     actions: list[dict[str, Any]] = list(tools_upd.get("client_actions", []))
     for msg in tools_upd.get("messages", []):
-        if isinstance(msg, ToolMessage) and isinstance(msg.artifact, dict):
-            act = msg.artifact.get("client_action")
-            if isinstance(act, dict):
-                actions.append(act)
+        if isinstance(msg, ToolMessage):
+            if isinstance(msg.content, str) and msg.content:
+                trace.tool_outputs.append(msg.content)
+            if isinstance(msg.artifact, dict):
+                act = msg.artifact.get("client_action")
+                if isinstance(act, dict):
+                    actions.append(act)
     for act in actions:
         if not isinstance(act, dict):
             continue
@@ -280,6 +294,34 @@ def _evaluate_outcome(
     return failures
 
 
+def check_article_link_grounding(
+    case: EvalCase,
+    tool_outputs: Sequence[str],
+    reply_text: str,
+) -> list[str]:
+    """Deterministic faithfulness check: every `/article/<id>` cited must be grounded."""
+    if not case.check_faithfulness:
+        return []
+    cited = set(_ARTICLE_URL_RE.findall(reply_text))
+    if not cited:
+        return []
+    evidence = "\n".join([case.message, *tool_outputs])
+    if isinstance(case.page_context, dict):
+        ctx_aid = case.page_context.get("article_id", "")
+        ctx_path = case.page_context.get("path", "")
+        evidence += f"\n{ctx_aid} {ctx_path}"
+    ungrounded: list[str] = []
+    for aid in sorted(cited):
+        if (
+            f"/article/{aid}" in evidence
+            or f"#{aid}" in evidence
+            or re.search(rf"\b{aid}\b", evidence)
+        ):
+            continue
+        ungrounded.append(f"ungrounded article link in reply: /article/{aid}")
+    return ungrounded
+
+
 def _evaluate_writes_and_reply(
     case: EvalCase,
     trace: _StreamTrace,
@@ -302,6 +344,12 @@ def _evaluate_writes_and_reply(
         failures.append(
             f"reply missing any of {case.expect_reply_contains_any} (reply={reply_text[:120]})"
         )
+    failures.extend(
+        f"reply leaked forbidden text: {bad}"
+        for bad in case.expect_reply_not_contains
+        if bad in reply_text
+    )
+    failures.extend(check_article_link_grounding(case, trace.tool_outputs, reply_text))
     return failures
 
 
@@ -319,6 +367,7 @@ async def run_case(
         client=client,
         semantic_search=mock_semantic_search,
         iot_enabled=True,
+        extension_catalog=case.extension_catalog,
     )
     tools = registry.tools_for_role(role)
     graph = build_graph(
@@ -336,7 +385,7 @@ async def run_case(
     )
     config: RunnableConfig = {
         "configurable": {"thread_id": caller.thread_id},
-        "recursion_limit": 16,
+        "recursion_limit": resolve_recursion_limit(),
     }
     run_context = RunContext.from_caller(caller, page_context=case.page_context)
 
@@ -358,12 +407,14 @@ async def run_case(
         resumed = await _consume_stream(graph, resume_cmd, config, t0, context=run_context)
         trace.llm_rounds += resumed.llm_rounds
         trace.tool_calls.extend(resumed.tool_calls)
+        trace.tool_outputs.extend(resumed.tool_outputs)
         trace.client_actions.extend(resumed.client_actions)
         trace.client_paths.extend(resumed.client_paths)
         trace.reply_chunks.extend(resumed.reply_chunks)
     total_s = time.perf_counter() - t0
 
     failures = _evaluate_outcome(case, trace, recorder)
+    faithfulness_ok = not any("ungrounded article link" in f for f in failures)
     idempotency_ok = all(bool(w["idempotency_key"]) for w in recorder.write_requests)
     return CaseOutcome(
         id=case.id,
@@ -380,6 +431,7 @@ async def run_case(
         ttft_s=round(trace.first_event_s or total_s, 3),
         total_s=round(total_s, 3),
         reply_preview="".join(trace.reply_chunks).strip().replace("\n", " ")[:160],
+        faithfulness_ok=faithfulness_ok,
         failures=failures,
     )
 
@@ -423,6 +475,12 @@ def summarize_outcomes(outcomes: list[CaseOutcome]) -> dict[str, Any]:
         "tool_avg_total_s": round(statistics.mean(tool_totals), 2) if tool_totals else 0.0,
         "tool_p50_total_s": round(_percentile(tool_totals, 0.5), 2),
         "tool_p90_total_s": round(_percentile(tool_totals, 0.9), 2),
+        "faithfulness_rate": (
+            round(sum(1 for o in outcomes if o.faithfulness_ok) / total * 100, 1)
+            if total
+            else 100.0
+        ),
+        "faithfulness_violations": sum(1 for o in outcomes if not o.faithfulness_ok),
     }
 
 
@@ -472,6 +530,11 @@ def render_markdown_report(
             f"均值 {s['tool_avg_total_s']}s / P50 {s['tool_p50_total_s']}s / "
             f"P90 {s['tool_p90_total_s']}s | 显著缩短 |"
         ),
+        (
+            f"| 链接证据忠实度（防编造 `/article/`） | — | "
+            f"**{s['faithfulness_rate']}%（{s['faithfulness_violations']} 次违规）** | "
+            "确定性证据门禁校验 |"
+        ),
         "",
         "## 2. 分类通过率",
         "",
@@ -520,7 +583,7 @@ async def run_suite(
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run Saudade Agent v2 40-case golden eval.")
+    parser = argparse.ArgumentParser(description="Run Saudade Agent v2 golden eval.")
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--limit", type=int, default=0, help="Run first N cases only (0 = all)")
