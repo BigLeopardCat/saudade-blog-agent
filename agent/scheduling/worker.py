@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import signal
 import threading
 from collections.abc import Mapping
@@ -20,6 +21,7 @@ import httpx
 from dbos import DBOS, DBOSConfig
 
 from agent.scheduling.delegation_store import load_background_delegation
+from agent.scheduling.readiness import READY_FILE, ready
 from agent.scheduling.service import (
     SCHEDULED_WORKFLOW_NAME,
     SCHEDULER_APP_NAME,
@@ -315,8 +317,10 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
+    ready_path = READY_FILE if os.getenv("SCHEDULER_CONTAINER_READINESS") == "1" else None
     try:
-        stop_event.wait()
+        with ready(ready_path):
+            stop_event.wait()
     finally:
         DBOS.destroy()
         logger.info("Saudade DBOS scheduler worker stopped.")
