@@ -238,7 +238,11 @@ def strip_stale_inline_images(
     image_indices = [idx for idx, msg in enumerate(out) if _has_inline_image(msg)]
     if len(image_indices) <= keep_recent_image_turns:
         return out
-    stale_indices = set(image_indices[:-keep_recent_image_turns])
+    stale_indices = (
+        set(image_indices)
+        if keep_recent_image_turns <= 0
+        else set(image_indices[:-keep_recent_image_turns])
+    )
     for idx in stale_indices:
         msg = out[idx]
         if not isinstance(msg, HumanMessage) or not isinstance(msg.content, list):
@@ -368,7 +372,7 @@ def inject_ephemeral_context(
     return out
 
 
-def _mask_tool_content(tool_name: str, text: str) -> str:
+def mask_tool_content(tool_name: str, text: str) -> str:
     first_line = ""
     for raw_line in text.splitlines():
         cleaned = raw_line.strip()
@@ -381,6 +385,9 @@ def _mask_tool_content(tool_name: str, text: str) -> str:
         f"[历史工具输出已折叠: {label}, 原长 {len(text)} 字符{preview}。"
         "若需原文细节可按需重新查询]"
     )
+
+
+_mask_tool_content = mask_tool_content
 
 
 def mask_stale_tool_observations(

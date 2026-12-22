@@ -197,6 +197,22 @@ class V2Runtime:
             return get_llm(http_async_client=http_client)
         return get_llm()
 
+    def get_summary_model(self) -> BaseChatModel:
+        """Return a fast non-thinking, non-streaming LLM dedicated to history summarization."""
+        if self._model_factory is not None:
+            return self._model_factory()
+        from models.llm import get_llm
+
+        http_client = self._get_llm_http_client()
+        kwargs: dict[str, Any] = {
+            "enable_thinking": False,
+            "streaming": False,
+            "max_tokens": 1024,
+        }
+        if http_client is not None:
+            kwargs["http_async_client"] = http_client
+        return get_llm(**kwargs)
+
     @property
     def support_extension_catalog(self) -> str:
         """Compact L1 directory of active support extension categories."""
@@ -320,12 +336,17 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
     tools = registry.tools_for_role(caller.role)
     with session_scope(_provider_session_key(caller)):
         model = runtime.get_model()
+        summary_model = (
+            model if runtime._model_factory is not None else runtime.get_summary_model()
+        )
     compiled = build_graph(
         model=model,
+        summary_model=summary_model,
         tools=tools,
         role=caller.role,
         checkpointer=runtime.checkpointer,
         registry=registry,
+        enable_summarization=runtime._model_factory is None,
     )
     if runtime._model_factory is None:
         runtime._compiled_graphs[caller.role] = compiled

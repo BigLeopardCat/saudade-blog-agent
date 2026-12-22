@@ -15,7 +15,12 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from agent.v2.graph import (
     DEFAULT_TOOL_RUN_LIMIT,
+    SUMMARY_TRIGGER_TOKENS,
+    ObservationAwareSummarizationMiddleware,
+    build_graph,
+    estimate_effective_messages_tokens,
     estimate_messages_tokens,
+    fold_messages_for_summary,
     resolve_recursion_limit,
 )
 from agent.v2.middleware import (
@@ -328,3 +333,101 @@ def test_turn_trace_classifies_wrapped_hitl_rejection() -> None:
         status="error",
     )
     assert trace._resolve_tool_status("HumanInTheLoopMiddleware.after_model", msg) == "rejected"
+
+
+def test_effective_token_counter_aligns_with_observation_masking() -> None:
+    msgs: list[Any] = []
+    for turn in range(6):
+        msgs.append(HumanMessage(content=f"第 {turn + 1} 轮请帮我查长文章"))
+        msgs.append(
+            AIMessage(
+                content="",
+                tool_calls=[{"id": f"c{turn}", "name": "read_article", "args": {"id": turn + 1}}],
+            )
+        )
+        msgs.append(
+            ToolMessage(
+                content=f"第 {turn + 1} 篇标题\n" + ("深入解析异步架构与状态机" * 800),
+                name="read_article",
+                tool_call_id=f"c{turn}",
+            )
+        )
+        msgs.append(AIMessage(content=f"已总结第 {turn + 1} 篇核心要点。"))
+
+    raw_tokens = estimate_messages_tokens(msgs)
+    effective_tokens = estimate_effective_messages_tokens(msgs)
+    assert raw_tokens > SUMMARY_TRIGGER_TOKENS
+    assert effective_tokens < SUMMARY_TRIGGER_TOKENS
+
+
+def test_observation_aware_summarization_folds_bulky_tools_before_trim() -> None:
+    class _RetryStubModel:
+        def with_retry(self, **_kwargs: Any) -> _RetryStubModel:
+            return self
+
+    msgs: list[Any] = [
+        HumanMessage(content="最早的关键意图：请记住我的博客叫 Saudade。"),
+        AIMessage(content="好的，记住了。"),
+        HumanMessage(
+            content=[
+                {"type": "text", "text": "看这张截图"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 5000}},
+            ]
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"id": "t1", "name": "read_article", "args": {"id": 1}}],
+        ),
+        ToolMessage(
+            content="文章标题：Rust 异步实践\n" + ("长正文内容" * 2000),
+            name="read_article",
+            tool_call_id="t1",
+        ),
+        AIMessage(content="已经读完这篇长文。"),
+    ]
+    folded = fold_messages_for_summary(msgs)
+    assert "历史工具输出已折叠: read_article" in str(folded[4].content)
+    assert "历史图片已省略" in str(folded[2].content)
+
+    mw = ObservationAwareSummarizationMiddleware(
+        model=_RetryStubModel(),  # type: ignore[arg-type]
+        trigger=("tokens", SUMMARY_TRIGGER_TOKENS),
+        keep=("tokens", 8_000),
+        token_counter=estimate_effective_messages_tokens,
+        trim_tokens_to_summarize=1_000,
+    )
+    trimmed = mw._trim_messages_for_summary(msgs)
+    assert any("最早的关键意图" in str(m.content) for m in trimmed)
+
+
+def test_build_graph_explicit_summarization_and_dedicated_summary_model(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _NoRetryModel:
+        def bind_tools(self, _tools: Any, **_kwargs: Any) -> _NoRetryModel:
+            return self
+
+    with caplog.at_level("WARNING"):
+        build_graph(
+            model=_NoRetryModel(),  # type: ignore[arg-type]
+            tools=[],
+            role=Role.VISITOR,
+            enable_summarization=True,
+        )
+    assert "lacks with_retry" in caplog.text
+
+    captured_kwargs: dict[str, Any] = {}
+
+    def _fake_get_llm(**kwargs: Any) -> Any:
+        captured_kwargs.update(kwargs)
+        return _NoRetryModel()
+
+    import models.llm as llm_mod
+
+    monkeypatch.setattr(llm_mod, "get_llm", _fake_get_llm)
+    rt = V2Runtime()
+    rt.get_summary_model()
+    assert captured_kwargs["enable_thinking"] is False
+    assert captured_kwargs["streaming"] is False
+    assert captured_kwargs["max_tokens"] == 1024

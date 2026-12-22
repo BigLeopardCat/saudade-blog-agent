@@ -3,7 +3,7 @@
 Replaces hand-rolled graph nodes and message slicing with standard middleware:
 - `EphemeralContextMiddleware`: per-turn time/page injection without mutating checkpoints.
 - `ToolCallIdMiddleware`: exposes active `tool_call_id` for deterministic Idempotency-Keys.
-- `SummarizationMiddleware`: token-triggered history summarization (24k tokens, keep 12 msgs).
+- `SummarizationMiddleware`: observation-aware history summarization (24k tokens, keep 8k).
 - `ToolCallLimitMiddleware`: graceful per-run tool budget instead of recursion crashes.
 - `HumanInTheLoopMiddleware`: static tool-name HITL supporting approve / edit / reject.
 """
@@ -11,6 +11,7 @@ Replaces hand-rolled graph nodes and message slicing with standard middleware:
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -23,22 +24,30 @@ from langchain.agents.middleware import (
     ToolCallLimitMiddleware,
 )
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
-from agent.v2.middleware import EphemeralContextMiddleware, ToolCallIdMiddleware
+from agent.v2.middleware import (
+    OBSERVATION_MASK_MIN_CHARS,
+    EphemeralContextMiddleware,
+    ToolCallIdMiddleware,
+    mask_stale_tool_observations,
+    mask_tool_content,
+    strip_stale_inline_images,
+)
 from agent.v2.policy import build_proposal, classify_risk
 from agent.v2.prompt import build_system_prompt
 from agent.v2.registry import ToolRegistry
 from agent.v2.state import RiskTier, Role, RunContext
 
+logger = logging.getLogger(__name__)
+
 ABANDONED_HITL_NOTE = "用户未确认该操作，已转向新话题。"
 SUMMARY_TRIGGER_TOKENS = 24_000
 SUMMARY_KEEP_TOKENS = 8_000
-SUMMARY_TRIM_TOKENS = 16_000
-SUMMARY_KEEP_MESSAGES = 12
+SUMMARY_TRIM_TOKENS = 32_000
 DEFAULT_TOOL_RUN_LIMIT = 8
 _VISION_BLOCK_TOKENS = 1_000
 
@@ -81,6 +90,54 @@ def _estimate_text_tokens(text: str) -> int:
     ascii_chars = sum(1 for ch in text if ord(ch) < 128)
     non_ascii_chars = len(text) - ascii_chars
     return int(ascii_chars / 4.0 + non_ascii_chars / 1.5) + 1
+
+
+def estimate_effective_messages_tokens(messages: Iterable[Any]) -> int:
+    """Count tokens on the post-masking view actually seen by the main model.
+
+    Aligns `SummarizationMiddleware` trigger checks with `EphemeralContextMiddleware`
+    so raw checkpoint tool dumps and stale inline images do not fire premature
+    summarization (which would invalidate hot KV prompt cache).
+    """
+    msg_list = list(messages)
+    if not msg_list:
+        return 0
+    if all(isinstance(msg, BaseMessage) for msg in msg_list):
+        prepared = strip_stale_inline_images(msg_list)
+        prepared = mask_stale_tool_observations(prepared)
+        return estimate_messages_tokens(prepared)
+    return estimate_messages_tokens(msg_list)
+
+
+def fold_messages_for_summary(
+    messages: Sequence[AnyMessage],
+    *,
+    min_chars: int = OBSERVATION_MASK_MIN_CHARS,
+) -> list[AnyMessage]:
+    """Strip inline images and fold oversized ToolMessages before summarization.
+
+    Prevents raw multi-thousand-char tool outputs from exhausting the summary
+    trim budget and silently dropping earlier user intents.
+    """
+    stripped = strip_stale_inline_images(messages, keep_recent_image_turns=0)
+    return [
+        msg.model_copy(update={"content": mask_tool_content(str(msg.name or ""), msg.content)})
+        if (
+            isinstance(msg, ToolMessage)
+            and isinstance(msg.content, str)
+            and len(msg.content) > min_chars
+        )
+        else msg
+        for msg in stripped
+    ]
+
+
+class ObservationAwareSummarizationMiddleware(SummarizationMiddleware):
+    """`SummarizationMiddleware` that pre-folds bulky tool dumps before summary trimming."""
+
+    def _trim_messages_for_summary(self, messages: list[AnyMessage]) -> list[AnyMessage]:
+        folded = fold_messages_for_summary(messages)
+        return super()._trim_messages_for_summary(folded)
 
 
 def resolve_recursion_limit(max_tool_calls: int = DEFAULT_TOOL_RUN_LIMIT) -> int:
@@ -244,6 +301,8 @@ def build_graph(
     strict_approval: bool = False,
     registry: ToolRegistry | None = None,
     max_tool_calls: int = DEFAULT_TOOL_RUN_LIMIT,
+    summary_model: BaseChatModel | None = None,
+    enable_summarization: bool | None = None,
 ) -> Any:
     """Compile the official LangChain 1.x `create_agent` graph for a fixed caller role."""
     tool_list = list(tools)
@@ -261,16 +320,24 @@ def build_graph(
         EphemeralContextMiddleware(),
         ToolCallIdMiddleware(),
     ]
-    if hasattr(model, "with_retry"):
-        middleware.append(
-            SummarizationMiddleware(
-                model=model,
-                trigger=("tokens", SUMMARY_TRIGGER_TOKENS),
-                keep=("tokens", SUMMARY_KEEP_TOKENS),
-                token_counter=estimate_messages_tokens,
-                trim_tokens_to_summarize=SUMMARY_TRIM_TOKENS,
+    if enable_summarization is not False:
+        active_summary_model = summary_model or model
+        if hasattr(active_summary_model, "with_retry"):
+            middleware.append(
+                ObservationAwareSummarizationMiddleware(
+                    model=active_summary_model,
+                    trigger=("tokens", SUMMARY_TRIGGER_TOKENS),
+                    keep=("tokens", SUMMARY_KEEP_TOKENS),
+                    token_counter=estimate_effective_messages_tokens,
+                    trim_tokens_to_summarize=SUMMARY_TRIM_TOKENS,
+                )
             )
-        )
+        elif enable_summarization is True:
+            logger.warning(
+                "[v2.graph] enable_summarization=True but summary model %s lacks with_retry; "
+                "skipping SummarizationMiddleware",
+                type(active_summary_model).__name__,
+            )
     if interrupt_on:
         middleware.append(HumanInTheLoopMiddleware(interrupt_on=interrupt_on))
     middleware.append(ToolCallLimitMiddleware(run_limit=max_tool_calls))
