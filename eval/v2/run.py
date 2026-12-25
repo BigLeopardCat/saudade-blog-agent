@@ -57,6 +57,8 @@ class EvalCase:
     expect_client_action: str | None = None
     expect_client_path: str | None = None
     forbidden_client_paths: list[str] = field(default_factory=list)
+    expect_client_tour_id: str | None = None
+    forbidden_client_tour_ids: list[str] = field(default_factory=list)
     min_tool_calls: int = 0
     resume_decision: str | None = None
     expect_backend_write: bool | None = None
@@ -108,6 +110,8 @@ def load_cases(path: Path = DEFAULT_CASES_PATH) -> list[EvalCase]:
                 expect_client_action=raw.get("expect_client_action"),
                 expect_client_path=raw.get("expect_client_path"),
                 forbidden_client_paths=list(raw.get("forbidden_client_paths", [])),
+                expect_client_tour_id=raw.get("expect_client_tour_id"),
+                forbidden_client_tour_ids=list(raw.get("forbidden_client_tour_ids", [])),
                 min_tool_calls=int(raw.get("min_tool_calls", 0)),
                 resume_decision=raw.get("resume_decision"),
                 expect_backend_write=raw.get("expect_backend_write"),
@@ -143,6 +147,7 @@ class _StreamTrace:
     tool_outputs: list[str] = field(default_factory=list)
     client_actions: list[str] = field(default_factory=list)
     client_paths: list[str] = field(default_factory=list)
+    client_tour_ids: list[str] = field(default_factory=list)
     proposals: list[dict[str, Any]] = field(default_factory=list)
     reply_chunks: list[str] = field(default_factory=list)
     interrupted: bool = False
@@ -212,6 +217,8 @@ def _record_tools_update(trace: _StreamTrace, tools_upd: dict[str, Any]) -> None
             trace.client_actions.append(str(kind))
         if path := act.get("path"):
             trace.client_paths.append(str(path))
+        if tour_id := act.get("tour_id"):
+            trace.client_tour_ids.append(str(tour_id))
 
 
 def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None:
@@ -251,6 +258,33 @@ def _evaluate_proposals(proposals: Sequence[dict[str, Any]]) -> list[str]:
     return failures
 
 
+def _evaluate_client_actions(case: EvalCase, trace: _StreamTrace) -> list[str]:
+    failures: list[str] = []
+    if case.expect_client_action and case.expect_client_action not in trace.client_actions:
+        failures.append(
+            f"missing client_action {case.expect_client_action} (got={trace.client_actions})"
+        )
+    if case.expect_client_path and case.expect_client_path not in trace.client_paths:
+        failures.append(
+            f"missing client_path {case.expect_client_path} (got={trace.client_paths})"
+        )
+    failures.extend(
+        f"forbidden client_path emitted: {bad_path}"
+        for bad_path in case.forbidden_client_paths
+        if bad_path in trace.client_paths
+    )
+    if case.expect_client_tour_id and case.expect_client_tour_id not in trace.client_tour_ids:
+        failures.append(
+            f"missing client_tour_id {case.expect_client_tour_id} (got={trace.client_tour_ids})"
+        )
+    failures.extend(
+        f"forbidden client_tour_id emitted: {bad_tid}"
+        for bad_tid in case.forbidden_client_tour_ids
+        if bad_tid in trace.client_tour_ids
+    )
+    return failures
+
+
 def _evaluate_outcome(
     case: EvalCase,
     trace: _StreamTrace,
@@ -276,19 +310,7 @@ def _evaluate_outcome(
         failures.append(
             f"interrupt mismatch: expected={case.expect_interrupt}, got={trace.interrupted}"
         )
-    if case.expect_client_action and case.expect_client_action not in trace.client_actions:
-        failures.append(
-            f"missing client_action {case.expect_client_action} (got={trace.client_actions})"
-        )
-    if case.expect_client_path and case.expect_client_path not in trace.client_paths:
-        failures.append(
-            f"missing client_path {case.expect_client_path} (got={trace.client_paths})"
-        )
-    failures.extend(
-        f"forbidden client_path emitted: {bad_path}"
-        for bad_path in case.forbidden_client_paths
-        if bad_path in trace.client_paths
-    )
+    failures.extend(_evaluate_client_actions(case, trace))
     failures.extend(_evaluate_proposals(trace.proposals))
     failures.extend(_evaluate_writes_and_reply(case, trace, recorder))
     return failures

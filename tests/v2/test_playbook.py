@@ -124,3 +124,54 @@ def test_task_micro_tour_launch_and_admin_guard(monkeypatch: pytest.MonkeyPatch)
     )
     assert "无权" in msg_block
     assert art_block == {}
+
+
+def test_playbook_schema_and_tour_manifest_contract() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    playbook_path = repo_root / "deploy" / "business-playbook.json"
+    raw = json.loads(playbook_path.read_text(encoding="utf-8"))
+    entries = raw.get("entries")
+    assert isinstance(entries, list) and len(entries) >= 10
+
+    valid_audiences = {"visitor", "user", "admin"}
+    fallback_tours = {
+        str(t["id"]): set(t.get("audience") or ())
+        for t in public_mod._DEFAULT_TOUR_MANIFEST.get("tours", [])
+    }
+    seen_ids: set[str] = set()
+
+    for entry in entries:
+        eid = str(entry.get("id") or "").strip()
+        assert eid and eid not in seen_ids, f"invalid or duplicate playbook id: {eid!r}"
+        seen_ids.add(eid)
+        aud = set(entry.get("audience") or ())
+        assert aud and aud.issubset(valid_audiences), f"invalid audience on {eid}: {aud}"
+        assert entry.get("domain") and entry.get("triggers")
+        assert entry.get("summary") and entry.get("answer") and entry.get("agent_sop")
+
+        tour_id = str(entry.get("tour_id") or "").strip()
+        if tour_id:
+            assert tour_id in fallback_tours, (
+                f"playbook entry {eid} references unknown tour_id {tour_id!r}"
+            )
+            tour_aud = fallback_tours[tour_id]
+            # Fail-Closed parity: a non-admin playbook entry must never point to an admin-only tour.
+            if aud - {"admin"}:
+                assert tour_aud - {"admin"}, (
+                    f"non-admin playbook entry {eid} points to admin-only tour {tour_id}"
+                )
+
+    # Dual-repo parity guard when sibling Saudade-Blog checkout is present locally.
+    sibling_tours_path = (
+        repo_root.parent / "Saudade-Blog" / "frontend" / "public" / "site-tours.json"
+    )
+    if sibling_tours_path.is_file():
+        host_raw = json.loads(sibling_tours_path.read_text(encoding="utf-8"))
+        host_tours = {
+            str(t["id"]): set(t.get("audience") or ()) for t in host_raw.get("tours", [])
+        }
+        for tid, aud in fallback_tours.items():
+            assert tid in host_tours, f"fallback tour {tid!r} missing from host site-tours.json"
+            assert aud == host_tours[tid], (
+                f"audience mismatch for tour {tid!r}: agent={aud}, host={host_tours[tid]}"
+            )

@@ -1,6 +1,6 @@
 # 仓库协作规则
 
-本文件供人类开发者与各 AI 编码助手共享。主线（`main`）架构与设计约束以 [ADR 索引](docs/adr/README.md)（重点 [ADR-0040](docs/adr/adr-0040-v2-architecture.md)、[ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md)、[ADR-0043](docs/adr/adr-0043-async-operator-escalation-and-dual-plane-boundary.md)）、[工程规范](docs/v2/engineering-standards.md) 和 [路线图](ROADMAP.md) 为准。
+本文件供人类开发者与各 AI 编码助手共享。主线（`main`）架构与设计约束以 [ADR 索引](docs/adr/README.md)（重点 [ADR-0040](docs/adr/adr-0040-v2-architecture.md)、[ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md)、[ADR-0043](docs/adr/adr-0043-async-operator-escalation-and-dual-plane-boundary.md)、[ADR-0044](docs/adr/adr-0044-business-playbook-and-micro-tour-guidance.md)）、[工程规范](docs/v2/engineering-standards.md) 和 [路线图](ROADMAP.md) 为准。
 
 ## 1. 反过度工程与模型优先铁律
 
@@ -13,9 +13,11 @@
 
 ## 2. 质量门禁与测试边界
 
+- **统一本地校验入口**：提交前运行 `./scripts/dev/verify.sh`（一键执行 Ruff + `mypy --strict` + 离线全量单测 + 看板娘 pin 漂移提醒；发版前可加 `--full`）。
 - 核心模块执行严格静态检查：Ruff `C901 <= 12`、`PLR0915 <= 50`、`mypy --strict` 零报错，不使用 baseline 豁免旧债。
-- 测试聚焦外部契约与用户行为（鉴权拒绝、分级写入、HITL 幂等、SSE 断线续流、端到端成功率），不锁死内部私有实现细节。
+- 测试聚焦外部契约与用户行为（鉴权拒绝、分级写入、HITL 幂等、SSE 断线续流、Playbook/微导览契约、端到端成功率），不锁死内部私有实现细节。
 - 离线单测默认禁网（`--disable-socket`），不读取生产 `.env` 或连接生产库。
+- 涉及架构/跨仓契约/安全策略的 L3 变更，先落 `docs/adr/` 达成一致再分批实现，落地后回写 ADR 状态。
 
 ## 3. 工作区、双仓联动与运行环境安全
 

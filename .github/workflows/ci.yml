@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       run_live_eval:
-        description: "Run live 52-case LLM golden eval (requires EVAL_LLM_API_KEY secret)"
+        description: "Run live 66-case LLM golden eval (requires EVAL_LLM_API_KEY secret)"
         required: false
         default: false
         type: boolean

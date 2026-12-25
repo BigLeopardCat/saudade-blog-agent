@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Lightweight pre-push secret and hygiene guard.
+set -euo pipefail
+
+zero_sha="0000000000000000000000000000000000000000"
+
+scan_range() {
+  local range="$1"
+  local env_files
+  env_files="$(git diff --name-only --diff-filter=AM "$range" | grep -E '(^|/)\.env(\.local|\.prod)?$' | grep -v '\.example$' || true)"
+  if [[ -n "$env_files" ]]; then
+    echo "BLOCKED: refusing to push tracked .env file(s):" >&2
+    printf '  %s\n' "$env_files" >&2
+    exit 1
+  fi
+
+  python3 - "$range" <<'PY'
+import re, subprocess, sys
+
+diff = subprocess.check_output(
+    ["git", "diff", "--unified=0", "--no-color", sys.argv[1]],
+    text=True,
+    errors="replace",
+)
+patterns = [
+    ("private key block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    ("live API token", re.compile(r"\b(?:sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35})\b")),
+    ("credentialed Postgres URL", re.compile(r"postgres(?:ql)?://[^:@/\s]+:[^@/\s]{6,}@(?!127\.0\.0\.1:5432/(?:test|saudade_test)|localhost)")),
+]
+current_file = ""
+hits = []
+for line in diff.splitlines():
+    if line.startswith("+++ b/"):
+        current_file = line[6:]
+        continue
+    if not line.startswith("+") or line.startswith("+++"):
+        continue
+    if current_file.startswith(("tests/", "eval/")) or current_file.endswith(".example"):
+        continue
+    added = line[1:]
+    for label, pat in patterns:
+        if pat.search(added):
+            hits.append((current_file, label))
+if hits:
+    print("BLOCKED: potential secret detected in push diff:", file=sys.stderr)
+    for path, label in hits[:10]:
+        print(f"  - {path}: {label}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ "$local_sha" == "$zero_sha" ]] && continue
+  if [[ "$remote_sha" == "$zero_sha" ]]; then
+    range="$(git merge-base "$local_sha" origin/main 2>/dev/null || git rev-list --max-parents=0 "$local_sha" | head -n1)..$local_sha"
+  else
+    range="${remote_sha}..${local_sha}"
+  fi
+  scan_range "$range"
+done
+
+exit 0

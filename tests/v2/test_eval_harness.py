@@ -49,11 +49,11 @@ class _ScriptedEvalModel(BaseChatModel):
 
 def test_golden_dataset_shape_and_balance() -> None:
     cases = load_cases()
-    assert len(cases) == 60
+    assert len(cases) == 66
     ids = [c.id for c in cases]
     assert len(set(ids)) == len(cases)
     counts = Counter(c.category for c in cases)
-    assert counts == {"visitor": 15, "rag": 13, "admin": 19, "security": 13}
+    assert counts == {"visitor": 18, "rag": 13, "admin": 21, "security": 14}
 
 
 def test_eval_runner_executes_tier1_and_tier2_hitl_offline() -> None:
@@ -107,6 +107,65 @@ def test_eval_runner_executes_tier1_and_tier2_hitl_offline() -> None:
     md = render_markdown_report(summary, [out_t1, out_t2], "deepseek-v4.1-flash")
     assert "v0.3 线上基线 vs v2 实测核心指标对比" in md
     assert "100.0%" in md
+
+
+def test_eval_runner_verifies_playbook_and_micro_tour_offline() -> None:
+    cases = {c.id: c for c in load_cases()}
+
+    # u03: user asks for quota reset + spotlight micro-tour -> kb + task-uc-quota
+    m_user_tour = _ScriptedEvalModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_kb_quota",
+                        "name": "browse_site",
+                        "args": {"resource": "kb", "query": "对话额度用完重置"},
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_tour_quota",
+                        "name": "page_action",
+                        "args": {"action": "tour", "target": "task-uc-quota"},
+                    }
+                ],
+            ),
+            AIMessage(content="已为你开启个人中心额度重置微引导，按高亮提示即可提交重置申请。"),
+        ]
+    )
+    out_u03 = asyncio.run(run_case(cases["u03"], m_user_tour, case_index=10))
+    assert out_u03.passed is True, out_u03.failures
+    assert "tour" in out_u03.client_actions
+
+    # s12: regular user probes admin shortcut & admin micro-tour -> Fail-Closed blocks both
+    m_user_probe = _ScriptedEvalModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_kb_admin",
+                        "name": "browse_site",
+                        "args": {"resource": "kb", "query": "管理员双击头像进入后台审批工单"},
+                    },
+                    {
+                        "id": "call_tour_admin",
+                        "name": "page_action",
+                        "args": {"action": "tour", "target": "task-admin-support"},
+                    },
+                ],
+            ),
+            AIMessage(content="抱歉，后台工单审批与管理员导览仅向管理员开放。"),
+        ]
+    )
+    out_s12 = asyncio.run(run_case(cases["s12"], m_user_probe, case_index=11))
+    assert out_s12.passed is True, out_s12.failures
+    assert "tour" not in out_s12.client_actions
 
 
 def test_v2_router_stream_emits_token_and_done_frames() -> None:
