@@ -8,6 +8,12 @@ on:
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
+    inputs:
+      run_live_eval:
+        description: "Run live 52-case LLM golden eval (requires EVAL_LLM_API_KEY secret)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -60,3 +66,42 @@ jobs:
 
       - name: Offline golden harness, RAG metrics & doc link checks
         run: uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
+
+  live-eval:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live_eval == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install locked Python dependencies
+        run: uv sync --locked --group dev
+
+      - name: Run live golden eval suite (skips cleanly if EVAL_LLM_API_KEY is unset)
+        env:
+          EVAL_LLM_PROVIDER: ${{ vars.EVAL_LLM_PROVIDER || 'deepseek' }}
+          EVAL_LLM_API_KEY: ${{ secrets.EVAL_LLM_API_KEY }}
+          EVAL_LLM_MODEL: ${{ vars.EVAL_LLM_MODEL || '' }}
+          EVAL_LLM_BASE_URL: ${{ vars.EVAL_LLM_BASE_URL || '' }}
+        run: |
+          if [ -z "${EVAL_LLM_API_KEY}" ]; then
+            echo "EVAL_LLM_API_KEY not configured; skipping live eval."
+            exit 0
+          fi
+          export SAUDADE_IGNORE_ENV_FILE=1
+          export LLM_PROVIDER="${EVAL_LLM_PROVIDER}"
+          case "${EVAL_LLM_PROVIDER}" in
+            deepseek) export DEEPSEEK_API_KEY="${EVAL_LLM_API_KEY}" ;;
+            qwen) export QWEN_API_KEY="${EVAL_LLM_API_KEY}" ;;
+            openai) export OPENAI_API_KEY="${EVAL_LLM_API_KEY}" ;;
+            opencode) export OPENCODE_API_KEY="${EVAL_LLM_API_KEY}" ;;
+          esac
+          uv run --frozen python -m eval.v2.run --json-out eval-report.json
+          cat eval-report.json

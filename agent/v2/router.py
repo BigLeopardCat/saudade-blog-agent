@@ -1,20 +1,18 @@
-"""Clean FastAPI SSE routes for Saudade Agent v2 (`/v2/chat/*` & `/internal/v1/rag/events`)."""
+"""FastAPI control & webhook routes for Saudade Agent v2 (Runs API single-track)."""
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
 from langchain_core.messages import AnyMessage, HumanMessage, RemoveMessage
-from langgraph.types import Command
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from agent.api.authentication import verify_checkpoint_claims
 from agent.v2.extensions.scheduler import extract_schedule_items
-from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
-from agent.v2.middleware import build_stable_turn_message
+from agent.v2.observability import export_langfuse_score
 from agent.v2.rag_sync import RagWebhookEvent, handle_rag_event, verify_signature
 from agent.v2.runtime import (
     ChatSlotPool as ChatSlotPool,
@@ -49,10 +47,9 @@ from agent.v2.runtime import (
 from agent.v2.runtime import (
     get_runtime as get_runtime,
 )
-from agent.v2.state import CallerIdentity, Role, RunContext
+from agent.v2.state import CallerIdentity, Role
 from agent.v2.streaming import (
     _extract_interrupt_proposal,
-    _start_sse_response,
 )
 from agent.v2.streaming import (
     _extract_raw_interrupt as _extract_raw_interrupt,
@@ -63,31 +60,11 @@ from agent.v2.streaming import (
 from agent.v2.streaming import (
     _stream_graph as _stream_graph,
 )
+from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["v2"])
-
-
-class ChatStreamRequest(BaseModel):
-    conversation_id: int = Field(..., gt=0)
-    message: str = Field(default="", max_length=16000)
-    page_context: dict[str, Any] | None = None
-    chat_quota: dict[str, Any] | None = None
-    images: list[str] | None = None
-    turn_id: str = Field(default="", max_length=128)
-
-    @model_validator(mode="after")
-    def _require_text_or_images(self) -> ChatStreamRequest:
-        if not self.message.strip() and not self.images:
-            raise ValueError("消息内容和图片不能同时为空")
-        return self
-
-
-class ApprovalResumeRequest(BaseModel):
-    conversation_id: int = Field(..., gt=0)
-    decision: Literal["approve", "reject"]
-    feedback: str | None = Field(default=None, max_length=2000)
 
 
 class PendingConfirmationRequest(BaseModel):
@@ -107,53 +84,41 @@ class AutomationControlRequest(BaseModel):
     version: str = ""
 
 
-@router.post("/v2/chat/stream")
-async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> StreamingResponse:
-    caller = _authenticate(request, body.conversation_id)
-    runtime = get_runtime(request)
-    try:
-        validated_images = validate_image_data_uris(body.images)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-    user_content = build_multimodal_user_content(body.message, validated_images)
-    preview = body.message.strip() or f"[图片 x{len(validated_images)}]"
-    turn_ctx = RunContext.from_caller(caller)
-    turn_msg = build_stable_turn_message(user_content, turn_ctx, turn_id=body.turn_id)
-    resp = await _start_sse_response(
-        request,
-        runtime,
-        caller,
-        {"messages": [turn_msg]},
-        kind="stream",
-        message_preview=preview,
-        page_context=body.page_context,
-        chat_quota=body.chat_quota,
-        has_images=bool(validated_images),
-    )
-    resp.headers["Deprecation"] = "true"
-    resp.headers["Link"] = '</api/v1/chat/runs>; rel="successor-version"'
-    return resp
+class FeedbackScoreRequest(BaseModel):
+    trace_id: str = Field(..., min_length=4, max_length=64)
+    name: str = Field(..., min_length=1, max_length=64)
+    value: float = Field(..., ge=0.0, le=5.0)
+    comment: str = Field(default="", max_length=400)
+    source: str = Field(default="support", max_length=32)
 
 
-@router.post("/v2/chat/approval")
-async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> StreamingResponse:
-    caller = _authenticate(request, body.conversation_id)
-    runtime = get_runtime(request)
-    resume_cmd: Command[Any] = Command(
-        resume={"decision": body.decision, "feedback": body.feedback or ""}
+def _verify_internal_bearer(request: Request) -> bool:
+    expected = settings.internal_message_secret.strip()
+    if not expected:
+        return False
+    auth = (request.headers.get("Authorization") or "").strip()
+    if not auth.startswith("Bearer "):
+        return False
+    given = auth.removeprefix("Bearer ").strip()
+    return bool(given) and hmac.compare_digest(given, expected)
+
+
+@router.post("/internal/v1/observability/score")
+async def v2_observability_score(
+    body: FeedbackScoreRequest,
+    request: Request,
+) -> dict[str, bool]:
+    """Record a user feedback/rating score locally and export to Langfuse when configured."""
+    if not _verify_internal_bearer(request):
+        raise HTTPException(status_code=401, detail="无效的内部观测凭据")
+    exported = await export_langfuse_score(
+        body.trace_id,
+        body.name,
+        body.value,
+        comment=body.comment,
+        source=body.source,
     )
-    resp = await _start_sse_response(
-        request,
-        runtime,
-        caller,
-        resume_cmd,
-        kind="approval",
-        message_preview=f"decision={body.decision}",
-        hitl_decision=body.decision,
-    )
-    resp.headers["Deprecation"] = "true"
-    resp.headers["Link"] = '</api/v1/chat/runs>; rel="successor-version"'
-    return resp
+    return {"recorded": True, "langfuse_exported": exported}
 
 
 @router.post("/internal/v1/rag/events")
@@ -170,7 +135,12 @@ async def v2_rag_webhook(request: Request) -> dict[str, object]:
     return handle_rag_event(payload)
 
 
-def _format_pending_confirmation(proposal: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def _format_pending_confirmation(
+    proposal: dict[str, Any],
+    *,
+    run_id: str = "",
+    proposal_id: str = "",
+) -> tuple[str, dict[str, Any]]:
     raw_items = proposal.get("items")
     items = raw_items if isinstance(raw_items, list) else []
     first_call_id = ""
@@ -187,12 +157,15 @@ def _format_pending_confirmation(proposal: dict[str, Any]) -> tuple[str, dict[st
                     fields.append({"label": str(field["label"]), "value": str(field["value"])})
         elif item.get("summary"):
             fields.append({"label": "操作", "value": str(item["summary"])})
-    task_id = f"v2-{first_call_id or 'pending'}"
+    resolved_proposal_id = proposal_id or str(proposal.get("proposal_id") or "")
+    task_id = f"v2-{first_call_id or resolved_proposal_id or 'pending'}"
     card: dict[str, Any] = {
         "id": task_id,
         "task_id": task_id,
         "token": "hitl-v2",
         "v2": True,
+        "run_id": run_id,
+        "proposal_id": resolved_proposal_id,
         "q": str(proposal.get("title") or "以下高风险操作需要你确认后才执行："),
         "opts": [
             {"value": "yes", "label": "确认执行"},
@@ -221,7 +194,16 @@ async def v2_pending_confirmation(
     proposal = _extract_interrupt_proposal(snapshot)
     if proposal is None:
         return {"task_id": None, "confirmation": None}
-    task_id, card = _format_pending_confirmation(proposal)
+    pending_run = await runtime.run_store.get_pending_interrupted_run(caller.thread_id)
+    run_id = pending_run.run_id if pending_run is not None else ""
+    proposal_id = (
+        (pending_run.proposal_id or "") if pending_run is not None else ""
+    ) or str(proposal.get("proposal_id") or "")
+    task_id, card = _format_pending_confirmation(
+        proposal,
+        run_id=run_id,
+        proposal_id=proposal_id,
+    )
     return {"task_id": task_id, "confirmation": card}
 
 

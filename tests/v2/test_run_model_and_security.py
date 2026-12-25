@@ -218,7 +218,7 @@ async def test_s0_credentials_never_persisted_in_checkpoint_metadata(
 
 
 @pytest.mark.anyio
-async def test_s0_v2_stream_rejects_concurrent_turn_on_same_thread(
+async def test_s0_runs_api_rejects_concurrent_turn_on_same_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "agent_assertion_secret", _TEST_SECRET)
@@ -228,24 +228,24 @@ async def test_s0_v2_stream_rejects_concurrent_turn_on_same_thread(
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
-        first_task = asyncio.create_task(
-            http.post(
-                "/v2/chat/stream",
-                json={"conversation_id": 77, "message": "第一句"},
-                headers=headers,
-            )
-        )
-        await asyncio.sleep(0.05)
-        second = await http.post(
-            "/v2/chat/stream",
-            json={"conversation_id": 77, "message": "并发第二句"},
+        first = await http.post(
+            "/v1/threads/u3:c77/runs",
+            json={"message": "第一句"},
             headers=headers,
         )
-        first = await first_task
+        await asyncio.sleep(0.03)
+        second = await http.post(
+            "/v1/threads/u3:c77/runs",
+            json={"message": "并发第二句"},
+            headers=headers,
+        )
+        run_id = first.json()["run"]["run_id"]
+        ev = await http.get(f"/v1/runs/{run_id}/events", headers=headers)
 
     await runtime.aclose()
-    assert first.status_code == 200
+    assert first.status_code == 202
     assert second.status_code == 409
+    assert "event: done" in ev.text
 
 
 @pytest.mark.anyio

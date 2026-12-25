@@ -85,6 +85,8 @@ class RunStore(Protocol):
 
     async def get_active_run(self, thread_id: str) -> RunRecord | None: ...
 
+    async def get_pending_interrupted_run(self, thread_id: str) -> RunRecord | None: ...
+
     async def update_run(
         self,
         run_id: str,
@@ -166,6 +168,19 @@ class InMemoryRunStore:
             if rec.thread_id == thread_id and rec.status.is_active:
                 return rec.model_copy(deep=True)
         return None
+
+    async def get_pending_interrupted_run(self, thread_id: str) -> RunRecord | None:
+        candidates = [
+            rec
+            for rec in self._runs.values()
+            if rec.thread_id == thread_id
+            and rec.status is RunStatus.INTERRUPTED
+            and not rec.proposal_resolved
+        ]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda r: r.created_at, reverse=True)
+        return candidates[0].model_copy(deep=True)
 
     async def update_run(
         self,
@@ -419,6 +434,17 @@ class PostgresRunStore:
         sql = """
             SELECT * FROM agent_run
             WHERE thread_id = %s AND status IN ('queued', 'running')
+            ORDER BY created_at DESC LIMIT 1
+        """
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(sql, (thread_id,))
+            row = await cur.fetchone()
+        return _row_to_run(row) if row else None
+
+    async def get_pending_interrupted_run(self, thread_id: str) -> RunRecord | None:
+        sql = """
+            SELECT * FROM agent_run
+            WHERE thread_id = %s AND status = 'interrupted' AND proposal_resolved = FALSE
             ORDER BY created_at DESC LIMIT 1
         """
         async with self._pool.connection() as conn:

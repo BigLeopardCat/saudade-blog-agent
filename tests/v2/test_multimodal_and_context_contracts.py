@@ -159,9 +159,8 @@ async def test_widget_payload_reaches_model_with_images_weather_ui_and_quota(
     app, runtime = _make_app(model)
     headers = {"X-Agent-Assertion": _sign(uid=9, role="user")}
 
-    # Exact payload emitted by `frontend/src/chat/stream.js` via Rust `/api/v1/chat/stream`
+    # Exact payload emitted by `frontend/src/chat/stream.js` via Rust `/api/v1/chat/runs`
     widget_payload = {
-        "conversation_id": 501,
         "message": "这张图是什么颜色？我这边天气怎么样？",
         "page_context": {
             "url": "/article/42",
@@ -177,17 +176,24 @@ async def test_widget_payload_reaches_model_with_images_weather_ui_and_quota(
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
-        resp = await http.post("/v2/chat/stream", json=widget_payload, headers=headers)
-        assert resp.status_code == 200
-        assert "event: done" in resp.text
+        created = await http.post("/v1/threads/u9:c501/runs", json=widget_payload, headers=headers)
+        assert created.status_code == 202
+        ev1 = await http.get(f"/v1/runs/{created.json()['run']['run_id']}/events", headers=headers)
+        assert ev1.status_code == 200
+        assert "event: done" in ev1.text
 
         # Turn 2 without weather: stale weather from Turn 1 MUST NOT persist in checkpoint history!
-        resp2 = await http.post(
-            "/v2/chat/stream",
-            json={"conversation_id": 501, "message": "继续聊"},
+        created2 = await http.post(
+            "/v1/threads/u9:c501/runs",
+            json={"message": "继续聊"},
             headers=headers,
         )
-        assert resp2.status_code == 200
+        assert created2.status_code == 202
+        ev2 = await http.get(
+            f"/v1/runs/{created2.json()['run']['run_id']}/events", headers=headers
+        )
+        assert ev2.status_code == 200
+        assert "event: done" in ev2.text
 
     await runtime.aclose()
 

@@ -7,12 +7,15 @@ and exports OTLP/HTTP JSON to Langfuse (`/api/public/otel/v1/traces`) or any OTL
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -27,6 +30,9 @@ from opentelemetry.trace import (
     TraceFlags,
     set_span_in_context,
 )
+
+from agent.v2.redaction import redact_secrets
+from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -317,11 +323,105 @@ async def export_turn_otlp(
         return False
 
 
+def resolve_langfuse_score_config(env: Mapping[str, str] | None = None) -> OtlpConfig | None:
+    """Resolve Langfuse Scores API endpoint when `LANGFUSE_PUBLIC_KEY` & `SECRET_KEY` are set."""
+    source = env if env is not None else os.environ
+    pk = (source.get("LANGFUSE_PUBLIC_KEY") or "").strip()
+    sk = (source.get("LANGFUSE_SECRET_KEY") or "").strip()
+    if not (pk and sk):
+        return None
+    host = (source.get("LANGFUSE_HOST") or "http://127.0.0.1:3001").strip().rstrip("/")
+    creds = base64.b64encode(f"{pk}:{sk}".encode()).decode("ascii")
+    return OtlpConfig(
+        endpoint=f"{host}/api/public/scores",
+        headers={"Authorization": f"Basic {creds}", "Content-Type": "application/json"},
+    )
+
+
+def record_feedback_score(
+    trace_id: str,
+    name: str,
+    value: float,
+    *,
+    comment: str = "",
+    source: str = "support",
+    base_dir: Path | None = None,
+) -> Path | None:
+    """Append a redacted user feedback score locally to `{trace_dir}/feedback_scores.jsonl`."""
+    tid = trace_id.strip()[:64]
+    metric = name.strip()[:64]
+    if not tid or not metric:
+        return None
+    target = (base_dir or Path(settings.trace_dir)) / "feedback_scores.jsonl"
+    row = {
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        "trace_id": tid,
+        "name": metric,
+        "value": round(float(value), 4),
+        "comment": redact_secrets(" ".join(comment.split()), profile="strict")[:240],
+        "source": source.strip()[:32] or "support",
+    }
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+        return target
+    except OSError:
+        return None
+
+
+async def export_langfuse_score(
+    trace_id: str,
+    name: str,
+    value: float,
+    *,
+    comment: str = "",
+    source: str = "support",
+    config: OtlpConfig | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    request_timeout: float = 3.0,
+    base_dir: Path | None = None,
+) -> bool:
+    """Record user feedback score locally and push to Langfuse Scores API when configured."""
+    record_feedback_score(
+        trace_id, name, value, comment=comment, source=source, base_dir=base_dir
+    )
+    cfg = config if config is not None else resolve_langfuse_score_config()
+    if cfg is None:
+        return False
+    safe_comment = redact_secrets(" ".join(comment.split()), profile="strict")[:240]
+    payload: dict[str, Any] = {
+        "traceId": trace_id.strip()[:64],
+        "name": name.strip()[:64],
+        "value": round(float(value), 4),
+        "dataType": "NUMERIC",
+    }
+    if safe_comment:
+        payload["comment"] = safe_comment
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(request_timeout),
+            transport=transport,
+            trust_env=False,
+        ) as client:
+            resp = await client.post(cfg.endpoint, json=payload, headers=cfg.headers)
+        if not resp.is_success:
+            logger.debug("[v2.otel] Langfuse score export rejected status=%d", resp.status_code)
+            return False
+        return True
+    except Exception:  # noqa: BLE001
+        logger.debug("[v2.otel] Langfuse score export failed", exc_info=True)
+        return False
+
+
 __all__ = [
     "OtlpConfig",
     "SpanContext",
     "TraceFlags",
     "build_otlp_payload",
+    "export_langfuse_score",
     "export_turn_otlp",
+    "record_feedback_score",
+    "resolve_langfuse_score_config",
     "resolve_otlp_config",
 ]

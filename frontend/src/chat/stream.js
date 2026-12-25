@@ -263,16 +263,9 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         }
                     }
                     else {
-                        resp = await fetch('/api/v1/chat/approval', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-                            body: JSON.stringify({
-                                conversation_id: roundConvId,
-                                decision: opts.approvalDecision,
-                                ...(opts.approvalFeedback ? { feedback: opts.approvalFeedback } : {}),
-                            }),
-                            signal: ctrl.signal,
-                        });
+                        const staleErr = new Error('该确认卡片已过期，请重新发起操作');
+                        staleErr.userText = staleErr.message;
+                        throw staleErr;
                     }
                     if (!ownsRound())
                         throw staleRound();

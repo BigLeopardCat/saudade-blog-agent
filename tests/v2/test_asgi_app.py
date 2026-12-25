@@ -16,10 +16,12 @@ def test_v2_asgi_app_health_version_and_routes() -> None:
         "/health",
         "/ready",
         "/version",
-        "/v2/chat/stream",
-        "/v2/chat/approval",
+        "/v1/threads/{thread_id}/runs",
+        "/v1/runs/{run_id}/resume",
         "/internal/v1/rag/events",
     } <= paths
+    assert "/v2/chat/stream" not in paths
+    assert "/v2/chat/approval" not in paths
 
     async def _probe() -> None:
         async with app.router.lifespan_context(app):
@@ -42,10 +44,10 @@ def test_v2_asgi_app_health_version_and_routes() -> None:
                 assert ready.status_code in (200, 503)
                 assert "ready" in ready.json()
 
-                unauth_stream = await cli.post(
-                    "/v2/chat/stream",
-                    json={"conversation_id": 1, "message": "你好"},
+                unauth_run = await cli.post(
+                    "/v1/threads/u1:c1/runs",
+                    json={"message": "你好"},
                 )
-                assert unauth_stream.status_code == 401
+                assert unauth_run.status_code == 401
 
     asyncio.run(_probe())

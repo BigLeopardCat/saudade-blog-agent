@@ -87,10 +87,13 @@ async def test_sse_returns_429_when_slots_exhausted_and_releases_zero_leak(
     token = _mint_assertion(secret)
 
     async with app.router.lifespan_context(app):
-        app.state.v2_runtime = V2Runtime(
+        runtime = V2Runtime(
             model_factory=lambda: _ToolBindableModel(responses=[AIMessage(content="ok")]),
             semantic_search=lambda _q, _k: [],
+            slot_pool=app.state.chat_slots,
         )
+        app.state.v2_runtime = runtime
+        app.state.run_manager = runtime.run_manager
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as cli:
             # Hold the only slot manually to assert immediate HTTP 429 backpressure.
@@ -101,23 +104,30 @@ async def test_sse_returns_429_when_slots_exhausted_and_releases_zero_leak(
             assert health_busy["dials"]["chat_slots_max"] == 1
 
             r429 = await cli.post(
-                "/v2/chat/stream",
+                "/v1/threads/u7:c10/runs",
                 headers={"X-Agent-Assertion": token},
-                json={"conversation_id": 10, "message": "hi"},
+                json={"message": "hi"},
             )
             assert r429.status_code == 429
             held.release()
 
             # Normal turn acquires & releases cleanly back to 0.
-            r200 = await cli.post(
-                "/v2/chat/stream",
+            r202 = await cli.post(
+                "/v1/threads/u7:c10/runs",
                 headers={"X-Agent-Assertion": token},
-                json={"conversation_id": 10, "message": "hi"},
+                json={"message": "hi"},
             )
-            assert r200.status_code == 200
-            assert "event: done" in r200.text
+            assert r202.status_code == 202
+            run_id = r202.json()["run"]["run_id"]
+            ev = await cli.get(
+                f"/v1/runs/{run_id}/events",
+                headers={"X-Agent-Assertion": token},
+            )
+            assert ev.status_code == 200
+            assert "event: done" in ev.text
             health_free = (await cli.get("/health")).json()
             assert health_free["dials"]["chat_slots_in_use"] == 0
+        await runtime.aclose()
 
 
 @pytest.mark.anyio

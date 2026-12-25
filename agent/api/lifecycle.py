@@ -22,6 +22,7 @@ from agent.v2.rag_sync import clear_rag_worker, register_rag_worker
 from agent.v2.router import ChatSlotPool, V2Runtime
 from agent.v2.runs.settler import HttpRunSettler
 from agent.v2.state import Role
+from agent.v2.steward.digest import run_weekly_proposal_sweep
 from agent.v2.steward.store import InMemoryStewardStore, PostgresStewardStore, StewardStore
 from agent.v2.watchdog import HealthWatchdog, WatchdogConfig
 from config.settings import settings
@@ -31,11 +32,21 @@ from utils.logging import setup_logging
 logger = logging.getLogger(__name__)
 
 
-async def _watchdog_loop(watchdog: HealthWatchdog, interval_s: int) -> None:
+async def _watchdog_loop(
+    watchdog: HealthWatchdog,
+    steward_store: StewardStore,
+    interval_s: int,
+) -> None:
     await asyncio.sleep(30)
     while True:
         try:
             await watchdog.run_once()
+            await run_weekly_proposal_sweep(
+                steward_store,
+                owner_uid=settings.mcp_blog_admin_uid,
+                webhook_url=settings.watchdog_webhook_url,
+                internal_message_secret=settings.internal_message_secret,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
@@ -158,7 +169,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 )
                 bg_tasks.append(
                     asyncio.create_task(
-                        _watchdog_loop(wd, int(settings.watchdog_interval_seconds))
+                        _watchdog_loop(
+                            wd, steward_store, int(settings.watchdog_interval_seconds)
+                        )
                     )
                 )
             if pool is not None:
