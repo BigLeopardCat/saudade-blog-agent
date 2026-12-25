@@ -119,7 +119,7 @@ async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> Streaming
     preview = body.message.strip() or f"[图片 x{len(validated_images)}]"
     turn_ctx = RunContext.from_caller(caller)
     turn_msg = build_stable_turn_message(user_content, turn_ctx, turn_id=body.turn_id)
-    return await _start_sse_response(
+    resp = await _start_sse_response(
         request,
         runtime,
         caller,
@@ -130,6 +130,9 @@ async def v2_chat_stream(body: ChatStreamRequest, request: Request) -> Streaming
         chat_quota=body.chat_quota,
         has_images=bool(validated_images),
     )
+    resp.headers["Deprecation"] = "true"
+    resp.headers["Link"] = '</api/v1/chat/runs>; rel="successor-version"'
+    return resp
 
 
 @router.post("/v2/chat/approval")
@@ -139,7 +142,7 @@ async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> Str
     resume_cmd: Command[Any] = Command(
         resume={"decision": body.decision, "feedback": body.feedback or ""}
     )
-    return await _start_sse_response(
+    resp = await _start_sse_response(
         request,
         runtime,
         caller,
@@ -148,6 +151,9 @@ async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> Str
         message_preview=f"decision={body.decision}",
         hitl_decision=body.decision,
     )
+    resp.headers["Deprecation"] = "true"
+    resp.headers["Link"] = '</api/v1/chat/runs>; rel="successor-version"'
+    return resp
 
 
 @router.post("/internal/v1/rag/events")
