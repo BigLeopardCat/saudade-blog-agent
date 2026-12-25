@@ -32,6 +32,7 @@ from opentelemetry.trace import (
 )
 
 from agent.v2.redaction import redact_secrets
+from agent.version import get_version
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -235,7 +236,8 @@ def build_otlp_payload(
     )
     provider = TracerProvider(resource=resource)
     provider.add_span_processor(SimpleSpanProcessor(collector))
-    tracer = provider.get_tracer("saudade.agent.v2", "2.1")
+    app_ver = get_version()
+    tracer = provider.get_tracer("saudade.agent", app_ver)
 
     root_attrs: dict[str, Any] = {
         "gen_ai.operation.name": "agent.run",
@@ -286,7 +288,7 @@ def build_otlp_payload(
                 },
                 "scopeSpans": [
                     {
-                        "scope": {"name": "saudade.agent.v2", "version": "2.1"},
+                        "scope": {"name": "saudade.agent", "version": app_ver},
                         "spans": serialized_spans,
                     }
                 ],

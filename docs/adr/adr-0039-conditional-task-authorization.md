@@ -2,6 +2,7 @@
 
 - **日期**：2026-11-10。
 - **状态**：采纳设计；通用委托授权尚未实现。
+- **后续演进**：后台定时调度已在主线落地，运维巡检与外部运营面分工进一步由 [ADR-0042](adr-0042-autonomous-steward.md) 与 [ADR-0043](adr-0043-async-operator-escalation-and-dual-plane-boundary.md) 衔接；通用条件委托写入仍待后续评估。
 - **范围**：管理员创建的延时、定点和条件后台任务。
 - **优先级**：沿用 [ADR-0038](adr-0038-general-agent-and-release-priorities.md) 的正式版范围，
   本决策不启动跨会话任务协调或通用工作流平台建设。

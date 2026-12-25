@@ -4,7 +4,7 @@
 
 [English](README.md) · **简体中文**
 
-[![v2 Python CI](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml/badge.svg?branch=main)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/v2-ci.yml)
+[![CI](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat&logo=python&logoColor=white)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-64748B?style=flat)](LICENSE)
 

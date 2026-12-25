@@ -1,7 +1,8 @@
 # ADR-0042：管理员常驻管家（Autonomous Steward）架构设计
 
-- **状态**：提议中
+- **状态**：部分落地；控制面与深度规划分工已由 [ADR-0043](adr-0043-async-operator-escalation-and-dual-plane-boundary.md) 修订
 - **日期**：2026-12-19
+- **演进说明**：0-token `HealthWatchdog`、工作台账（`steward_ledger`）、运营记忆（`steward_memory`）与提案池（`steward_proposal`）已落地；深度运营复盘、反馈聚类与研发规划发起已通过 [ADR-0043](adr-0043-async-operator-escalation-and-dual-plane-boundary.md) 迁至外部 OAuth 2.1 MCP（Control Plane），不再在站内定时唤醒 LLM 承担主理人规划职责。
 - **前置**：[ADR-0041](adr-0041-v2.1-runtime-convergence.md)（Agent 侧 Run 模型、`domain_event` outbox、工具 `autonomy` 静态声明）
 - **衔接**：[ADR-0039](adr-0039-conditional-task-authorization.md)（条件任务预授权）、[后台计划](../scheduling.md)（DBOS Worker）
 - **适用角色**：仅对 `admin` / `superadmin` 开放（访客与普通用户仍保持请求-响应式交互）

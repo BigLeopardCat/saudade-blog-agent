@@ -14,38 +14,34 @@ node --test frontend/tests/*.test.mjs
 
 默认 pytest 禁止网络连接，忽略部署 `.env`，不调用模型、不连接本机或生产数据库。
 
-- `tests/runtime/`：模型循环、状态、预算、取消与恢复。
-- `tests/domains/`：业务工具、授权、准备与确认。
-- `tests/providers/`：提供商协议；`tests/integration/`：显式外部依赖。
-- 根目录保留共享夹具和跨模块契约。
-
-跨仓测试使用 `.github/host-contract.json` 固定的公开博客源码；CI 自动检出。
-本地可设置 `SAUDADE_PARENT_REPO` 指向该版本，`SAUDADE_REQUIRE_PARENT=1` 要求其存在。
-缺少外部依赖必须显示 skipped，不能记为通过。
-
-`deployment-rehearsal` 仅在 GitHub 托管的可丢弃 Linux 运行机执行，安装临时 systemd 服务，验证真实发布、回滚和数据库还原，不向模型或博客发送业务请求。不要在维护机或生产服务器手工执行该脚本。
+- `tests/v2/`：LangGraph 运行时、Runs API 状态机、权限分级、HITL 确认、Hybrid RAG、MCP Server、脱敏与可观测性单测。
+- `tests/test_docs_links.py`：文档相对链接与引用路径完整性校验。
+- `scripts/ci/chat_stack.py`：跨仓端到端契约演练（真实 `saudade_blog_bin` + `uvicorn agent.main:app` + 临时 PostgreSQL + 本地合成 LLM）。
 
 PostgreSQL 测试只使用显式 `SAUDADE_CKPT_TEST_DSN`、`SAUDADE_SCHEDULING_TEST_DSN`、`SAUDADE_RAG_TEST_DSN` 或 `SAUDADE_TASK_INPUT_TEST_DSN` 指向的可丢弃实例；会创建和清理数据，不能使用部署 DSN。CI 提供临时服务。
 
-聊天布局检查已纳入公开 CI。使用 Node 24.22.1，在 `frontend` 下执行 `npm ci`、`npx playwright install --with-deps chromium` 和 `npm run test:browser`；该入口使用 `frontend/tests/chat-ui.browser.mjs`。也支持 `PLAYWRIGHT_MODULE` 和 `CHROMIUM_EXECUTABLE` 指向已有安装。不访问模型和线上 API。
+聊天挂件检查已纳入公开 CI（`.github/workflows/ci.yml`）。使用 `frontend/.node-version` 指定的 Node 版本，在 `frontend` 下执行 `npm ci --ignore-scripts`、`npm run typecheck`、`npm run check:generated` 与 `npm test`；浏览器布局回归入口为 `frontend/tests/chat-ui.browser.mjs`（`npm run test:browser`），不访问模型和线上 API。
 
 ## 验证改动
 
 优先验证用户行为及边界：错误身份拒绝、目标正确、未确认不写入、失败不编造结果、取消和恢复不重复执行。新增工具需要验证完整 ToolNode/middleware 接线，不能只断言函数返回类型。
 
 ```sh
-uv run --frozen ruff check --select F821 --no-cache .
-uv run --frozen ruff check --select C901,PLR0915 .
-uv run --frozen python eval/type_gate.py
-uv run --frozen python eval/lint_gate.py
+uv run --frozen ruff check \
+  --select E,F,I,W,B,UP,SIM,ASYNC,C901,PLR0915 \
+  --config 'lint.mccabe.max-complexity=12' \
+  --config 'lint.pylint.max-statements=50' \
+  agent/version.py agent/v2 agent/scheduling mcp_servers eval/v2 tests/v2 scripts/ops/harvest_badcases.py scripts/ops/trace_to_eval.py
+uv run --frozen mypy --strict --explicit-package-bases --ignore-missing-imports \
+  agent/version.py agent/v2 agent/scheduling mcp_servers eval/v2 scripts/ops/harvest_badcases.py scripts/ops/trace_to_eval.py
+uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
 bash scripts/dev/package_smoke.sh
-bash scripts/dev/coverage.sh
 ```
 
 函数复杂度和语句数由 Ruff C901、PLR0915 直接检查，配置在 `pyproject.toml`。
 不维护单独的 AST 计数器或复杂度台账；生成物和冻结报告沿用仓库忽略规则。
 
-真实模型与 40 用例黄金评测独立于普通 PR CI，见 [v2 评测报告](docs/v2/eval-report-v2.md)。
+真实模型与 52 例黄金评测通过 `.github/workflows/ci.yml` 的 `workflow_dispatch`（`run_live_eval=true`）按需触发，独立于普通 PR CI，见 [评测报告](docs/v2/eval-report-v2.md)。
 
 `Dependency audit` 使用 pip-audit 检查锁定的生产、开发依赖及可选 extras，并以 npm audit
 检查组件的生产和开发依赖；不安装这些项目依赖、

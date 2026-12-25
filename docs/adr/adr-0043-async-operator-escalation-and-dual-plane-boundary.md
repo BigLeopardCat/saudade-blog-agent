@@ -1,8 +1,9 @@
 # ADR-0043：双面职责边界与非阻塞异步运营协作协议（Async Escalation Protocol）
 
-- **状态**：提议中
+- **状态**：已采纳（Phase 1 与 Phase 2 V1 已落地；Phase 2 V2 待推进）
 - **日期**：2026-12-25
-- **前置**：[ADR-0040](adr-0040-v2-architecture.md)（v2 极简架构）、[ADR-0041](adr-0041-v2.1-runtime-convergence.md)（Run 模型与 `domain_event` Outbox）、[ADR-0042](adr-0042-autonomous-steward.md)（常驻管家台账、运营记忆与提案池）
+- **修订**：[ADR-0042](adr-0042-autonomous-steward.md)（将深度运营分析与规划职责收敛至外部 MCP Control Plane，保留站内轻运维与共享记忆/台账）
+- **前置**：[ADR-0040](adr-0040-v2-architecture.md)（极简内核）、[ADR-0041](adr-0041-v2.1-runtime-convergence.md)（Run 模型与 `domain_event` Outbox）、[ADR-0042](adr-0042-autonomous-steward.md)（常驻管家台账、运营记忆与提案池）
 - **核心目标**：确立站内对话 Agent 与外部运营 MCP（如 Gemini）的清晰职责边界，并定义一套**非阻塞、防滥用、KV Cache 友好**的跨 Agent 异步升级与审批回流协议。
 
 ---

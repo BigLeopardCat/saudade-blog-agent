@@ -46,6 +46,7 @@ from agent.v2.steward.models import (
 )
 from agent.v2.steward.store import InMemoryStewardStore, StewardStore
 from agent.v2.tools.catalog import build_tool_registry
+from agent.version import get_version
 from config.settings import settings
 from mcp_servers.blog.ops_tools import build_ops_tools
 
@@ -53,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL = "2025-03-26"
-SERVER_INFO = {"name": "saudade-mcp-blog", "version": "2.2.0"}
+SERVER_INFO = {"name": "saudade-mcp-blog", "version": get_version()}
 
 McpPolicy = Literal["read_only", "readonly", "standard", "full"]
 

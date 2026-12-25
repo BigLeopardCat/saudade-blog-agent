@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Cross-repo v2 end-to-end contract drill: Rust `/api/v1/*` <-> Agent v2 <-> PostgreSQL.
+"""Cross-repo end-to-end contract drill: Rust `/api/v1/*` <-> Agent Runs API <-> PostgreSQL.
 
 Uses a deterministic local synthetic OpenAI-compatible SSE provider (zero external
 LLM calls or credentials) while running the real compiled `saudade_blog_bin`, real
-`saudade-blog-agent` v2 (`uvicorn agent.main:app`), and isolated PostgreSQL databases.
+`saudade-blog-agent` (`uvicorn agent.main:app`), and isolated PostgreSQL databases.
 
 Verified contracts:
-  1. `/api/v1/chat/stream`: JWT auth, Tier 0 tool round-trip, SSE framing, `chat_history`
-     persistence, and v2 JSONL trace telemetry (`input_tokens`, `cache_read_tokens`).
-  2. `/api/v1/chat/approval`: Tier 2 `interrupt()` pause (zero pre-approval DB mutation),
-     `approve` resume via `AsyncPostgresSaver` + `Idempotency-Key`, and `reject` cancellation.
+  1. `/api/v1/chat/runs`: JWT auth, Tier 0 tool round-trip, resumable SSE framing,
+     `chat_history` settlement persistence, and JSONL trace telemetry (`input_tokens`,
+     `cache_read_tokens`).
+  2. `/api/v1/chat/runs/{run_id}/resume`: Tier 2 `interrupt()` pause (zero pre-approval
+     DB mutation), `approve` resume via `AsyncPostgresSaver` + `proposal_id`, and
+     `reject` cancellation.
   3. `/api/v1/admin/{diagnostics,reports}`: admin 200 envelope & regular-user 403 RBAC.
   4. `Idempotency-Key`: exact replay (`meta.idempotent_replay=true`) & 409 payload conflict.
-  5. Concurrency backpressure (`AGENT_MAX_CONCURRENT=1`): Rust forwards 429 `chat_busy`
-     and `/health` confirms `chat_slots_in_use == 0` after release.
-  6. `/internal/v1/rag/events`: HMAC-SHA256 verification (401 invalid, 200 valid).
+  5. Concurrency backpressure (`AGENT_MAX_CONCURRENT=1`): Rust forwards 429 on slot
+     exhaustion and `/health` confirms `chat_slots_in_use == 0` after release.
+  6. `/internal/v1/rag/events`: timestamped HMAC-SHA256 verification (401 invalid, 200 valid).
 """
 
 from __future__ import annotations
@@ -384,19 +386,17 @@ def _mint_user_jwt(secret: str, uid: int, role: str) -> str:
     )
 
 
-def _post_sse(
+def _stream_sse(
     client: httpx.Client,
     url: str,
     token: str,
-    payload: dict[str, Any],
 ) -> tuple[int, list[tuple[str, dict[str, Any]]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     current_event = "message"
     with client.stream(
-        "POST",
+        "GET",
         url,
         headers={"Authorization": f"Bearer {token}"},
-        json=payload,
         timeout=30.0,
     ) as resp:
         if resp.status_code != 200:
@@ -412,6 +412,45 @@ def _post_sse(
                     data = {"raw": raw}
                 events.append((current_event, data if isinstance(data, dict) else {"value": data}))
     return 200, events
+
+
+def _start_and_stream_run(
+    client: httpx.Client,
+    blog_base: str,
+    token: str,
+    payload: dict[str, Any],
+) -> tuple[int, dict[str, Any], list[tuple[str, dict[str, Any]]]]:
+    resp = client.post(
+        f"{blog_base}/api/v1/chat/runs",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+        timeout=15.0,
+    )
+    if resp.status_code != 202:
+        return resp.status_code, {}, []
+    created = resp.json()
+    run_id = str(created["run"]["run_id"])
+    ev_code, events = _stream_sse(client, f"{blog_base}/api/v1/chat/runs/{run_id}/events", token)
+    return ev_code, created, events
+
+
+def _resume_and_stream_run(
+    client: httpx.Client,
+    blog_base: str,
+    run_id: str,
+    token: str,
+    payload: dict[str, Any],
+) -> tuple[int, list[tuple[str, dict[str, Any]]]]:
+    resp = client.post(
+        f"{blog_base}/api/v1/chat/runs/{run_id}/resume",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+        timeout=15.0,
+    )
+    if resp.status_code != 202:
+        return resp.status_code, []
+    resumed_id = str(resp.json()["run"]["run_id"])
+    return _stream_sse(client, f"{blog_base}/api/v1/chat/runs/{resumed_id}/events", token)
 
 
 def _seed_fixtures(blog_dsn: str) -> tuple[int, int, int]:
@@ -457,39 +496,48 @@ def _verify_chat_and_hitl(
     admin_tok: str,
     draft_id: int,
 ) -> None:
-    # Contract 1: visitor SSE chat + Tier 0 read tool + chat_history persistence.
+    # Contract 1: visitor Runs API SSE chat + Tier 0 read tool + settlement persistence.
     turn_id = f"ci-turn-{secrets.token_hex(4)}"
-    code, ev_read = _post_sse(
+    code, created_read, ev_read = _start_and_stream_run(
         client,
-        f"{blog_base}/api/v1/chat/stream",
+        blog_base,
         user_tok,
-        {"message": "V2_CHAT_READ", "turn_id": turn_id},
+        {"message": "V2_CHAT_READ", "client_turn_id": turn_id},
     )
-    assert code == 200, f"expected 200 for chat stream, got {code}"
+    assert code == 200, f"expected 200 for chat run events, got {code}"
     names = [e for e, _ in ev_read]
     assert {"accepted", "tool_start", "tool_end", "token", "done"} <= set(names), names
     done_reply = next(d.get("reply", "") for e, d in ev_read if e == "done")
     assert "V2_READ_OK" in str(done_reply), done_reply
 
-    with psycopg.connect(blog_dsn) as conn:
-        rows = conn.execute(
-            "SELECT role, content FROM chat_history WHERE turn_id = %s ORDER BY id",
-            (turn_id,),
-        ).fetchall()
+    read_cid = int(created_read["conversation_id"])
+    rows: list[tuple[Any, ...]] = []
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        with psycopg.connect(blog_dsn) as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM chat_history WHERE conversation_id = %s ORDER BY id",
+                (read_cid,),
+            ).fetchall()
+        if len(rows) >= 2:
+            break
+        time.sleep(0.1)
     assert [r[0] for r in rows] == ["user", "assistant"], rows
     assert "V2_READ_OK" in str(rows[1][1]), rows
 
     # Contract 2a: HITL interrupt -> zero pre-approval write -> approve -> announcement in PG.
-    code, ev_int = _post_sse(
+    code, created_int, ev_int = _start_and_stream_run(
         client,
-        f"{blog_base}/api/v1/chat/stream",
+        blog_base,
         admin_tok,
         {"message": "V2_HITL_APPROVE"},
     )
     assert code == 200
-    assert any(e == "approval_request" for e, _ in ev_int), ev_int
-    accepted = next(d for e, d in ev_int if e == "accepted")
-    cid = int(str(accepted["thread_id"]).split(":c", 1)[1])
+    approval_ev = next((d for e, d in ev_int if e == "approval_request"), None)
+    assert approval_ev is not None, ev_int
+    cid = int(created_int["conversation_id"])
+    int_run_id = str(created_int["run"]["run_id"])
+    proposal_id = str(approval_ev["proposal_id"])
 
     with psycopg.connect(blog_dsn) as conn:
         ann_before = conn.execute(
@@ -497,11 +545,12 @@ def _verify_chat_and_hitl(
         ).fetchone()
     assert ann_before is None, ann_before
 
-    code, ev_app = _post_sse(
+    code, ev_app = _resume_and_stream_run(
         client,
-        f"{blog_base}/api/v1/chat/approval",
+        blog_base,
+        int_run_id,
         admin_tok,
-        {"conversation_id": cid, "decision": "approve"},
+        {"proposal_id": proposal_id, "decision": "approve"},
     )
     assert code == 200
     assert any(e == "done" and "V2_PUBLISH_APPROVED" in str(d.get("reply")) for e, d in ev_app)
@@ -512,18 +561,25 @@ def _verify_chat_and_hitl(
     assert ann_after == ("CI HITL 公告",), ann_after
 
     # Contract 2b: HITL reject -> article stays intact in PG.
-    code, ev_del_int = _post_sse(
+    code, created_del, ev_del_int = _start_and_stream_run(
         client,
-        f"{blog_base}/api/v1/chat/stream",
+        blog_base,
         admin_tok,
         {"conversation_id": cid, "message": "V2_HITL_REJECT"},
     )
-    assert code == 200 and any(e == "approval_request" for e, _ in ev_del_int)
-    code, ev_rej = _post_sse(
+    assert code == 200
+    del_approval = next((d for e, d in ev_del_int if e == "approval_request"), None)
+    assert del_approval is not None, ev_del_int
+    code, ev_rej = _resume_and_stream_run(
         client,
-        f"{blog_base}/api/v1/chat/approval",
+        blog_base,
+        str(created_del["run"]["run_id"]),
         admin_tok,
-        {"conversation_id": cid, "decision": "reject", "feedback": "保留文章"},
+        {
+            "proposal_id": str(del_approval["proposal_id"]),
+            "decision": "reject",
+            "feedback": "保留文章",
+        },
     )
     assert code == 200
     assert any(e == "done" and "V2_DELETE_REJECTED" in str(d.get("reply")) for e, d in ev_rej)
@@ -538,7 +594,7 @@ def _verify_admin_idempotency_and_webhook(
     agent_base: str,
     user_tok: str,
     admin_tok: str,
-    assertion_secret: str,
+    rag_webhook_secret: str,
 ) -> None:
     # Contract 3: /api/v1/admin/{diagnostics,reports} + RBAC.
     assert (
@@ -572,19 +628,29 @@ def _verify_admin_idempotency_and_webhook(
     r3 = client.post(f"{blog_base}/api/v1/admin/todos", headers=headers, json={"text": "Conflict"})
     assert r3.status_code == 409, r3.text
 
-    # Contract 6: /internal/v1/rag/events HMAC verification.
+    # Contract 6: /internal/v1/rag/events timestamped HMAC verification.
     body = json.dumps({"event": "upsert", "article_id": 1, "updated_at": ""}).encode()
+    ts = str(int(time.time()))
     bad = client.post(
         f"{agent_base}/internal/v1/rag/events",
         content=body,
-        headers={"Content-Type": "application/json", "X-Internal-Signature": "sha256=deadbeef"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Internal-Timestamp": ts,
+            "X-Internal-Signature": "sha256=deadbeef",
+        },
     )
     assert bad.status_code == 401, bad.text
-    sig = "sha256=" + hmac.new(assertion_secret.encode(), body, hashlib.sha256).hexdigest()
+    signed = f"{ts}.".encode("ascii") + body
+    sig = "sha256=" + hmac.new(rag_webhook_secret.encode(), signed, hashlib.sha256).hexdigest()
     good = client.post(
         f"{agent_base}/internal/v1/rag/events",
         content=body,
-        headers={"Content-Type": "application/json", "X-Internal-Signature": sig},
+        headers={
+            "Content-Type": "application/json",
+            "X-Internal-Timestamp": ts,
+            "X-Internal-Signature": sig,
+        },
     )
     assert good.status_code == 200 and good.json().get("status") == "accepted", good.text
 
@@ -757,8 +823,8 @@ def _verify_backpressure_and_traces(
 
     def _hold() -> None:
         with httpx.Client(trust_env=False) as c:
-            code, _ = _post_sse(
-                c, f"{blog_base}/api/v1/chat/stream", user_tok, {"message": "V2_HOLD_SLOT"}
+            code, _, _ = _start_and_stream_run(
+                c, blog_base, user_tok, {"message": "V2_HOLD_SLOT"}
             )
             holder_status.append(code)
 
@@ -767,15 +833,14 @@ def _verify_backpressure_and_traces(
     assert provider.hold_entered.wait(timeout=10.0), "Holder stream did not reach provider"
     try:
         busy = client.post(
-            f"{blog_base}/api/v1/chat/stream",
+            f"{blog_base}/api/v1/chat/runs",
             headers={"Authorization": f"Bearer {user_tok}"},
             json={"message": "V2_CHAT_READ"},
             timeout=10.0,
         )
         assert busy.status_code == 429, (
-            f"Expected 429 chat_busy, got {busy.status_code}: {busy.text}"
+            f"Expected 429 on slot exhaustion, got {busy.status_code}: {busy.text}"
         )
-        assert busy.json().get("error", {}).get("code") == "chat_busy", busy.text
     finally:
         provider.hold_release.set()
         t.join(timeout=15.0)
@@ -867,6 +932,9 @@ def run(args: argparse.Namespace) -> None:
             if k in os.environ
         }
         assertion_secret = secrets.token_urlsafe(32)
+        rag_webhook_secret = secrets.token_urlsafe(32)
+        mcp_mint_secret = secrets.token_urlsafe(32)
+        internal_message_secret = secrets.token_urlsafe(32)
         jwt_secret = secrets.token_urlsafe(32)
         blog_base = f"http://127.0.0.1:{RUST_PORT}"
         agent_base = f"http://127.0.0.1:{AGENT_PORT}"
@@ -877,6 +945,9 @@ def run(args: argparse.Namespace) -> None:
             "BLOG_PORT": str(RUST_PORT),
             "JWT_SECRET": jwt_secret,
             "AGENT_ASSERTION_SECRET": assertion_secret,
+            "RAG_WEBHOOK_SECRET": rag_webhook_secret,
+            "MCP_MINT_SECRET": mcp_mint_secret,
+            "INTERNAL_MESSAGE_SECRET": internal_message_secret,
             "BLOG_DELEGATION_SECRET": secrets.token_urlsafe(32),
             "AGENT_INTERNAL_BASE": agent_base,
             "AGENT_URL": f"{agent_base}/chat",
@@ -895,12 +966,15 @@ def run(args: argparse.Namespace) -> None:
             "OPENAI_BASE_URL": f"http://127.0.0.1:{provider.server_port}/v1",
             "LLM_ENABLE_THINKING": "false",
             "AGENT_ASSERTION_SECRET": assertion_secret,
+            "RAG_WEBHOOK_SECRET": rag_webhook_secret,
+            "MCP_MINT_SECRET": mcp_mint_secret,
+            "INTERNAL_MESSAGE_SECRET": internal_message_secret,
             "CHECKPOINT_DSN": agent_dsn,
             "AGENT_MAX_CONCURRENT": "1",
             "AGENT_STREAM_IDLE_TIMEOUT": "15",
             "AGENT_STREAM_TOTAL_TIMEOUT": "45",
-            "BLOG_API_BASE": f"{blog_base}/api/public",
-            "BLOG_INTERNAL_API_BASE": f"{blog_base}/api/public",
+            "BLOG_API_BASE": f"{blog_base}/api/v1/public",
+            "BLOG_INTERNAL_API_BASE": f"{blog_base}/api/v1/public",
             "AGENT_ADMIN_BASE": blog_base,
             "IOT_ENABLED": "0",
             "RAG_HYBRID_ENABLED": "0",
@@ -925,7 +999,7 @@ def run(args: argparse.Namespace) -> None:
         with httpx.Client(trust_env=False, timeout=20.0) as client:
             _verify_chat_and_hitl(client, blog_base, blog_dsn, user_tok, admin_tok, draft_id)
             _verify_admin_idempotency_and_webhook(
-                client, blog_base, agent_base, user_tok, admin_tok, assertion_secret
+                client, blog_base, agent_base, user_tok, admin_tok, rag_webhook_secret
             )
             _verify_gallery_management(client, blog_base, blog_dsn, user_tok, admin_tok, draft_id)
             _verify_backpressure_and_traces(
@@ -935,11 +1009,11 @@ def run(args: argparse.Namespace) -> None:
         summary = {
             "status": "passed",
             "contracts": [
-                "v1_chat_stream_and_persistence",
-                "v1_chat_approval_hitl_approve_reject",
+                "v1_chat_runs_and_persistence",
+                "v1_chat_runs_hitl_approve_reject",
                 "v1_admin_diagnostics_reports_rbac",
                 "v1_idempotency_replay_and_409",
-                "v2_chat_slots_429_zero_leak",
+                "chat_slots_429_zero_leak",
                 "v1_rag_hmac_webhook",
                 "v1_admin_article_draft_edit",
                 "v1_admin_gallery_management",

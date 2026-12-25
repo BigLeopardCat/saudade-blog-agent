@@ -1,7 +1,7 @@
 [project]
 name = "saudade-agent"
 version = "1.0.0"
-description = "Saudade Blog Agent v2: native LangGraph state graph, 3-tier HITL, Hybrid RAG, and MCP extensions"
+description = "Saudade Blog Agent: native LangGraph state graph, 3-tier HITL, Hybrid RAG, and MCP extensions"
 readme = "README.md"
 # Runtime, tooling and CI target Python 3.12.
 requires-python = ">=3.12"
@@ -9,7 +9,7 @@ license = "MIT"
 authors = [{ name = "BigLeopardCat", email = "132721665+BigLeopardCat@users.noreply.github.com" }]
 keywords = ["llm", "agent", "langgraph", "rag", "chatbot", "fastapi"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",

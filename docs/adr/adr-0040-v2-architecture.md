@@ -1,6 +1,6 @@
 # ADR-0040：Saudade v2 双端联动极简架构决策
 
-- **状态**：提议中（待用户确认）
+- **状态**：已落地主线（`v1.0.0`）；部分运行契约与单轨收敛由 [ADR-0041](adr-0041-v2.1-runtime-convergence.md) 细化
 - **日期**：2026-12-12
 - **取代**：v0.3 的 11 层 `AgentMiddleware` 叠层运行时、30 领域 `load_*` 动态工具加载器、Rust 侧平行 `*-actions/prepare` 专供接口
 

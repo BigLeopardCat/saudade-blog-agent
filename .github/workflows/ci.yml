@@ -1,4 +1,4 @@
-name: Eval Gate
+name: CI
 
 on:
   push:
@@ -19,32 +19,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  eval:
+  python:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: frontend/.node-version
-
-      - name: Install locked widget dependencies
-        working-directory: frontend
-        run: npm ci --ignore-scripts
-
-      - name: Widget types, reproducible artifacts & unit tests
-        working-directory: frontend
-        run: |
-          npm run typecheck
-          npm run check:generated
-          npm test
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
@@ -60,19 +45,47 @@ jobs:
             --select E,F,I,W,B,UP,SIM,ASYNC,C901,PLR0915 \
             --config 'lint.mccabe.max-complexity=12' \
             --config 'lint.pylint.max-statements=50' \
-            agent/v2 agent/scheduling mcp_servers eval/v2 tests/v2 scripts/ops/harvest_badcases.py scripts/ops/trace_to_eval.py
+            agent/version.py agent/v2 agent/scheduling mcp_servers eval/v2 tests/v2 scripts/ops/harvest_badcases.py scripts/ops/trace_to_eval.py
           uv run --frozen mypy --strict --explicit-package-bases \
-            --ignore-missing-imports agent/v2 agent/scheduling mcp_servers eval/v2 scripts/ops/harvest_badcases.py scripts/ops/trace_to_eval.py
+            --ignore-missing-imports agent/version.py agent/v2 agent/scheduling mcp_servers eval/v2 scripts/ops/harvest_badcases.py scripts/ops/trace_to_eval.py
 
-      - name: Offline golden harness, RAG metrics & doc link checks
+      - name: Offline behavior, RAG metrics & doc-link tests
         run: uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
+
+  widget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install widget build & test dependencies
+        run: npm ci --ignore-scripts
+
+      - name: TypeScript & generated bundle verification
+        run: |
+          npm run typecheck
+          npm run check:generated
+
+      - name: Widget unit tests
+        run: npm test
 
   live-eval:
     if: github.event_name == 'workflow_dispatch' && inputs.run_live_eval == true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
