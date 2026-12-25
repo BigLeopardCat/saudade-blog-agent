@@ -8,6 +8,7 @@
 | [ADR-0041：v2.1 运行时收敛——Run 模型、单一状态真源与工具契约](adr-0041-v2.1-runtime-convergence.md) | **已落地主线（`v1.0.0`）**；Run 归属 Agent、Agent Protocol 子集、预编译 `create_agent`、工具按风险拆分、事件驱动单轨 RAG |
 | [ADR-0042：管理员常驻管家（Autonomous Steward）架构设计](adr-0042-autonomous-steward.md) | **部分落地（由 ADR-0043 修订）**；Watchdog/台账/记忆/提案池已落地，深度运营与规划迁至外部 MCP |
 | [ADR-0043：双面职责边界与非阻塞异步运营协作协议（Async Escalation Protocol）](adr-0043-async-operator-escalation-and-dual-plane-boundary.md) | **已采纳（Phase 1 & Phase 2 V1 已落地）**；站内 Data Plane 与外部 MCP Control Plane 分工、共享 `steward_memory`、非阻塞异步升级与四层硬限流 |
+| [ADR-0044：结构化业务 Playbook 知识库与任务级微聚光灯引导（Micro-Tour Guidance）](adr-0044-business-playbook-and-micro-tour-guidance.md) | **已采纳（Phase 1–3 已落地）**；四类知识单一真源边界、`browse_site(resource='kb')` 业务 SOP 检索与 `kind='task'` 按需微聚光灯引导 |
 
 当前主线架构与实现契约见 [ADR-0040](adr-0040-v2-architecture.md)、[ADR-0041](adr-0041-v2.1-runtime-convergence.md)、[ADR-0043](adr-0043-async-operator-escalation-and-dual-plane-boundary.md)、[代码导读](../code-reading.md)、
 [身份与写入](../identity-and-permissions.md)、[RAG](../rag-design.md)和[后台计划](../scheduling.md)。

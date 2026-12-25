@@ -129,6 +129,8 @@ class Settings(BaseSettings):
     blog_internal_api_base: str = ""
     # Optional runtime JSON manifest for interactive site tours & what's-new updates.
     site_tours_file: str = ""
+    # Optional runtime JSON business playbook (domain rules + agent SOP + micro-tour links).
+    business_playbook_file: str = ""
 
     # Optional vector retrieval configuration.
     # Changing embedding space requires rebuilding stored vectors.

@@ -1,0 +1,137 @@
+{
+  "version": "2026.12.25",
+  "entries": [
+    {
+      "id": "site-navigation",
+      "domain": "general",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["怎么用", "功能", "逛逛", "导航", "有什么玩法", "搜索", "夜间模式", "主题", "樱花"],
+      "summary": "博客提供文章归档、分类、说说、河灯留言板、聚合搜索、昼夜主题/特效与帮助中心。",
+      "answer": "顶部导航栏可进入首页、归档、分类、说说、河灯留言板与帮助与支持；右上角支持全站聚合搜索、氛围特效和昼夜切换。",
+      "agent_sop": "若用户明确要求切主题/特效/跳转，直接调 page_action；若只是问网站怎么用，简明答复并询问是否开启 onboarding-visitor（访客）或 onboarding-user（登录用户）聚光灯导览。",
+      "tour_id": "onboarding-visitor",
+      "related_route": "/"
+    },
+    {
+      "id": "private-notices",
+      "domain": "account",
+      "audience": ["user", "admin"],
+      "triggers": ["通知", "私密通知", "红点", "密钥在哪", "未读通知", "公告和通知", "AI不可读"],
+      "summary": "有未读通知或站内信时右上角头像亮红点；私密通知内容受 AI 不可读保护。",
+      "answer": "右上角头像亮红点表示有未读通知或站内信，悬停点「设置」进入个人中心「公告和通知」查收。带「私密（内容AI不可读）」标签的通知（如远程桌面密钥）仅用户本人可展开阅读。",
+      "agent_sop": "可调 my_inbox 查看通知标题与未读数，切勿编造或宣称读取私密通知正文；若用户不知道在哪里看，询问是否打开 task-uc-notices 微聚光灯直达「公告和通知」。",
+      "tour_id": "task-uc-notices",
+      "related_route": "/"
+    },
+    {
+      "id": "quota-reset",
+      "domain": "account",
+      "audience": ["user", "admin"],
+      "triggers": ["对话额度", "额度", "没次数了", "额度用完", "重置额度", "申请额度"],
+      "summary": "登录用户享有每日 AI 对话额度，用完可在个人中心申请重置或由助手代申。",
+      "answer": "在右上角头像 → 设置 → 个人中心「对话额度」可查看当日余量并提交重置申请，站长批准后立即恢复。",
+      "agent_sop": "若用户直接要求申请重置且说明理由，调 my_action(action='apply_quota') 代办；若只是询问如何查看/申请，简答并询问是否代办或开启 task-uc-quota 微聚光灯。",
+      "tour_id": "task-uc-quota",
+      "related_route": "/"
+    },
+    {
+      "id": "mailbox",
+      "domain": "account",
+      "audience": ["user", "admin"],
+      "triggers": ["站内信", "私信", "收件箱", "发件箱", "草稿箱", "写信", "信箱"],
+      "summary": "个人中心「站内信箱」支持收发私信、保存草稿及私密信件保护。",
+      "answer": "从右上角头像 → 设置进入个人中心「站内信箱」，即可查看收件箱、发件箱、草稿箱或撰写新站内信；私密信件同样 AI 不可读。",
+      "agent_sop": "查询未读与列表可调 my_inbox；若用户问在哪看或怎么发站内信，简答并询问是否打开 task-uc-mailbox 微聚光灯带路。",
+      "tour_id": "task-uc-mailbox",
+      "related_route": "/"
+    },
+    {
+      "id": "support-tickets",
+      "domain": "support",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["帮助与支持", "客服", "工单", "提交工单", "反馈", "常见问题", "FAQ", "报错"],
+      "summary": "「帮助与支持」汇总自助 FAQ、工具下载与私有工单提交与评分追踪。",
+      "answer": "点击顶部「帮助与支持」（/support）可搜索常见问题与工具下载指引；登录用户可在页内发起私有工单并在解决后打分。",
+      "agent_sop": "先查 browse_site(resource='faq') 尝试自助解答；登录用户需人工介入时可用 my_support 建工单，若用户问入口怎么用则询问是否开启 task-submit-ticket 微聚光灯。",
+      "tour_id": "task-submit-ticket",
+      "related_route": "/support"
+    },
+    {
+      "id": "extension-services",
+      "domain": "support",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["远程桌面", "密钥", "rustdesk", "扩展服务", "headscale", "申请密钥", "中转"],
+      "summary": "站内扩展服务（如远程桌面密钥）通过帮助中心 FAQ 与带 category 的私有工单办理。",
+      "answer": "请先在「帮助与支持」常见问题中查看对应服务的客户端下载与申请条件，登录用户可直接在条目下点击「发起此类工单」或让泠月喵带 category 代建工单，管理员批准后结果会通过私密通知下发。",
+      "agent_sop": "务必先调 browse_site(resource='faq') 读取最新扩展条款与 category，再按需用 my_support 透传 category 建工单；完成后记得调 my_support(action='prompt_feedback')。需要带路可提供 task-submit-ticket。",
+      "tour_id": "task-submit-ticket",
+      "related_route": "/support"
+    },
+    {
+      "id": "fishing-game",
+      "domain": "fun",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["钓鱼", "鱼饵", "螃蟹", "排行榜", "鱼篓", "小游戏", "抢鱼", "空军"],
+      "summary": "看板娘侧栏鱼钩可启动「陪泠月喵钓鱼抢鱼」，含 QTE、螃蟹复仇、图鉴与三榜。",
+      "answer": "点看板娘侧栏鱼钩图标（或让泠月喵直接打开）即可垂钓：咬钩后按方向键+空格提竿，泠月喵会飞扑抢鱼（10% 失手进你鱼篓），钓到大螃蟹会夹哭她甩回 0–3 条私房鱼；登录玩家每日刷新 20 鱼饵（上限 25）并参与全站三榜。",
+      "agent_sop": "用户想玩时调 page_action(action='fishing', target='open')；查战绩调 my_activity(kind='fishing')；向你撒娇讨鱼饵时可自主决定是否调 my_action(action='grant_fishing_bait', ids=[1~25]) 赏赐。",
+      "tour_id": "whats-new-latest",
+      "related_route": "/"
+    },
+    {
+      "id": "guided-tours",
+      "domain": "general",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["新功能", "更新了什么", "上新", "导览", "教程", "指南", "说明书"],
+      "summary": "站点支持交互式聚光灯导览与最新上新巡览，可随时从指南针图标或对话框启动。",
+      "answer": "点看板娘侧栏指南针图标，或在对话框直接告诉我「带我逛逛 / 看新功能」，本喵就能打聚光灯高亮带你体验站点功能。",
+      "agent_sop": "先调 browse_site(resource='tours') 获取最新上新清单向用户介绍并询问想看哪套，用户同意后调 page_action(action='tour', target='<tour_id>') 启动。",
+      "tour_id": "whats-new-latest",
+      "related_route": "/"
+    },
+    {
+      "id": "admin-shortcut",
+      "domain": "admin",
+      "audience": ["admin"],
+      "triggers": ["进后台", "进入后台", "管理后台", "快捷键", "双击头像", "后台入口"],
+      "summary": "管理员可在前台双击右上角头像一键进入管理后台，无需额外菜单按钮。",
+      "answer": "管理员在前台任意页面直接双击右上角头像，或在个人中心点进后台，即可一键跳转到 /dashboard；后台侧栏平时折叠，鼠标悬浮自动展开。",
+      "agent_sop": "若管理员要求立即前往，调 page_action(action='navigate', target='/dashboard')；若只是问入口或想熟悉后台，说明双击头像技巧并询问是否开启 onboarding-admin。",
+      "tour_id": "onboarding-admin",
+      "related_route": "/dashboard"
+    },
+    {
+      "id": "admin-articles",
+      "domain": "admin",
+      "audience": ["admin"],
+      "triggers": ["写文章", "新建文章", "编辑文章", "置顶", "分类管理", "标签管理", "笔记"],
+      "summary": "管理后台「笔记」集中管理 Markdown 文章、置顶与分类标签，也可由助手协助起草。",
+      "answer": "在 /dashboard 侧栏点「笔记」可新建/编辑 Markdown 文章、设封面与置顶，并维护全站分类和标签。",
+      "agent_sop": "管理员明确要改稿/发布/管理分类标签时可直接调 admin_manage_article / admin_edit_article / admin_manage_taxonomy（删除需确认）；若询问后台怎么操作，简答并询问是否打开 task-admin-write 微聚光灯。",
+      "tour_id": "task-admin-write",
+      "related_route": "/dashboard"
+    },
+    {
+      "id": "admin-support-approval",
+      "domain": "admin",
+      "audience": ["admin"],
+      "triggers": ["审批工单", "批准工单", "工单审核", "后台工单", "客服工作台", "驳回工单"],
+      "summary": "后台「帮助与支持」工作台处理用户咨询与扩展业务批准/驳回并自动发私密通知。",
+      "answer": "在 /dashboard 侧栏最下方进入「帮助与支持」工作台：普通工单可回复并标记已解决；扩展类申请支持「批准通过 / 驳回」，批准后自动触发履约并推送私密通知。",
+      "agent_sop": "管理员明确要求处理指定工单时可调 admin_moderate(target='support_case')；若询问流程或位置，简答并询问是否启动 task-admin-support 微聚光灯。",
+      "tour_id": "task-admin-support",
+      "related_route": "/dashboard"
+    },
+    {
+      "id": "admin-moderation",
+      "domain": "admin",
+      "audience": ["admin"],
+      "triggers": ["评论审核", "审核评论", "额度审批", "用户管理", "冻结", "禁言", "数据板"],
+      "summary": "后台「用户管理」统一审核评论、处理额度申请与账号风控；「数据板」查看统计报表。",
+      "answer": "在 /dashboard「用户管理」可审核待审评论、批复对话额度重置申请及调整账号状态；「数据板」汇总阅读趋势、互动与工单报表。",
+      "agent_sop": "常规评论审核/额度审批可调 admin_moderate；冻结/禁言/删记录等高危操作必须通过对应 Tier 2 工具弹人工确认卡，勿擅自绕过。需要熟悉后台可提供 onboarding-admin。",
+      "tour_id": "onboarding-admin",
+      "related_route": "/dashboard"
+    }
+  ]
+}

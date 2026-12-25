@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
 from agent.v2.state import Role
+from agent.v2.tools.playbook import search_business_playbook
 from config.settings import settings
 
 # Short articles fit directly into one tool result; longer ones default to outline + section reads.
@@ -157,13 +158,17 @@ class ReadArticleArgs(BaseModel):
 
 class BrowseSiteArgs(BaseModel):
     resource: Literal[
-        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours"
+        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours", "kb"
     ] = Field(
         default="all",
         description=(
-            "查看站点信息：all、about、taxonomy、announcements、talks、guestbook、"
-            "faq（常见问题）或 tours（站点新功能动态与交互式导览清单）。"
+            "站点信息：all/about/taxonomy/announcements/talks/guestbook、"
+            "faq（常见问题）、tours（新功能与导览）、kb（业务规则/SOP/微导览）。"
         ),
+    )
+    query: str = Field(
+        default="",
+        description="resource='kb' 时的业务检索关键词（如：额度、私密通知、工单、进后台）。",
     )
     limit: int = Field(default=8, ge=1, le=20, description="每种动态返回的条数。")
 
@@ -631,6 +636,48 @@ _DEFAULT_TOUR_MANIFEST: dict[str, Any] = {
             "title": "最新功能巡览",
             "summary": "高亮展示本次上新的钓鱼抢鱼、交互式导览与帮助中心私密通知升级。",
         },
+        {
+            "id": "task-uc-notices",
+            "kind": "task",
+            "audience": ["user", "admin"],
+            "title": "查看公告与私密通知",
+            "summary": "2 步直达个人中心「公告和通知」查看未读与私密通知。",
+        },
+        {
+            "id": "task-uc-quota",
+            "kind": "task",
+            "audience": ["user", "admin"],
+            "title": "查看与申请重置对话额度",
+            "summary": "2 步直达个人中心「对话额度」查看余额并申请重置。",
+        },
+        {
+            "id": "task-uc-mailbox",
+            "kind": "task",
+            "audience": ["user", "admin"],
+            "title": "收发站内信箱",
+            "summary": "2 步直达个人中心「站内信箱」查看收件箱与写信。",
+        },
+        {
+            "id": "task-submit-ticket",
+            "kind": "task",
+            "audience": ["visitor", "user", "admin"],
+            "title": "查 FAQ 与发起私有工单",
+            "summary": "2 步进入「帮助与支持」筛选 FAQ 或提交私有工单。",
+        },
+        {
+            "id": "task-admin-write",
+            "kind": "task",
+            "audience": ["admin"],
+            "title": "后台新建与管理文章",
+            "summary": "2 步进入后台「笔记」新建/编辑文章与分类标签。",
+        },
+        {
+            "id": "task-admin-support",
+            "kind": "task",
+            "audience": ["admin"],
+            "title": "后台审核工单与扩展申请",
+            "summary": "2 步进入后台「帮助与支持」工单审批台。",
+        },
     ],
 }
 
@@ -760,12 +807,15 @@ async def _run_browse_site(
     client: BlogV1Client,
     *,
     resource: Literal[
-        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours"
+        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours", "kb"
     ] = "all",
+    query: str = "",
     limit: int = 8,
     role: Role = Role.VISITOR,
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource == "kb":
+        return search_business_playbook(query, role=role)
     if resource == "tours":
         return _format_tours_guide(role)
     if resource == "faq":
@@ -953,12 +1003,13 @@ def build_public_tools(
     async def browse_site(
         config: RunnableConfig,
         resource: Literal[
-            "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours"
+            "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours", "kb"
         ] = "all",
+        query: str = "",
         limit: int = 8,
     ) -> str:
         return await _run_browse_site(
-            client, resource=resource, limit=limit, role=role, config=config
+            client, resource=resource, query=query, limit=limit, role=role, config=config
         )
 
     async def page_action(
@@ -978,7 +1029,8 @@ def build_public_tools(
 
     available_routes = _describe_available_routes(is_admin=is_admin, iot_enabled=resolved_iot)
     browse_desc = (
-        "查看博客介绍、分类标签、公告、说说、留言、常见问题（faq）或站点新功能与互动导览（tours）。"
+        "查站点介绍、分类标签、公告、说说、留言、faq、tours（新功能导览）"
+        "或 kb（业务规则/SOP/微导览）。"
     )
     if extension_catalog.strip():
         browse_desc += (
