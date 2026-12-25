@@ -200,10 +200,20 @@ class Settings(BaseSettings):
 
     # Dedicated Blog Management MCP API (for Gemini CLI / Antigravity / remote MCP clients).
     # Fail-closed when mcp_blog_api_token is empty; never exposes shell or code-edit tools.
+    public_base_url: str = ""
+    trusted_proxy_cidrs: str = "127.0.0.1/32,::1/128"
+    rag_webhook_secret: str = ""
+    mcp_mint_secret: str = ""
+    internal_message_secret: str = ""
     mcp_blog_api_token: str = ""
+    mcp_oauth_signing_secret: str = ""
+    mcp_oauth_allowed_redirect_hosts: str = (
+        "gemini.google.com,aistudio.google.com,vertexaisearch.cloud.google.com,"
+        "claude.ai,chatgpt.com,localhost,127.0.0.1"
+    )
     mcp_blog_admin_uid: int = Field(default=1, ge=1)
-    mcp_blog_allow_destructive: bool = True
-    mcp_blog_policy: Literal["readonly", "standard", "full"] = "full"
+    mcp_blog_allow_destructive: bool = False
+    mcp_blog_policy: Literal["read_only", "readonly", "standard", "full"] = "read_only"
 
     # Background S4 incremental RAG sync & 0-token health watchdog.
     rag_incremental_enabled: bool = True

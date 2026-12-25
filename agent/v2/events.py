@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS agent_event_cursor (
 def _internal_token() -> str:
     return (
         os.environ.get("RAG_WEBHOOK_SECRET", "").strip()
-        or settings.agent_assertion_secret.strip()
+        or settings.rag_webhook_secret.strip()
     )
 
 

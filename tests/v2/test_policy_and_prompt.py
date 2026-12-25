@@ -72,11 +72,19 @@ def test_three_tier_risk_classification() -> None:
     )
     assert (
         classify_risk("admin_manage_account", {"action": "mute", "user_id": 9})
-        is RiskTier.TIER_1_LOW_WRITE
+        is RiskTier.TIER_2_HIGH_WRITE
     )
     assert (
         classify_risk("admin_manage_account", {"action": "freeze", "user_id": 9})
-        is RiskTier.TIER_1_LOW_WRITE
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    assert (
+        classify_risk("admin_sanction_account", {"action": "mute", "user_id": 9})
+        is RiskTier.TIER_2_HIGH_WRITE
+    )
+    assert (
+        classify_risk("admin_sanction_account", {"action": "freeze", "user_id": 9})
+        is RiskTier.TIER_2_HIGH_WRITE
     )
     assert (
         classify_risk("admin_manage_account", {"action": "set_role", "user_id": 9, "role": "admin"})

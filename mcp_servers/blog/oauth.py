@@ -1,11 +1,10 @@
 """Lightweight MCP OAuth 2.1 Authorization Server & Discovery (RFC 9728 / 8414 / 7591).
 
-Enables Gemini Web & Mobile App ("Connected Apps" -> "Add a custom app") and other
-OAuth-only MCP hosts to connect to `https://saudade.site/mcp` securely:
+Enables OAuth-only MCP hosts to connect to `/mcp` securely:
 - Authorization requires the owner's `MCP_BLOG_API_TOKEN` as the admin passkey.
-- Access & refresh tokens are HMAC-SHA256 signed with `MCP_BLOG_API_TOKEN`, so rotating
-  `MCP_BLOG_API_TOKEN` immediately revokes all static and OAuth credentials at once.
-- Supports PKCE `S256`, Dynamic Client Registration, and `refresh_token` rotation.
+- Access & refresh tokens are HMAC-SHA256 signed with dedicated `MCP_OAUTH_SIGNING_SECRET`.
+- Enforces PKCE `S256`, redirect URI allowlisting + DCR client binding, CSRF/Origin checks,
+  passkey rate limiting, and one-time refresh-token rotation with revocation.
 """
 
 from __future__ import annotations
@@ -14,12 +13,13 @@ import base64
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -31,7 +31,14 @@ mcp_oauth_router = APIRouter(tags=["mcp-oauth"])
 _ACCESS_TTL_S = 3600
 _REFRESH_TTL_S = 30 * 86400
 _CODE_TTL_S = 180
+_CSRF_TTL_S = 600
 _MAX_PENDING_CODES = 128
+_MAX_REGISTERED_CLIENTS = 256
+_MAX_CSRF_TOKENS = 256
+_MAX_REVOKED_JTIS = 1024
+_PASSKEY_WINDOW_S = 300.0
+_PASSKEY_MAX_FAILURES = 5
+_CSRF_COOKIE_NAME = "mcp_oauth_csrf"
 
 
 @dataclass
@@ -45,22 +52,88 @@ class _AuthCode:
 
 
 _PENDING_CODES: dict[str, _AuthCode] = {}
+_REGISTERED_CLIENTS: dict[str, tuple[str, ...]] = {}
+_CSRF_TOKENS: dict[str, float] = {}
+_REVOKED_REFRESH_JTIS: dict[str, float] = {}
+_PASSKEY_FAILURES: dict[str, list[float]] = {}
 
 
-def _secret() -> str:
+def reset_oauth_state() -> None:
+    """Clear in-memory OAuth state (intended for unit test isolation)."""
+    _PENDING_CODES.clear()
+    _REGISTERED_CLIENTS.clear()
+    _CSRF_TOKENS.clear()
+    _REVOKED_REFRESH_JTIS.clear()
+    _PASSKEY_FAILURES.clear()
+
+
+def _passkey_secret() -> str:
     return (settings.mcp_blog_api_token or "").strip()
 
 
+def _signing_secret() -> str:
+    return (settings.mcp_oauth_signing_secret or "").strip()
+
+
+def _oauth_enabled() -> bool:
+    return bool(_passkey_secret() and _signing_secret())
+
+
+def _is_trusted_proxy(client_host: str) -> bool:
+    if not client_host:
+        return False
+    try:
+        addr = ipaddress.ip_address(client_host.strip())
+    except ValueError:
+        return False
+    raw = (settings.trusted_proxy_cidrs or "").strip()
+    for entry in raw.split(","):
+        cidr = entry.strip()
+        if not cidr:
+            continue
+        try:
+            if addr in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _client_ip(request: Request) -> str:
+    peer = request.client.host if request.client and request.client.host else ""
+    if _is_trusted_proxy(peer):
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+    return peer or "unknown"
+
+
 def request_origin(request: Request) -> str:
-    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[
-        0
-    ].strip()
-    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(
-        ","
-    )[0].strip()
+    explicit = (settings.public_base_url or "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    peer = request.client.host if request.client and request.client.host else ""
+    if _is_trusted_proxy(peer):
+        proto = (
+            (request.headers.get("x-forwarded-proto") or request.url.scheme or "https")
+            .split(",")[0]
+            .strip()
+        )
+        host = (
+            (request.headers.get("x-forwarded-host") or request.headers.get("host") or "")
+            .split(",")[0]
+            .strip()
+        )
+        if host:
+            return f"{proto}://{host}".rstrip("/")
+    scheme = request.url.scheme or "https"
+    host = (request.headers.get("host") or request.url.netloc or "").strip()
     if not host:
         return "https://saudade.site"
-    return f"{proto}://{host}".rstrip("/")
+    return f"{scheme}://{host}".rstrip("/")
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -113,16 +186,38 @@ def _verify_signed_token(token: str, *, prefix: str, secret: str) -> dict[str, A
 
 def verify_oauth_access_token(token: str, *, secret: str | None = None) -> bool:
     """Return True if `token` is a valid, unexpired OAuth access token for the Blog MCP API."""
-    key = (secret if secret is not None else _secret()).strip()
+    key = (secret if secret is not None else _signing_secret()).strip()
     claims = _verify_signed_token(token, prefix="saudade_oa_", secret=key)
     return claims is not None and claims.get("typ") == "access"
 
 
+def _allowed_redirect_hosts() -> set[str]:
+    raw = (settings.mcp_oauth_allowed_redirect_hosts or "").strip()
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
 def _is_valid_redirect_uri(uri: str) -> bool:
-    parts = urlsplit(uri.strip())
-    if parts.scheme == "https" and bool(parts.netloc):
+    cleaned = uri.strip()
+    if not cleaned:
+        return False
+    parts = urlsplit(cleaned)
+    if parts.username or parts.password or parts.fragment:
+        return False
+    host = (parts.hostname or "").lower()
+    if not host or host not in _allowed_redirect_hosts():
+        return False
+    if parts.scheme == "https":
         return True
-    return parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1"}
+    return parts.scheme == "http" and host in {"localhost", "127.0.0.1"}
+
+
+def _is_registered_redirect(client_id: str, redirect_uri: str) -> bool:
+    if not client_id or not _is_valid_redirect_uri(redirect_uri):
+        return False
+    registered = _REGISTERED_CLIENTS.get(client_id)
+    if registered is None:
+        return False
+    return redirect_uri in registered
 
 
 def _prune_codes() -> None:
@@ -131,8 +226,54 @@ def _prune_codes() -> None:
     for k in expired:
         _PENDING_CODES.pop(k, None)
     while len(_PENDING_CODES) >= _MAX_PENDING_CODES:
-        oldest = next(iter(_PENDING_CODES))
-        _PENDING_CODES.pop(oldest, None)
+        _PENDING_CODES.pop(next(iter(_PENDING_CODES)), None)
+
+
+def _issue_csrf_token() -> str:
+    now = time.monotonic()
+    for k in [k for k, exp in _CSRF_TOKENS.items() if exp <= now]:
+        _CSRF_TOKENS.pop(k, None)
+    while len(_CSRF_TOKENS) >= _MAX_CSRF_TOKENS:
+        _CSRF_TOKENS.pop(next(iter(_CSRF_TOKENS)), None)
+    token = secrets.token_urlsafe(24)
+    _CSRF_TOKENS[token] = now + _CSRF_TTL_S
+    return token
+
+
+def _verify_csrf_and_origin(request: Request, form_csrf: str) -> bool:
+    origin_hdr = (request.headers.get("origin") or "").strip().rstrip("/")
+    if origin_hdr and origin_hdr != request_origin(request):
+        return False
+    cookie_csrf = (request.cookies.get(_CSRF_COOKIE_NAME) or "").strip()
+    if not form_csrf or not cookie_csrf or not hmac.compare_digest(form_csrf, cookie_csrf):
+        return False
+    exp = _CSRF_TOKENS.get(form_csrf)
+    return exp is not None and exp > time.monotonic()
+
+
+def _check_passkey_rate_limit(ip: str) -> bool:
+    now = time.monotonic()
+    attempts = [ts for ts in _PASSKEY_FAILURES.get(ip, []) if now - ts < _PASSKEY_WINDOW_S]
+    if attempts:
+        _PASSKEY_FAILURES[ip] = attempts
+    else:
+        _PASSKEY_FAILURES.pop(ip, None)
+    return len(attempts) < _PASSKEY_MAX_FAILURES
+
+
+def _record_passkey_failure(ip: str) -> None:
+    now = time.monotonic()
+    attempts = [ts for ts in _PASSKEY_FAILURES.get(ip, []) if now - ts < _PASSKEY_WINDOW_S]
+    attempts.append(now)
+    _PASSKEY_FAILURES[ip] = attempts
+
+
+def _prune_revoked_jtis() -> None:
+    now = time.time()
+    for k in [k for k, exp in _REVOKED_REFRESH_JTIS.items() if exp <= now]:
+        _REVOKED_REFRESH_JTIS.pop(k, None)
+    while len(_REVOKED_REFRESH_JTIS) >= _MAX_REVOKED_JTIS:
+        _REVOKED_REFRESH_JTIS.pop(next(iter(_REVOKED_REFRESH_JTIS)), None)
 
 
 def _issue_token_pair(client_id: str, scope: str, secret: str) -> dict[str, Any]:
@@ -155,6 +296,7 @@ def _issue_token_pair(client_id: str, scope: str, secret: str) -> dict[str, Any]
             "sub": "blog-admin",
             "cid": client_id,
             "scp": scope,
+            "jti": secrets.token_hex(16),
             "exp": now + _REFRESH_TTL_S,
         },
         secret,
@@ -169,14 +311,12 @@ def _issue_token_pair(client_id: str, scope: str, secret: str) -> dict[str, Any]
 
 
 def _verify_pkce(code_verifier: str, expected_challenge: str, method: str) -> bool:
-    if not expected_challenge:
-        return True
-    if not code_verifier:
+    if not expected_challenge or not code_verifier:
         return False
-    if method.upper() == "S256":
-        computed = _b64u_encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
-        return hmac.compare_digest(computed, expected_challenge)
-    return False
+    if method.upper() != "S256":
+        return False
+    computed = _b64u_encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
+    return hmac.compare_digest(computed, expected_challenge)
 
 
 def _render_authorize_html(
@@ -187,6 +327,7 @@ def _render_authorize_html(
     scope: str,
     code_challenge: str,
     code_challenge_method: str,
+    csrf_token: str,
     error_message: str = "",
 ) -> str:
     host = html.escape(urlsplit(redirect_uri).netloc or redirect_uri)
@@ -204,6 +345,7 @@ def _render_authorize_html(
             ("scope", scope),
             ("code_challenge", code_challenge),
             ("code_challenge_method", code_challenge_method),
+            ("csrf_token", csrf_token),
         )
     )
     esc_cid = html.escape(client_id[:48])
@@ -233,10 +375,21 @@ def _render_authorize_html(
         f"<p>权限范围：<code>{esc_scope}</code>（纯 API 博客管理，不含代码/Shell 权限）。</p>"
         f'{err_html}<form method="post" action="/mcp/oauth/authorize">{hidden}'
         '<label style="font-size:13px;font-weight:600">'
-        "管理员授权口令（MCP_BLOG_API_TOKEN）</label>"
+        "管理员授权口令</label>"
         '<input type="password" name="passkey" required autocomplete="current-password" '
-        'placeholder="粘贴服务器 MCP_BLOG_API_TOKEN">'
+        'placeholder="输入管理员授权口令">'
         '<button type="submit">确认批准接入</button></form></div></body></html>'
+    )
+
+
+def _set_csrf_cookie(response: HTMLResponse, csrf_token: str, request: Request) -> None:
+    response.set_cookie(
+        key=_CSRF_COOKIE_NAME,
+        value=csrf_token,
+        max_age=_CSRF_TTL_S,
+        httponly=True,
+        samesite="lax",
+        secure=request_origin(request).startswith("https://"),
     )
 
 
@@ -259,7 +412,7 @@ async def oauth_protected_resource(request: Request) -> JSONResponse:
 @mcp_oauth_router.get("/.well-known/oauth-authorization-server")
 @mcp_oauth_router.get("/.well-known/oauth-authorization-server/mcp")
 async def oauth_authorization_server(request: Request) -> JSONResponse:
-    """RFC 8414 Authorization Server Metadata for Gemini / MCP OAuth 2.1 clients."""
+    """RFC 8414 Authorization Server Metadata for MCP OAuth 2.1 clients."""
     origin = request_origin(request)
     return JSONResponse(
         content={
@@ -284,7 +437,8 @@ async def oauth_authorization_server(request: Request) -> JSONResponse:
 @mcp_oauth_router.post("/mcp/oauth/register")
 async def oauth_register(request: Request) -> JSONResponse:
     """RFC 7591 Dynamic Client Registration for MCP OAuth clients."""
-    if not _secret():
+    signing = _signing_secret()
+    if not _oauth_enabled():
         return JSONResponse(status_code=503, content={"error": "server_error"})
     try:
         body: Any = await request.json()
@@ -303,6 +457,9 @@ async def oauth_register(request: Request) -> JSONResponse:
     client_name = str(body.get("client_name") or "mcp-client")[:80]
     auth_method = str(body.get("token_endpoint_auth_method") or "none")
     client_id = f"mcp_{secrets.token_hex(12)}"
+    while len(_REGISTERED_CLIENTS) >= _MAX_REGISTERED_CLIENTS:
+        _REGISTERED_CLIENTS.pop(next(iter(_REGISTERED_CLIENTS)), None)
+    _REGISTERED_CLIENTS[client_id] = tuple(uris)
     resp: dict[str, Any] = {
         "client_id": client_id,
         "client_id_issued_at": int(time.time()),
@@ -314,7 +471,7 @@ async def oauth_register(request: Request) -> JSONResponse:
     }
     if auth_method != "none":
         resp["client_secret"] = _b64u_encode(
-            hmac.new(_secret().encode("utf-8"), client_id.encode("ascii"), hashlib.sha256).digest()
+            hmac.new(signing.encode("utf-8"), client_id.encode("ascii"), hashlib.sha256).digest()
         )
         resp["client_secret_expires_at"] = 0
     return JSONResponse(status_code=201, content=resp, headers={"Cache-Control": "no-store"})
@@ -323,7 +480,7 @@ async def oauth_register(request: Request) -> JSONResponse:
 @mcp_oauth_router.get("/mcp/oauth/authorize")
 async def oauth_authorize_get(request: Request) -> HTMLResponse:
     """Render owner approval page for OAuth 2.1 authorization_code flow."""
-    if not _secret():
+    if not _oauth_enabled():
         return HTMLResponse("Blog MCP OAuth is disabled.", status_code=503)
     qp = request.query_params
     response_type = (qp.get("response_type") or "").strip()
@@ -332,62 +489,87 @@ async def oauth_authorize_get(request: Request) -> HTMLResponse:
     state = (qp.get("state") or "").strip()
     scope = (qp.get("scope") or "blog:admin").strip() or "blog:admin"
     code_challenge = (qp.get("code_challenge") or "").strip()
-    code_challenge_method = (qp.get("code_challenge_method") or "S256").strip()
+    code_challenge_method = (qp.get("code_challenge_method") or "").strip()
 
-    if response_type != "code" or not client_id or not _is_valid_redirect_uri(redirect_uri):
+    if (
+        response_type != "code"
+        or not _is_registered_redirect(client_id, redirect_uri)
+        or not code_challenge
+        or code_challenge_method.upper() != "S256"
+    ):
         return HTMLResponse("无效的 OAuth 授权参数。", status_code=400)
+    csrf_token = _issue_csrf_token()
     page = _render_authorize_html(
         client_id=client_id,
         redirect_uri=redirect_uri,
         state=state,
         scope=scope,
         code_challenge=code_challenge,
-        code_challenge_method=code_challenge_method,
+        code_challenge_method="S256",
+        csrf_token=csrf_token,
     )
-    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+    resp = HTMLResponse(page, headers={"Cache-Control": "no-store"})
+    _set_csrf_cookie(resp, csrf_token, request)
+    return resp
 
 
 @mcp_oauth_router.post("/mcp/oauth/authorize", response_model=None)
 async def oauth_authorize_post(request: Request) -> HTMLResponse | RedirectResponse:
-    """Verify owner passkey (`MCP_BLOG_API_TOKEN`) and redirect with a one-time code."""
-    secret = _secret()
-    if not secret:
+    """Verify CSRF/Origin, owner passkey, and redirect with a one-time code."""
+    passkey_secret = _passkey_secret()
+    if not _oauth_enabled():
         return HTMLResponse("Blog MCP OAuth is disabled.", status_code=503)
     raw_body = (await request.body()).decode("utf-8", errors="replace")
-    from urllib.parse import parse_qs
-
     parsed = {k: v[0] for k, v in parse_qs(raw_body, keep_blank_values=True).items() if v}
     client_id = parsed.get("client_id", "").strip()
     redirect_uri = parsed.get("redirect_uri", "").strip()
     state = parsed.get("state", "").strip()
     scope = parsed.get("scope", "blog:admin").strip() or "blog:admin"
     code_challenge = parsed.get("code_challenge", "").strip()
-    code_challenge_method = parsed.get("code_challenge_method", "S256").strip()
+    code_challenge_method = parsed.get("code_challenge_method", "").strip()
+    csrf_token = parsed.get("csrf_token", "").strip()
     passkey = parsed.get("passkey", "").strip()
 
-    if not client_id or not _is_valid_redirect_uri(redirect_uri):
-        return HTMLResponse("无效的 OAuth 回调地址。", status_code=400)
-    if not passkey or not hmac.compare_digest(passkey, secret):
+    if not _verify_csrf_and_origin(request, csrf_token):
+        return HTMLResponse("无效的授权请求来源或 CSRF 校验失败。", status_code=403)
+    if (
+        not _is_registered_redirect(client_id, redirect_uri)
+        or not code_challenge
+        or code_challenge_method.upper() != "S256"
+    ):
+        return HTMLResponse("无效的 OAuth 授权参数。", status_code=400)
+
+    ip = _client_ip(request)
+    if not _check_passkey_rate_limit(ip):
+        return HTMLResponse("尝试次数过多，请稍后再试。", status_code=429)
+
+    if not passkey or not hmac.compare_digest(passkey, passkey_secret):
+        _record_passkey_failure(ip)
+        next_csrf = _issue_csrf_token()
+        _CSRF_TOKENS.pop(csrf_token, None)
         page = _render_authorize_html(
             client_id=client_id,
             redirect_uri=redirect_uri,
             state=state,
             scope=scope,
             code_challenge=code_challenge,
-            code_challenge_method=code_challenge_method,
-            error_message=(
-                "口令不正确，请核对 /etc/saudade/agent-runtime.env 中的 MCP_BLOG_API_TOKEN。"
-            ),
+            code_challenge_method="S256",
+            csrf_token=next_csrf,
+            error_message="口令不正确，请核对管理员授权口令后重试。",
         )
-        return HTMLResponse(page, status_code=401, headers={"Cache-Control": "no-store"})
+        resp = HTMLResponse(page, status_code=401, headers={"Cache-Control": "no-store"})
+        _set_csrf_cookie(resp, next_csrf, request)
+        return resp
 
+    _CSRF_TOKENS.pop(csrf_token, None)
+    _PASSKEY_FAILURES.pop(ip, None)
     _prune_codes()
     code = secrets.token_urlsafe(32)
     _PENDING_CODES[code] = _AuthCode(
         client_id=client_id,
         redirect_uri=redirect_uri,
         code_challenge=code_challenge,
-        code_challenge_method=code_challenge_method,
+        code_challenge_method="S256",
         scope=scope,
         expires_at=time.monotonic() + _CODE_TTL_S,
     )
@@ -406,8 +588,6 @@ async def _parse_token_params(request: Request) -> dict[str, str]:
         except ValueError:
             return {}
         return {str(k): str(v) for k, v in body.items()} if isinstance(body, dict) else {}
-    from urllib.parse import parse_qs
-
     raw = (await request.body()).decode("utf-8", errors="replace")
     return {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items() if v}
 
@@ -427,44 +607,59 @@ def _extract_basic_client_id(request: Request) -> str:
     return cid.strip() if sep else ""
 
 
+def _handle_code_grant(request: Request, params: dict[str, str], signing: str) -> JSONResponse:
+    code = params.get("code", "").strip()
+    redirect_uri = params.get("redirect_uri", "").strip()
+    code_verifier = params.get("code_verifier", "").strip()
+    client_id = params.get("client_id", "").strip() or _extract_basic_client_id(request)
+    entry = _PENDING_CODES.pop(code, None)
+    if entry is None or entry.expires_at <= time.monotonic():
+        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+    if not redirect_uri or redirect_uri != entry.redirect_uri:
+        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+    if not client_id or client_id != entry.client_id:
+        return JSONResponse(status_code=400, content={"error": "invalid_client"})
+    if not _verify_pkce(code_verifier, entry.code_challenge, entry.code_challenge_method):
+        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+    return JSONResponse(
+        content=_issue_token_pair(entry.client_id, entry.scope, signing),
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
+def _handle_refresh_grant(request: Request, params: dict[str, str], signing: str) -> JSONResponse:
+    rt = params.get("refresh_token", "").strip()
+    claims = _verify_signed_token(rt, prefix="saudade_or_", secret=signing)
+    if claims is None or claims.get("typ") != "refresh":
+        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+    jti = str(claims.get("jti") or "").strip()
+    if not jti:
+        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+    _prune_revoked_jtis()
+    if jti in _REVOKED_REFRESH_JTIS:
+        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+    cid = str(claims.get("cid") or "").strip()
+    req_cid = params.get("client_id", "").strip() or _extract_basic_client_id(request)
+    if req_cid and cid and req_cid != cid:
+        return JSONResponse(status_code=400, content={"error": "invalid_client"})
+    _REVOKED_REFRESH_JTIS[jti] = float(claims.get("exp") or (time.time() + _REFRESH_TTL_S))
+    scope = str(claims.get("scp") or "blog:admin")
+    return JSONResponse(
+        content=_issue_token_pair(cid or "mcp-client", scope, signing),
+        headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+    )
+
+
 @mcp_oauth_router.post("/mcp/oauth/token")
 async def oauth_token(request: Request) -> JSONResponse:
     """Exchange authorization_code (+PKCE) or refresh_token for HMAC-signed Bearer tokens."""
-    secret = _secret()
-    if not secret:
+    signing = _signing_secret()
+    if not _oauth_enabled():
         return JSONResponse(status_code=503, content={"error": "server_error"})
     params = await _parse_token_params(request)
     grant_type = params.get("grant_type", "").strip()
-
     if grant_type == "authorization_code":
-        code = params.get("code", "").strip()
-        redirect_uri = params.get("redirect_uri", "").strip()
-        code_verifier = params.get("code_verifier", "").strip()
-        client_id = params.get("client_id", "").strip() or _extract_basic_client_id(request)
-        entry = _PENDING_CODES.pop(code, None)
-        if entry is None or entry.expires_at <= time.monotonic():
-            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
-        if redirect_uri and redirect_uri != entry.redirect_uri:
-            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
-        if client_id and client_id != entry.client_id:
-            return JSONResponse(status_code=400, content={"error": "invalid_client"})
-        if not _verify_pkce(code_verifier, entry.code_challenge, entry.code_challenge_method):
-            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
-        return JSONResponse(
-            content=_issue_token_pair(entry.client_id, entry.scope, secret),
-            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
-        )
-
+        return _handle_code_grant(request, params, signing)
     if grant_type == "refresh_token":
-        rt = params.get("refresh_token", "").strip()
-        claims = _verify_signed_token(rt, prefix="saudade_or_", secret=secret)
-        if claims is None or claims.get("typ") != "refresh":
-            return JSONResponse(status_code=400, content={"error": "invalid_grant"})
-        cid = str(claims.get("cid") or "mcp-client")
-        scope = str(claims.get("scp") or "blog:admin")
-        return JSONResponse(
-            content=_issue_token_pair(cid, scope, secret),
-            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
-        )
-
+        return _handle_refresh_grant(request, params, signing)
     return JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})

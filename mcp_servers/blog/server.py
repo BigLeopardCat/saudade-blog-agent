@@ -56,7 +56,7 @@ SUPPORTED_PROTOCOLS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL = "2025-03-26"
 SERVER_INFO = {"name": "saudade-mcp-blog", "version": "2.2.0"}
 
-McpPolicy = Literal["readonly", "standard", "full"]
+McpPolicy = Literal["read_only", "readonly", "standard", "full"]
 
 _EXCLUDED_TOOLS = frozenset({
     "page_action",
@@ -272,16 +272,17 @@ class DelegationTokenProvider:
             self._secret
             if self._secret is not None
             else (
-                os.environ.get("RAG_WEBHOOK_SECRET", "").strip()
-                or settings.agent_assertion_secret.strip()
+                os.environ.get("MCP_MINT_SECRET", "").strip()
+                or settings.mcp_mint_secret.strip()
             )
         )
         if not secret:
-            raise RuntimeError("AGENT_ASSERTION_SECRET 未配置，无法签发后台委托令牌。")
+            raise RuntimeError("MCP_MINT_SECRET 未配置，无法签发后台委托令牌。")
         body = json.dumps(
             {"uid": self._admin_uid}, ensure_ascii=False, separators=(",", ":")
         ).encode("utf-8")
-        signature = sign_internal_body(body, secret=secret)
+        ts = str(int(time.time()))
+        signature = sign_internal_body(body, secret=secret, timestamp=ts)
         url = f"{self._base_url}/api/v1/internal/mcp/mint-delegation"
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(5.0),
@@ -293,6 +294,7 @@ class DelegationTokenProvider:
                 content=body,
                 headers={
                     "Content-Type": "application/json",
+                    "X-Internal-Timestamp": ts,
                     "X-Internal-Signature": signature,
                 },
             )
@@ -360,7 +362,7 @@ class BlogMcpServer:
     def _tool_allowed(self, name: str, risk: RiskTier) -> bool:
         if name in _EXCLUDED_TOOLS:
             return False
-        if self._policy == "readonly":
+        if self._policy in {"read_only", "readonly"}:
             return risk is RiskTier.TIER_0_READ
         if self._policy == "standard" and name in _HIGH_IMPACT_TOOLS:
             return False

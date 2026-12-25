@@ -41,7 +41,7 @@ def _verify_bearer(request: Request) -> JSONResponse | None:
         )
     provided = auth[len("Bearer ") :].strip()
     is_static = bool(provided) and hmac.compare_digest(provided, expected)
-    is_oauth = bool(provided) and verify_oauth_access_token(provided, secret=expected)
+    is_oauth = bool(provided) and verify_oauth_access_token(provided)
     if not (is_static or is_oauth):
         return JSONResponse(
             status_code=401,

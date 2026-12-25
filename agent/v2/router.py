@@ -154,7 +154,8 @@ async def v2_chat_approval(body: ApprovalResumeRequest, request: Request) -> Str
 async def v2_rag_webhook(request: Request) -> dict[str, object]:
     raw_body = await request.body()
     signature = request.headers.get("X-Internal-Signature") or ""
-    if not verify_signature(raw_body, signature):
+    timestamp = request.headers.get("X-Internal-Timestamp") or ""
+    if not verify_signature(raw_body, signature, timestamp_header=timestamp):
         raise HTTPException(status_code=401, detail="无效的内部同步签名")
     try:
         payload = RagWebhookEvent.model_validate_json(raw_body)

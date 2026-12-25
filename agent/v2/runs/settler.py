@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import json
 import logging
-import os
+import time
 from typing import Literal
 
 import httpx
@@ -23,16 +23,19 @@ _RETRY_DELAYS_S = (0.2, 0.5, 1.0)
 
 
 def _settlement_secret() -> str:
-    return (
-        os.environ.get("RAG_WEBHOOK_SECRET", "").strip()
-        or settings.agent_assertion_secret.strip()
-    )
+    return settings.agent_assertion_secret.strip()
 
 
-def sign_internal_body(body: bytes, *, secret: str | None = None) -> str:
-    """Compute `sha256=<hex>` matching Rust `rag_webhook::verify_internal_signature`."""
+def sign_internal_body(
+    body: bytes,
+    *,
+    secret: str | None = None,
+    timestamp: str | None = None,
+) -> str:
+    """Compute `sha256=<hex>` over `<timestamp>.<body>` (or raw `<body>` if timestamp omitted)."""
     key = (secret if secret is not None else _settlement_secret()).encode("utf-8")
-    digest = hmac.new(key, body, hashlib.sha256).hexdigest()
+    message = f"{timestamp.strip()}.".encode("ascii") + body if timestamp else body
+    digest = hmac.new(key, message, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
 
 
@@ -79,10 +82,12 @@ class HttpRunSettler:
             "reply": preview[:65536] if outcome == "commit" else "",
         }
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        signature = sign_internal_body(body, secret=secret)
+        ts = str(int(time.time()))
+        signature = sign_internal_body(body, secret=secret, timestamp=ts)
         url = f"{self._base_url}/api/v1/internal/runs/{run.run_id}/settle"
         headers = {
             "Content-Type": "application/json",
+            "X-Internal-Timestamp": ts,
             "X-Internal-Signature": signature,
         }
         async with httpx.AsyncClient(

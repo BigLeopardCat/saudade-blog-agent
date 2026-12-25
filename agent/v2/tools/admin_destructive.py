@@ -39,10 +39,11 @@ class AdminDeleteRecordsArgs(BaseModel):
 
 class AdminSanctionAccountArgs(BaseModel):
     user_id: int = Field(..., gt=0, description="目标用户编号。")
-    action: Literal["set_role"] = Field(
-        default="set_role", description="高危权限变更动作：set_role（修改账号角色）。"
+    action: Literal["freeze", "mute", "set_role"] = Field(
+        ..., description="高危风控与权限变更动作：freeze（冻结）/mute（禁言）/set_role（改角色）。"
     )
-    role: str = Field(..., min_length=1, description="目标角色（user/zako/admin）。")
+    role: str = Field(default="", description="set_role 时的目标角色（user/zako/admin）。")
+    duration_hours: int | None = Field(default=None, ge=1, description="mute 时的禁言小时数。")
 
 
 class AdminPublishAnnouncementArgs(BaseModel):
@@ -222,16 +223,17 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_sanction_account(
         user_id: int,
-        role: str,
+        action: Literal["freeze", "mute", "set_role"],
         config: RunnableConfig,
-        action: Literal["set_role"] = "set_role",
+        role: str = "",
+        duration_hours: int | None = None,
     ) -> str:
         return await _run_admin_sanction_account(
             client,
             user_id=user_id,
             action=action,
             role=role,
-            duration_hours=None,
+            duration_hours=duration_hours,
             config=config,
         )
 
@@ -264,8 +266,8 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
             coroutine=admin_sanction_account,
             name="admin_sanction_account",
             description=(
-                "修改账号后台权限角色（user/zako/admin，高危，弹确认卡；"
-                "冻结与禁言请用 admin_manage_account）。"
+                "高危账号风控与权限调整：冻结（freeze）、禁言（mute）、修改角色（set_role，弹确认卡；"
+                "解冻/解禁/发通知/重置额度请用 admin_manage_account）。"
             ),
             args_schema=AdminSanctionAccountArgs,
         ),

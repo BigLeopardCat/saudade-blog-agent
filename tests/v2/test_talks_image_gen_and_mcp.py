@@ -220,7 +220,9 @@ async def test_blog_mcp_server_protocol_token_mint_and_annotations() -> None:
         nonlocal mint_calls
         if request.url.path == "/api/v1/internal/mcp/mint-delegation":
             mint_calls += 1
-            expected_sig = sign_internal_body(request.content, secret=_TEST_SECRET)
+            ts = request.headers.get("X-Internal-Timestamp", "")
+            assert ts.isdigit()
+            expected_sig = sign_internal_body(request.content, secret=_TEST_SECRET, timestamp=ts)
             assert request.headers.get("X-Internal-Signature") == expected_sig
             return httpx.Response(
                 200,
@@ -256,6 +258,7 @@ async def test_blog_mcp_server_protocol_token_mint_and_annotations() -> None:
     mcp = BlogMcpServer(
         client=client,
         token_provider=provider,
+        policy="full",
         allow_destructive=True,
         semantic_search=lambda _q, _k: [],
     )
@@ -306,6 +309,7 @@ async def test_blog_mcp_server_protocol_token_mint_and_annotations() -> None:
     safe_mcp = BlogMcpServer(
         client=client,
         token_provider=provider,
+        policy="full",
         allow_destructive=False,
         semantic_search=lambda _q, _k: [],
     )
@@ -355,11 +359,22 @@ def test_mcp_http_router_auth_and_streamable_http_contract(
     assert tc.delete("/mcp", headers=auth).status_code == 204
 
 
+def _extract_csrf(html_text: str) -> str:
+    import re
+
+    match = re.search(r'name="csrf_token" value="([^"]+)"', html_text)
+    assert match is not None
+    return match.group(1)
+
+
 def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
     import base64
     import hashlib
     from urllib.parse import parse_qs, urlsplit
 
+    from mcp_servers.blog.oauth import reset_oauth_state
+
+    reset_oauth_state()
     app = FastAPI()
     app.include_router(mcp_oauth_router)
     app.include_router(mcp_blog_router)
@@ -369,39 +384,42 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
     )
     tc = TestClient(app)
     monkeypatch.setattr(settings, "mcp_blog_api_token", "owner_master_secret_123")
+    monkeypatch.setattr(
+        settings, "mcp_oauth_signing_secret", "dedicated_oauth_signing_key_32bytes!"
+    )
+    monkeypatch.setattr(settings, "public_base_url", "http://testserver")
 
-    # 401 advertises RFC 9728 protected-resource metadata.
+    # 401 advertises RFC 9728 protected-resource metadata; discovery uses PUBLIC_BASE_URL.
     r401 = tc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
     assert r401.status_code == 401
     assert "oauth-protected-resource" in (r401.headers.get("www-authenticate") or "")
-
-    # Discovery metadata endpoints.
-    prm = tc.get("/.well-known/oauth-protected-resource").json()
-    assert prm["resource"].endswith("/mcp")
+    prm = tc.get(
+        "/.well-known/oauth-protected-resource",
+        headers={"X-Forwarded-Host": "evil.example.com"},
+    ).json()
+    assert prm["resource"] == "http://testserver/mcp"
     asm = tc.get("/.well-known/oauth-authorization-server").json()
-    assert asm["authorization_endpoint"].endswith("/mcp/oauth/authorize")
-    assert "S256" in asm["code_challenge_methods_supported"]
+    assert asm["authorization_endpoint"] == "http://testserver/mcp/oauth/authorize"
 
-    # Dynamic Client Registration.
+    # Dynamic Client Registration with allowlisted host.
+    redirect_uri = "https://vertexaisearch.cloud.google.com/oauth-redirect"
     reg = tc.post(
         "/mcp/oauth/register",
         json={
             "client_name": "Gemini",
-            "redirect_uris": ["https://vertexaisearch.cloud.google.com/oauth-redirect"],
+            "redirect_uris": [redirect_uri],
             "token_endpoint_auth_method": "none",
         },
     )
     assert reg.status_code == 201
     client_id = reg.json()["client_id"]
 
-    # PKCE authorize -> code -> token -> /mcp ping.
     verifier = "test-pkce-verifier-string-0123456789abcdef"
     challenge = (
         base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
         .rstrip(b"=")
         .decode("ascii")
     )
-    redirect_uri = "https://vertexaisearch.cloud.google.com/oauth-redirect"
     auth_page = tc.get(
         "/mcp/oauth/authorize",
         params={
@@ -415,8 +433,8 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
         },
     )
     assert auth_page.status_code == 200 and "授权接入" in auth_page.text
+    csrf_tok = _extract_csrf(auth_page.text)
 
-    # Wrong passkey rejected.
     bad = tc.post(
         "/mcp/oauth/authorize",
         data={
@@ -426,11 +444,12 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
             "scope": "blog:admin",
             "code_challenge": challenge,
             "code_challenge_method": "S256",
+            "csrf_token": csrf_tok,
             "passkey": "wrong",
         },
         follow_redirects=False,
     )
-    assert bad.status_code == 401
+    assert bad.status_code == 401 and "/etc/saudade" not in bad.text
 
     approved = tc.post(
         "/mcp/oauth/authorize",
@@ -441,13 +460,13 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
             "scope": "blog:admin",
             "code_challenge": challenge,
             "code_challenge_method": "S256",
+            "csrf_token": _extract_csrf(bad.text),
             "passkey": "owner_master_secret_123",
         },
         follow_redirects=False,
     )
     assert approved.status_code == 302
-    loc = urlsplit(approved.headers["location"])
-    code = parse_qs(loc.query)["code"][0]
+    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
 
     tok = tc.post(
         "/mcp/oauth/token",
@@ -460,8 +479,7 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
         },
     )
     assert tok.status_code == 200
-    access = tok.json()["access_token"]
-    refresh = tok.json()["refresh_token"]
+    access, refresh = tok.json()["access_token"], tok.json()["refresh_token"]
 
     ping = tc.post(
         "/mcp",
@@ -470,21 +488,129 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
     )
     assert ping.status_code == 200 and ping.json()["result"] == {}
 
-    # Refresh token works.
+    # Refresh rotation works once and revokes the old token against replay.
     refreshed = tc.post(
         "/mcp/oauth/token",
         data={"grant_type": "refresh_token", "refresh_token": refresh},
     )
     assert refreshed.status_code == 200 and refreshed.json()["access_token"]
-
-    # Rotating MCP_BLOG_API_TOKEN immediately revokes previously issued OAuth tokens.
-    monkeypatch.setattr(settings, "mcp_blog_api_token", "rotated_secret_456")
-    revoked = tc.post(
-        "/mcp",
-        headers={"Authorization": f"Bearer {access}"},
-        json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    assert (
+        tc.post(
+            "/mcp/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": refresh},
+        ).status_code
+        == 400
     )
-    assert revoked.status_code == 401
+
+    # Rotating MCP_OAUTH_SIGNING_SECRET immediately revokes previously issued OAuth tokens.
+    monkeypatch.setattr(settings, "mcp_oauth_signing_secret", "rotated_oauth_signing_secret_456!")
+    assert (
+        tc.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {access}"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        ).status_code
+        == 401
+    )
+
+
+def test_mcp_oauth21_rejects_bad_redirect_pkce_csrf_and_brute_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_servers.blog.oauth import reset_oauth_state
+
+    reset_oauth_state()
+    app = FastAPI()
+    app.include_router(mcp_oauth_router)
+    tc = TestClient(app)
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "owner_master_secret_123")
+    monkeypatch.setattr(
+        settings, "mcp_oauth_signing_secret", "dedicated_oauth_signing_key_32bytes!"
+    )
+    monkeypatch.setattr(settings, "public_base_url", "http://testserver")
+
+    assert (
+        tc.post(
+            "/mcp/oauth/register",
+            json={"client_name": "Evil", "redirect_uris": ["https://evil.example.com/cb"]},
+        ).status_code
+        == 400
+    )
+    redirect_uri = "https://vertexaisearch.cloud.google.com/oauth-redirect"
+    cid = tc.post(
+        "/mcp/oauth/register",
+        json={"client_name": "Gemini", "redirect_uris": [redirect_uri]},
+    ).json()["client_id"]
+
+    # Missing PKCE code_challenge rejected.
+    assert (
+        tc.get(
+            "/mcp/oauth/authorize",
+            params={"response_type": "code", "client_id": cid, "redirect_uri": redirect_uri},
+        ).status_code
+        == 400
+    )
+
+    page = tc.get(
+        "/mcp/oauth/authorize",
+        params={
+            "response_type": "code",
+            "client_id": cid,
+            "redirect_uri": redirect_uri,
+            "code_challenge": "abc123",
+            "code_challenge_method": "S256",
+        },
+    )
+    csrf_tok = _extract_csrf(page.text)
+
+    # Cross-origin POST rejected with 403.
+    assert (
+        tc.post(
+            "/mcp/oauth/authorize",
+            headers={"Origin": "https://evil.example.com"},
+            data={
+                "client_id": cid,
+                "redirect_uri": redirect_uri,
+                "code_challenge": "abc123",
+                "code_challenge_method": "S256",
+                "csrf_token": csrf_tok,
+                "passkey": "owner_master_secret_123",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 403
+    )
+
+    # Rate limit after 5 failed passkey attempts.
+    cur_csrf = csrf_tok
+    for _ in range(5):
+        r = tc.post(
+            "/mcp/oauth/authorize",
+            data={
+                "client_id": cid,
+                "redirect_uri": redirect_uri,
+                "code_challenge": "abc123",
+                "code_challenge_method": "S256",
+                "csrf_token": cur_csrf,
+                "passkey": "wrong",
+            },
+            follow_redirects=False,
+        )
+        assert r.status_code == 401
+        cur_csrf = _extract_csrf(r.text)
+    r_limited = tc.post(
+        "/mcp/oauth/authorize",
+        data={
+            "client_id": cid,
+            "redirect_uri": redirect_uri,
+            "code_challenge": "abc123",
+            "code_challenge_method": "S256",
+            "csrf_token": cur_csrf,
+            "passkey": "owner_master_secret_123",
+        },
+        follow_redirects=False,
+    )
+    assert r_limited.status_code == 429
 
 
 @pytest.mark.anyio
@@ -573,7 +699,13 @@ async def test_article_patch_ops_suite_policy_prompts_and_injection_guard() -> N
 
     client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(_handler))
     provider = DelegationTokenProvider(static_token="tok_admin")
-    mcp = BlogMcpServer(client=client, token_provider=provider, semantic_search=lambda _q, _k: [])
+    mcp = BlogMcpServer(
+        client=client,
+        token_provider=provider,
+        policy="full",
+        allow_destructive=True,
+        semantic_search=lambda _q, _k: [],
+    )
 
     # 1. Surgical long-article patch (replace + append) + automatic audit logging.
     patch_resp = await mcp.handle_rpc(
@@ -718,7 +850,13 @@ async def test_admin_reply_comment_sends_idempotent_post() -> None:
 
     client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(_handler))
     provider = DelegationTokenProvider(static_token="tok_admin")
-    mcp = BlogMcpServer(client=client, token_provider=provider, semantic_search=lambda _q, _k: [])
+    mcp = BlogMcpServer(
+        client=client,
+        token_provider=provider,
+        policy="full",
+        allow_destructive=True,
+        semantic_search=lambda _q, _k: [],
+    )
 
     resp = await mcp.handle_rpc(
         {

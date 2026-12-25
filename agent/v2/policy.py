@@ -66,13 +66,15 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "iot_send_command": RiskTier.TIER_2_HIGH_WRITE,
 }
 
-# Only truly destructive, irreversible, or role-escalation actions escalate to HITL.
+# Only truly destructive, irreversible, or account-sanction actions escalate to HITL.
 _DESTRUCTIVE_ACTIONS = frozenset({
     "delete",
     "delete_notification",
     "delete_folder",
     "delete_images",
     "cancel",
+    "freeze",
+    "mute",
     "set_role",
 })
 

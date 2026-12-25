@@ -595,7 +595,8 @@ async def test_s1_http_settler_signs_hmac_and_retries_5xx() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         sig = request.headers.get("X-Internal-Signature", "")
-        attempts.append((request.url.path, sig, request.content))
+        ts = request.headers.get("X-Internal-Timestamp", "")
+        attempts.append((request.url.path, sig, ts, request.content))
         if len(attempts) == 1:
             return httpx.Response(503, json={"ok": False})
         return httpx.Response(200, json={"data": {"status": "refunded", "refunded": True}})
@@ -610,8 +611,9 @@ async def test_s1_http_settler_signs_hmac_and_retries_5xx() -> None:
     await settler.settle(run, outcome="refund", preview="failed")
 
     assert len(attempts) == 2
-    path, sig, raw_body = attempts[1]
+    path, sig, ts, raw_body = attempts[1]
     assert path == "/api/v1/internal/runs/run_test123456/settle"
-    assert sig == sign_internal_body(raw_body, secret=_TEST_SECRET)
+    assert ts.isdigit()
+    assert sig == sign_internal_body(raw_body, secret=_TEST_SECRET, timestamp=ts)
     assert b'"outcome":"refund"' in raw_body
     assert b'"conversation_id":42' in raw_body

@@ -202,11 +202,23 @@ async def test_rag_webhook_hmac_verification() -> None:
     body = json.dumps(
         {"event": "upsert", "article_id": 42, "updated_at": "2026-12-12T19:00:00"}
     ).encode()
-    sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    ts = "1735000000"
+    sig = (
+        "sha256="
+        + hmac.new(secret.encode(), f"{ts}.".encode("ascii") + body, hashlib.sha256).hexdigest()
+    )
 
-    assert verify_signature(body, sig, secret=secret) is True
-    assert verify_signature(body, "sha256=deadbeef", secret=secret) is False
-    assert verify_signature(body, sig, secret="") is False
+    assert verify_signature(body, sig, timestamp_header=ts, secret=secret, now_ts=1735000010)
+    assert not verify_signature(
+        body, sig, timestamp_header=ts, secret=secret, now_ts=1735000120
+    )
+    assert not verify_signature(
+        body, sig, timestamp_header="", secret=secret, now_ts=1735000010
+    )
+    assert not verify_signature(
+        body, "sha256=deadbeef", timestamp_header=ts, secret=secret, now_ts=1735000010
+    )
+    assert not verify_signature(body, sig, timestamp_header=ts, secret="", now_ts=1735000010)
 
     synced: list[int] = []
 

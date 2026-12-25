@@ -71,8 +71,14 @@ async def _rpc_exchange(
         env=dict(env) if env is not None else None,
     )
     payload = "".join(json.dumps(req, ensure_ascii=False) + "\n" for req in requests).encode()
-    async with asyncio.timeout(timeout_s):
-        stdout, stderr = await proc.communicate(payload)
+    try:
+        async with asyncio.timeout(timeout_s):
+            stdout, stderr = await proc.communicate(payload)
+    except BaseException:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        raise
     if proc.returncode not in (0, None):
         err = stderr.decode("utf-8", errors="replace").strip()[:300]
         raise RuntimeError(f"MCP server exited with {proc.returncode}: {err}")
@@ -151,6 +157,7 @@ async def call_mcp_tool(
                     "clientInfo": {"name": "saudade-agent-v2", "version": "2.0.0"},
                 },
             },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {
                 "jsonrpc": "2.0",
                 "id": 2,
