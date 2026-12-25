@@ -262,6 +262,20 @@ const server = createServer(async (req, res) => {
         if (delay) await new Promise(resolve => setTimeout(resolve, delay));
         return json(res, snapshot);
       }
+      if (/^\/api\/v1\/chat\/conversations\/\d+\/messages$/.test(url.pathname)) {
+        return json(res, { thread_id: `u1:c${conversation}`, messages: steeringHistory, has_more: false });
+      }
+      if (/^\/api\/v1\/chat\/conversations\/\d+\/rewind$/.test(url.pathname)) {
+        const targetTurn = body.client_turn_id || body.turn_id;
+        assert.ok(targetTurn || body.before_message_id);
+        if (discardPending) {
+          discardPending = false;
+          res.writeHead(409, {'Content-Type':'application/json'});
+          return res.end(JSON.stringify({error:{code:'active_run',message:'当前会话有正在进行的回复，请先停止后再试'}}));
+        }
+        steeringHistory = steeringHistory.filter(row => row.turn_id !== targetTurn && row.parent_turn_id !== targetTurn);
+        return json(res, { thread_id: `u1:c${conversation}`, removed_messages: 1, removed_checkpoint_messages: 1 });
+      }
       if (url.pathname === '/api/chat/history') return json(res, { items: steeringHistory, count: steeringHistory.length, conversation_id: conversation });
       if (/^\/api\/chat\/conversations\/\d+$/.test(url.pathname) && req.method === 'PATCH') {
         conversationTitle = body.title;

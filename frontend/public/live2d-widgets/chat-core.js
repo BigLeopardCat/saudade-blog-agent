@@ -17,6 +17,7 @@
     };
     const migrateItem = (it) => ({
       id: (it && it.id) || genId(),
+      ...(it?.message_id ? {message_id: it.message_id} : {}),
       type: (it && it.type) || 'agent',
       text: (it && it.text) || '',
       ...(['pending', 'read', 'unknown'].includes(it?.delivery) ? {delivery: it.delivery} : {}),
@@ -30,25 +31,55 @@
       thumbs: (it && Array.isArray(it.thumbs) && it.thumbs.length) ? it.thumbs : undefined,
       hasImg: (it && it.hasImg && Array.isArray(it.thumbs) && it.thumbs.length) ? 1 : undefined,
     });
-    const dbRowToItem = (row) => ({
-      id: 'd' + row.id,
-      type: row.role === 'user' ? 'user' : 'agent',
-      ...(row.role === 'user' ? {delivery: 'read'} : {}),
-      text: row.content,
-      turn_id: row.turn_id || undefined,
-      parent_turn_id: row.parent_turn_id || undefined,
-      time: row.time,
-      images: row.images,
-    });
+    const extractPartText = (parts) => {
+      if (!Array.isArray(parts)) return '';
+      return parts
+        .filter((p) => p && p.type === 'text' && typeof p.text === 'string' && p.text.length)
+        .map((p) => p.text)
+        .join('\n\n');
+    };
+    const dbRowToItem = (row) => {
+      if (row && typeof row.message_id === 'string' && Array.isArray(row.parts)) {
+        const legacyId = Number(row.legacy_id);
+        const itemId = Number.isInteger(legacyId) && legacyId > 0 ? ('d' + legacyId) : ('m:' + row.message_id);
+        const parsedTime = typeof row.time === 'number'
+          ? row.time
+          : (row.created_at ? (Date.parse(row.created_at) || 0) : 0);
+        return {
+          id: itemId,
+          message_id: row.message_id,
+          type: row.role === 'user' ? 'user' : 'agent',
+          ...(row.role === 'user' ? {delivery: 'read'} : {}),
+          text: extractPartText(row.parts),
+          turn_id: row.client_turn_id || row.turn_id || undefined,
+          parent_turn_id: row.parent_turn_id || undefined,
+          time: parsedTime,
+          images: Array.isArray(row.images) ? row.images : undefined,
+        };
+      }
+      return {
+        id: 'd' + row.id,
+        type: row.role === 'user' ? 'user' : 'agent',
+        ...(row.role === 'user' ? {delivery: 'read'} : {}),
+        text: row.content,
+        turn_id: row.turn_id || undefined,
+        parent_turn_id: row.parent_turn_id || undefined,
+        time: row.time,
+        images: row.images,
+      };
+    };
     // History rows need the conversation's process lookup to retain tool progress.
     const mapDbItems = (rows, lookupProcess) => {
       if (typeof lookupProcess !== 'function') {
         throw new Error('mapDbItems: lookupProcess 必须是函数（漏传会静默退化成无过程行）');
       }
-      return rows.map((row) => migrateItem({
-        ...dbRowToItem(row),
-        process: row.role === 'user' ? undefined : lookupProcess(row.content),
-      }));
+      return rows.map((row) => {
+        const base = dbRowToItem(row);
+        return migrateItem({
+          ...base,
+          process: row.role === 'user' ? undefined : lookupProcess(base.text),
+        });
+      });
     };
     const mergeItems = (local, incoming) => {
       const out = [...new Map([...local, ...incoming].map(item => [item.id, item])).values()];

@@ -10,7 +10,7 @@ export async function assertImageJobReports({browser, origin}) {
   const history=[];
   let pendingConfirmation=null;
   const frame=(event,data)=>`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  await page.route('**/api/chat/history?*',route=>route.fulfill({json:{items:history,count:history.length,conversation_id:1}}));
+  await page.route('**/api/v1/chat/conversations/*/messages*',route=>route.fulfill({json:{thread_id:'u1:c1',messages:history,has_more:false}}));
   await page.route('**/api/chat/task/confirmation',route=>route.fulfill({json:{
     task_id:pendingConfirmation?.task_id||null,confirmation:pendingConfirmation,
   }}));

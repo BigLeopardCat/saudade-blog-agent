@@ -127,6 +127,10 @@ class RunStore(Protocol):
         limit: int = 50,
     ) -> tuple[list[ThreadMessage], bool]: ...
 
+    async def find_first_message_id_for_turn(
+        self, thread_id: str, client_turn_id: str
+    ) -> str | None: ...
+
     async def delete_messages_from(self, thread_id: str, message_id: str) -> list[str]: ...
 
     async def delete_thread(self, thread_id: str) -> None: ...
@@ -287,7 +291,24 @@ class InMemoryRunStore:
                     end = idx
                     break
         start = max(0, end - max(1, limit))
-        return [m.model_copy(deep=True) for m in bucket[start:end]], start > 0
+        out: list[ThreadMessage] = []
+        for m in bucket[start:end]:
+            copied = m.model_copy(deep=True)
+            if copied.client_turn_id is None and copied.run_id:
+                run = self._runs.get(copied.run_id)
+                if run is not None and run.client_turn_id:
+                    copied.client_turn_id = run.client_turn_id
+            out.append(copied)
+        return out, start > 0
+
+    async def find_first_message_id_for_turn(
+        self, thread_id: str, client_turn_id: str
+    ) -> str | None:
+        run_id = self._turn_index.get((thread_id, client_turn_id))
+        for msg in self._messages.get(thread_id, []):
+            if (run_id and msg.run_id == run_id) or msg.client_turn_id == client_turn_id:
+                return msg.message_id
+        return None
 
     async def delete_messages_from(self, thread_id: str, message_id: str) -> list[str]:
         bucket = self._messages.get(thread_id, [])
@@ -345,6 +366,7 @@ def _row_to_message(row: dict[str, Any]) -> ThreadMessage:
         message_id=str(row["message_id"]),
         thread_id=str(row["thread_id"]),
         run_id=row.get("run_id"),
+        client_turn_id=row.get("client_turn_id"),
         role=row["role"],
         parts=parts,
         created_at=_iso_or_none(row.get("created_at")) or utc_now_iso(),
@@ -603,29 +625,51 @@ class PostgresRunStore:
         async with self._pool.connection() as conn:
             if before_message_id:
                 sql = """
-                    SELECT * FROM thread_message
-                    WHERE thread_id = %s
-                      AND seq < COALESCE(
+                    SELECT m.*, r.client_turn_id
+                    FROM thread_message m
+                    LEFT JOIN agent_run r ON r.run_id = m.run_id
+                    WHERE m.thread_id = %s
+                      AND m.seq < COALESCE(
                           (SELECT seq FROM thread_message
                            WHERE thread_id = %s AND message_id = %s),
                           9223372036854775807
                       )
-                    ORDER BY seq DESC LIMIT %s
+                    ORDER BY m.seq DESC LIMIT %s
                 """
                 cur = await conn.execute(
                     sql, (thread_id, thread_id, before_message_id, fetch_limit)
                 )
             else:
                 sql = """
-                    SELECT * FROM thread_message
-                    WHERE thread_id = %s
-                    ORDER BY seq DESC LIMIT %s
+                    SELECT m.*, r.client_turn_id
+                    FROM thread_message m
+                    LEFT JOIN agent_run r ON r.run_id = m.run_id
+                    WHERE m.thread_id = %s
+                    ORDER BY m.seq DESC LIMIT %s
                 """
                 cur = await conn.execute(sql, (thread_id, fetch_limit))
             rows = await cur.fetchall()
         has_more = len(rows) > limit
         sliced = list(reversed(rows[:limit]))
         return [_row_to_message(r) for r in sliced], has_more
+
+    async def find_first_message_id_for_turn(
+        self, thread_id: str, client_turn_id: str
+    ) -> str | None:
+        sql = """
+            SELECT m.message_id
+            FROM thread_message m
+            JOIN agent_run r ON r.run_id = m.run_id
+            WHERE m.thread_id = %s
+              AND r.thread_id = %s
+              AND r.client_turn_id = %s
+            ORDER BY m.seq ASC
+            LIMIT 1
+        """
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(sql, (thread_id, thread_id, client_turn_id))
+            row = await cur.fetchone()
+        return str(row["message_id"]) if row else None
 
     async def delete_messages_from(self, thread_id: str, message_id: str) -> list[str]:
         sql = """

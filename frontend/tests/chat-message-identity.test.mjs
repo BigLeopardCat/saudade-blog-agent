@@ -96,3 +96,40 @@ test('history acknowledges repeated text only for the matching user turn', () =>
     [['old','read'],['new','read']]);
   assert.equal(replaceWithIncoming([{...newer,turn_id:undefined}],history([old]),3000).length,1);
 });
+
+test('v1 ThreadMessage rows map message_id, client_turn_id, parts, and legacy_id cleanly', () => {
+  const { mapDbItems, migrateItem } = globalThis.__waifuChatCore;
+  const rows = [
+    {
+      message_id: 'msg_abc123',
+      thread_id: 'u1:c2',
+      run_id: 'run_1',
+      client_turn_id: 'turn-v1',
+      role: 'user',
+      parts: [{ type: 'text', text: '第一段' }, { type: 'text', text: '第二段' }],
+      created_at: '2026-12-25T15:00:00.000Z',
+    },
+    {
+      message_id: 'legacy_42',
+      legacy_id: 42,
+      thread_id: 'u1:c2',
+      run_id: null,
+      client_turn_id: 'turn-old',
+      role: 'assistant',
+      parts: [{ type: 'text', text: '旧消息投影' }],
+      created_at: '2026-12-25T15:01:00.000Z',
+    },
+  ];
+  const seenLookup = [];
+  const items = mapDbItems(rows, (text) => { seenLookup.push(text); return undefined; }).map(migrateItem);
+  assert.equal(items[0].id, 'm:msg_abc123');
+  assert.equal(items[0].message_id, 'msg_abc123');
+  assert.equal(items[0].turn_id, 'turn-v1');
+  assert.equal(items[0].text, '第一段\n\n第二段');
+  assert.equal(items[0].delivery, 'read');
+  assert.equal(items[0].time, Date.parse('2026-12-25T15:00:00.000Z'));
+  assert.equal(items[1].id, 'd42');
+  assert.equal(items[1].message_id, 'legacy_42');
+  assert.equal(items[1].type, 'agent');
+  assert.deepEqual(seenLookup, ['旧消息投影']);
+});

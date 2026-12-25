@@ -552,6 +552,73 @@ async def test_s1_rewind_removes_turn_from_projection_and_checkpoint(
 
 
 @pytest.mark.anyio
+async def test_s2_rewind_by_client_turn_id_and_message_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "agent_assertion_secret", _TEST_SECRET)
+    model = _RecordingModel(
+        responses=[
+            AIMessage(content="记住第一轮"),
+            AIMessage(content="记住第二轮"),
+            AIMessage(content="只记得第一轮"),
+        ]
+    )
+    app, _saver, runtime = _build_test_app(model)
+    headers = {"X-Agent-Assertion": _make_assertion(uid=9, role="user")}
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        r1 = await http.post(
+            "/v1/threads/u9:c1/runs",
+            json={"message": "第一轮内容 ALPHA", "client_turn_id": "turn-1"},
+            headers=headers,
+        )
+        await _wait_terminal(http, r1.json()["run"]["run_id"], headers)
+
+        r2 = await http.post(
+            "/v1/threads/u9:c1/runs",
+            json={"message": "第二轮内容 BETA", "client_turn_id": "turn-2"},
+            headers=headers,
+        )
+        await _wait_terminal(http, r2.json()["run"]["run_id"], headers)
+
+        msgs = (await http.get("/v1/threads/u9:c1/messages", headers=headers)).json()["messages"]
+        assert len(msgs) == 4
+        assert msgs[0]["client_turn_id"] == "turn-1"
+        assert msgs[2]["client_turn_id"] == "turn-2"
+
+        rw = await http.post(
+            "/v1/threads/u9:c1/rewind",
+            json={"client_turn_id": "turn-2"},
+            headers=headers,
+        )
+        assert rw.status_code == 200
+        assert rw.json()["removed_messages"] == 2
+        assert rw.json()["removed_checkpoint_messages"] >= 2
+
+        # Rewinding the same client_turn_id again is idempotent (0 removed).
+        rw_again = await http.post(
+            "/v1/threads/u9:c1/rewind",
+            json={"client_turn_id": "turn-2"},
+            headers=headers,
+        )
+        assert rw_again.status_code == 200
+        assert rw_again.json()["removed_messages"] == 0
+
+        r3 = await http.post(
+            "/v1/threads/u9:c1/runs",
+            json={"message": "你还记得什么？", "client_turn_id": "turn-3"},
+            headers=headers,
+        )
+        await _wait_terminal(http, r3.json()["run"]["run_id"], headers)
+
+    await runtime.aclose()
+    third_prompt_text = "\n".join(model.seen_prompts[2])
+    assert "ALPHA" in third_prompt_text
+    assert "BETA" not in third_prompt_text
+
+
+@pytest.mark.anyio
 async def test_s1_cross_user_thread_and_run_isolation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

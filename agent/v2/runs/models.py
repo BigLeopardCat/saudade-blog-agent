@@ -71,6 +71,7 @@ class ThreadMessage(BaseModel):
     message_id: str
     thread_id: str
     run_id: str | None = None
+    client_turn_id: str | None = None
     role: Literal["user", "assistant", "system"]
     parts: list[MessagePart] = Field(default_factory=list)
     created_at: str = Field(default_factory=utc_now_iso)
@@ -136,7 +137,14 @@ class ResumeRunRequest(BaseModel):
 class RewindThreadRequest(BaseModel):
     """Body for `POST /v1/threads/{thread_id}/rewind`."""
 
-    before_message_id: str = Field(..., min_length=1, max_length=64)
+    before_message_id: str | None = Field(default=None, min_length=1, max_length=64)
+    client_turn_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def _require_target(self) -> RewindThreadRequest:
+        if not self.before_message_id and not self.client_turn_id:
+            raise ValueError("before_message_id 或 client_turn_id 至少需要提供一个")
+        return self
 
 
 class ThreadMessagesResponse(BaseModel):

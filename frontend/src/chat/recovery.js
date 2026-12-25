@@ -12,24 +12,33 @@ export function createRecovery(ctx, engine, { sendMessage, renderFailed, resetMo
         const tk = localStorage.getItem('tokenKey');
         if (!tk)
             return { ok: false, why: '登录状态已失效，刷新页面后再试' };
+        const targetItem = (ctx.state.items || []).find(item => item.type === 'user'
+            && (item.turn_id === turnId || item.parent_turn_id === turnId));
+        const payload = {
+            client_turn_id: turnId,
+            ...(targetItem?.message_id ? { before_message_id: targetItem.message_id } : {}),
+        };
         try {
-            const r = await fetch('/api/chat/discard', {
+            const r = await fetch('/api/v1/chat/conversations/' + encodeURIComponent(convId) + '/rewind', {
                 method: 'POST',
                 headers: { 'Authorization': 'Bearer ' + tk, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ turn_id: turnId, conversation_id: convId }),
+                body: JSON.stringify(payload),
             });
-            const j = await r.json();
-            if (j && j.success)
+            let j = null;
+            try { j = await r.json(); } catch (_) { j = null; }
+            if (r.ok)
                 return { ok: true };
-            if (j && j.error === 'unauthorized') {
+            const errCode = typeof j?.error === 'string' ? j.error : j?.error?.code;
+            if (r.status === 401 || errCode === 'unauthorized') {
                 return { ok: false, why: '登录状态已失效，刷新页面后再试' };
             }
-            if (j?.reason === 'cleanup_pending')
-                return { ok: false,
-                    why: '历史正在后台同步，请稍后再试；本次不会重新执行任务' };
+            if (r.status === 409)
+                return { ok: false, why: '当前会话有正在进行的回复，请先停止后再试' };
+            if (r.status === 404)
+                return { ok: false, why: '会话已不存在，请刷新后重试' };
             if (r.status >= 500)
                 return { ok: false, why: '历史同步暂未完成，请稍后重试' };
-            return { ok: false, why: '这一轮已经不在服务端记录里，没有可删除的旧轮' };
+            return { ok: false, why: j?.error?.message || j?.detail || '这一轮已经不在服务端记录里，没有可删除的旧轮' };
         }
         catch (e) {
             return { ok: false, why: '连不上服务端，稍后再试' };

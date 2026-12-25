@@ -61,11 +61,11 @@ export async function assertCompletionInbox({page,reset,streamCount,passed}) {
     row.id='run_history_retry';row.version='c'.repeat(64);pending=true;
     const recoveredTurn='task_'+createHash('sha256').update(`${row.id}:${row.version}`).digest('hex');
     let historyAttempts=0;
-    await page.route('**/api/chat/history?*', route => {
+    await page.route('**/api/v1/chat/conversations/*/messages*', route => {
       historyAttempts++;
       if(historyAttempts===1) return route.fulfill({status:503,json:{error:'temporary_unavailable'}});
-      return route.fulfill({json:{conversation_id:cid,count:1,items:[{
-        id:989,role:'assistant',content:'历史接口恢复后补齐的报告。',turn_id:recoveredTurn,time:Date.now(),
+      return route.fulfill({json:{thread_id:`u1:c${cid}`,has_more:false,messages:[{
+        message_id:'msg_989',legacy_id:989,role:'assistant',parts:[{type:'text',text:'历史接口恢复后补齐的报告。'}],client_turn_id:recoveredTurn,created_at:new Date().toISOString(),
       }]}});
     });
     await page.evaluate(()=>window.dispatchEvent(new Event('agent-turn-done')));
@@ -81,7 +81,7 @@ export async function assertCompletionInbox({page,reset,streamCount,passed}) {
     assert.equal(streamCount(),before,'Acknowledging reported results does not call the model');
     passed('completion read receipts follow report identity, visibility and history recovery');
   } finally {
-    await page.unroute('**/api/chat/history?*');
+    await page.unroute('**/api/v1/chat/conversations/*/messages*');
     await page.unroute('**/api/chat/completions?*');
     await page.unroute('**/api/chat/completions/read');
   }

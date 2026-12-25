@@ -225,7 +225,11 @@ async def rewind_thread(
     caller = _authenticate_thread_owner(request, thread_id)
     manager = _get_run_manager(request)
     try:
-        return await manager.rewind_thread(caller, body.before_message_id)
+        return await manager.rewind_thread(
+            caller,
+            body.before_message_id,
+            client_turn_id=body.client_turn_id,
+        )
     except ActiveRunConflictError:
         raise HTTPException(
             status_code=409,

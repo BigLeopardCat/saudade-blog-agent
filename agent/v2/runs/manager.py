@@ -601,6 +601,7 @@ class RunManager:
                 message_id=user_msg_id,
                 thread_id=caller.thread_id,
                 run_id=stored.run_id,
+                client_turn_id=req.client_turn_id,
                 role="user",
                 parts=[MessagePart(type="text", text=display_text)],
             )
@@ -757,13 +758,27 @@ class RunManager:
     async def rewind_thread(
         self,
         caller: CallerIdentity,
-        before_message_id: str,
+        before_message_id: str | None = None,
+        *,
+        client_turn_id: str | None = None,
     ) -> dict[str, Any]:
         active = await self.store.get_active_run(caller.thread_id)
         if active is not None:
             raise ActiveRunConflictError(caller.thread_id, active.run_id)
         await self.store.invalidate_interrupted_proposals(caller.thread_id)
-        removed_ids = await self.store.delete_messages_from(caller.thread_id, before_message_id)
+        target_id = before_message_id
+        if target_id is None and client_turn_id:
+            target_id = await self.store.find_first_message_id_for_turn(
+                caller.thread_id, client_turn_id
+            )
+        if target_id is None:
+            return {
+                "thread_id": caller.thread_id,
+                "target_message_id": None,
+                "removed_messages": 0,
+                "removed_checkpoint_messages": 0,
+            }
+        removed_ids = await self.store.delete_messages_from(caller.thread_id, target_id)
         checkpoint_removed = 0
         graph = self._graph_builder(caller)
         config = _build_run_config(caller.thread_id)
@@ -773,7 +788,7 @@ class RunManager:
             snapshot = await aget_state(config)
             values = getattr(snapshot, "values", None)
             existing = list(values.get("messages", [])) if isinstance(values, dict) else []
-            ckpt_ids = _collect_checkpoint_ids_from(existing, before_message_id)
+            ckpt_ids = _collect_checkpoint_ids_from(existing, target_id)
             if ckpt_ids:
                 await aupdate_state(
                     config,
@@ -782,6 +797,7 @@ class RunManager:
                 checkpoint_removed = len(ckpt_ids)
         return {
             "thread_id": caller.thread_id,
+            "target_message_id": target_id,
             "removed_messages": len(removed_ids),
             "removed_checkpoint_messages": checkpoint_removed,
         }

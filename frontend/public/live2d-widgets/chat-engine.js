@@ -270,12 +270,6 @@
           .finally(() => { ensuring = null; });
         return ensuring;
       };
-      // 数字 id 提取（'d'+DB 主键 → 数字；'l' 乐观 id/其他 → 排尾）——回拉窗口
-      // 合流后按数字升序稳定排序（DB id 全局单调即时间序，保时间序阅读正确）
-      const numId = (id) => {
-        const n = Number(String(id).replace(/^d/, ''));
-        return Number.isNaN(n) ? Number.MAX_SAFE_INTEGER : n;
-      };
       let hitTimer = null;
       const flashHit = (el) => {
         if (hitTimer) clearTimeout(hitTimer);
@@ -294,50 +288,75 @@
         el.classList.add('msg-hit');
         hitTimer = setTimeout(() => el.classList.remove('msg-hit'), 2000);
       };
-      // 内容搜索命中定位（adoptConversation 带 hitDbId 时私有续跑）：
-      // 目标 'd'+dbId 已在 DOM → flashHit 收工；否则以当前最老条目为 before_id
-      // 逐页回拉更早窗口（每页 50、服务端升序回传），合流（id 严格替换 + 数字
-      // 升序）后 reconcileDOM 重排前插——最多 4 页（≥250 条覆盖），翻尽未中放弃。
-      // 中止守卫：pullSeq 变化（他处 adopt/convGone/新拉取）或会话切换即停。
-      // items 为空（adopt 时 pull 被流式守卫推迟）→ 先无参取最近窗口自合并
-      const locateHit = (dbId, convId) => {
-        const want = 'd' + dbId;
+      // 内容搜索命中定位（adoptConversation 带 hitId 时私有续跑）：
+      // 支持 v1 message_id ('m:' + id) 与旧库整型 id ('d' + id)；未在当前窗口则
+      // 通过 `/api/v1/chat/conversations/{id}/messages?before=<cursor>` 向前翻页（最多 4 页）。
+      const extractV1Rows = (data) => {
+        if (!data || typeof data !== 'object') return null;
+        if (Array.isArray(data.messages)) return { rows: data.messages, hasMore: data.has_more !== false };
+        if (data.data && Array.isArray(data.data.messages)) {
+          return { rows: data.data.messages, hasMore: data.data.has_more !== false };
+        }
+        if (Array.isArray(data.items)) return { rows: data.items, hasMore: data.items.length >= 50 };
+        return null;
+      };
+      const cursorOfItem = (item) => {
+        if (!item) return null;
+        if (item.message_id) return item.message_id;
+        if (typeof item.id === 'string' && item.id.startsWith('m:')) return item.id.slice(2);
+        if (typeof item.id === 'string' && item.id.startsWith('d')) {
+          const n = Number(item.id.slice(1));
+          return Number.isInteger(n) && n > 0 ? ('legacy_' + n) : null;
+        }
+        return null;
+      };
+      const locateHit = (hitId, convId) => {
+        const raw = String(hitId);
+        const candidates = raw.startsWith('d') || raw.startsWith('m:')
+          ? [raw]
+          : ['d' + raw, 'm:' + raw];
         const mySeq = pullSeq;
         const dead = () => pullSeq !== mySeq || ctx.state.conv !== convId;
         const scroll = () => {
           if (dead()) return true; // 已中止：视作处理完，不再翻页
-          const el = messages && messages.querySelector('[data-mid="' + want + '"]');
-          if (!el) return false;
-          flashHit(el);
-          return true;
+          for (const want of candidates) {
+            const el = messages && messages.querySelector('[data-mid="' + want + '"]');
+            if (el) {
+              flashHit(el);
+              return true;
+            }
+          }
+          return false;
         };
         const tk = localStorage.getItem('tokenKey');
         if (!tk || scroll()) return;
         const fetchPage = (before, depth) => {
           if (depth > 4 || dead()) return;
-          fetch('/api/chat/history?conversation_id=' + convId + (before ? '&before_id=' + before : ''), {
+          const qs = '?limit=50' + (before ? '&before=' + encodeURIComponent(before) : '');
+          fetch('/api/v1/chat/conversations/' + encodeURIComponent(convId) + '/messages' + qs, {
             headers: { 'Authorization': 'Bearer ' + tk },
             credentials: 'same-origin',
           }).then(r => (r.ok ? r.json() : null)).then(data => {
             if (dead()) return;
-            if (!data || !Array.isArray(data.items) || !data.items.length) {
-              console.warn('[agent-chat] 命中消息 ' + want + ' 不在回拉范围内，放弃定位');
+            const extracted = extractV1Rows(data);
+            if (!extracted || !extracted.rows.length) {
+              console.warn('[agent-chat] 命中消息 ' + raw + ' 不在回拉范围内，放弃定位');
               return;
             }
-            const older = mapDbItems(data.items);
-            const byId = new Map();
-            for (const x of ctx.state.items) byId.set(x.id, x);
-            for (const x of older) byId.set(x.id, x); // 同 id 严格替换（DB 权威）
-            ctx.state.items = [...byId.values()].sort((a, b) => numId(a.id) - numId(b.id));
+            const older = mapDbItems(extracted.rows);
+            const olderIds = new Set(older.map(x => x.id));
+            const rest = ctx.state.items.filter(x => !olderIds.has(x.id));
+            ctx.state.items = older.concat(rest);
             try { reconcileDOM(); }
             catch (e) { console.error('[agent-chat] 定位翻页渲染异常（items 已更新）:', e); }
-            if (scroll()) return;
-            const first = ctx.state.items[0]; // 最老条目 = 下一翻页锚点
-            fetchPage(first ? numId(first.id) : null, depth + 1);
+            if (scroll() || !extracted.hasMore) return;
+            const nextBefore = cursorOfItem(older[0]);
+            if (!nextBefore || nextBefore === before) return;
+            fetchPage(nextBefore, depth + 1);
           }).catch(() => {}); // 单页失败静默放弃（保持现状视图）
         };
         const first = ctx.state.items[0];
-        fetchPage(first ? numId(first.id) : null, 1);
+        fetchPage(cursorOfItem(first), 1);
       };
       const adoptConversation = (id, hitDbId) => {
         pullSeq++; // 作废在途旧会话拉取
@@ -352,7 +371,7 @@
         Promise.resolve(pullHistory()).then(() => {
           // 守卫：期间会话又被切换/拉取顶掉（pull 返回 false 亦同：流式推迟时
           // 视图未就绪，放弃定位保持现状）——只有真拉了且会话未变才续跑
-          if (hitDbId && ctx.state.conv === id && !ctx.state.convNeedCreate) locateHit(Number(hitDbId), id);
+          if (hitDbId && ctx.state.conv === id && !ctx.state.convNeedCreate) locateHit(hitDbId, id);
         });
       };
       // 会话已删恢复（404 conversation_not_found 统一入口；pullHistory 与
@@ -698,6 +717,18 @@
         }
       };
       const mapDbItems = (rows) => __chatCore.mapDbItems(rows, lookupProcess);
+      const resolveAutoConversation = async (tk, signal) => {
+        const res = await fetch('/api/chat/conversations', {
+          headers: { 'Authorization': 'Bearer ' + tk },
+          credentials: 'same-origin',
+          signal,
+        });
+        if (!res.ok) return { ok: false, id: null };
+        const body = await res.json();
+        const list = Array.isArray(body?.conversations) ? body.conversations : [];
+        const latest = list.find(c => c && typeof c.id === 'number' && c.id > 0);
+        return { ok: true, id: latest ? latest.id : null };
+      };
       const pullHistory = () => {
         if (ctx.state.isSending || ctx.state.streamCtrl) { ctx.state.pendingPull = true; return Promise.resolve(false); } // 流式中永不重排
         if (ctx.state.conv === null && ctx.state.convNeedCreate) return Promise.resolve(false); // 空白态：不发无参拉取（会决议回旧会话内容）
@@ -709,35 +740,49 @@
         // 8s 超时兜底：历史接口挂起时降级本地缓存（不阻塞面板打开）
         const pc = new AbortController();
         const pt = setTimeout(() => pc.abort(), 8000);
-        const chain = fetch('/api/chat/history' + (reqConv === null ? '' : '?conversation_id=' + reqConv), {
-          headers: { 'Authorization': 'Bearer ' + tk },
-          credentials: 'same-origin',
-          signal: pc.signal,
-        }).then(r => {
-          if (r.ok) return r.json();
-          if (r.status === 404) {
-            // history 404 body 是统一 JSON 形状（{items,count,error}），解析出错误码
-            return r.json().then(b => ({ __status: 404, __error: b && b.error }))
-              .catch(() => ({ __status: 404, __error: null }));
+        const chain = (async () => {
+          let targetConv = reqConv;
+          if (targetConv === null && !ctx.state.convNeedCreate) {
+            const resolved = await resolveAutoConversation(tk, pc.signal);
+            if (stale()) return false;
+            if (!resolved.ok) { applyLocal(); return false; }
+            if (resolved.id === null) {
+              setConvState(null, true);
+              ctx.state.items = [];
+              ctx.state.source = 'db';
+              try { reconcileDOM(); } catch (e) { console.error('[agent-chat] pullHistory 空态渲染异常:', e); }
+              saveHistory();
+              return true;
+            }
+            targetConv = resolved.id;
+            setConvState(targetConv, false);
           }
-          return null;
-        }).then(data => {
-          if (stale()) return false; // 旧会话响应不能覆盖当前视图。
-          if (data && data.__status === 404) {
-            if (data.__error === 'conversation_not_found') handleConvGone(reqConv);
+          const r = await fetch(
+            '/api/v1/chat/conversations/' + encodeURIComponent(targetConv) + '/messages?limit=50',
+            {
+              headers: { 'Authorization': 'Bearer ' + tk },
+              credentials: 'same-origin',
+              signal: pc.signal,
+            },
+          );
+          if (stale()) return false;
+          if (r.status === 404) {
+            let errCode = null;
+            try {
+              const b = await r.json();
+              errCode = (typeof b?.error === 'string' ? b.error : b?.error?.code) || null;
+            } catch (_) { /* ignore */ }
+            if (stale()) return false;
+            if (errCode === 'conversation_not_found') handleConvGone(targetConv);
             else applyLocal();
             return false;
           }
-          if (!data || !Array.isArray(data.items)) { applyLocal(); return false; }
-          if (reqConv === null && !ctx.state.convNeedCreate) {
-            // auto 态决议：无参请求响应带会话 id（服务端已落最新非空会话）——有
-            // 会话 → 采纳为显式会话（此后分键/回传/广播一致）；conversation_id
-            // 为 null（无任何会话）→ 置空白态，首条消息前建会话
-            const resolved = data.conversation_id;
-            if (typeof resolved === 'number' && resolved > 0) setConvState(resolved, false);
-            else setConvState(null, true);
-          }
-          const incoming = mapDbItems(data.items);
+          if (!r.ok) { applyLocal(); return false; }
+          const data = await r.json();
+          if (stale()) return false;
+          const extracted = extractV1Rows(data);
+          if (!extracted) { applyLocal(); return false; }
+          const incoming = mapDbItems(extracted.rows);
           const cachedImgs = (loadLocalHistory() || [])
             .filter(it => it.images && it.images.length
                           && !ctx.state.items.some(x => x.id === it.id));
@@ -748,7 +793,7 @@
           catch(e) { console.error('[agent-chat] pullHistory 渲染异常（items 已更新，不降级）:', e); }
           saveHistory(); // 缓存同步（值变更检测防写者风暴）
           return true;
-        }).catch(e => {
+        })().catch(e => {
           if (!stale()) {
             console.error('[agent-chat] pullHistory 拉取失败，本地缓存兜底:', e);
             applyLocal();
