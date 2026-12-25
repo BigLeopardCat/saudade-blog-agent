@@ -1,4 +1,5 @@
 import {ui} from './locale.js';
+import { createStatusIcon } from './status-icons.js';
 /** @returns {{text: string, steps: import('./host').ProgressStep[], mutatedTools: string[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null}} */
 export function createReplyState() { return { text: '', steps: [], mutatedTools: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null }; }
 export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle, onBubble, handleControl, onAccepted = undefined }) {
@@ -71,10 +72,24 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         if (cnt)
             cnt.textContent = state.steps.length ? `· ${state.steps.length} 步` : '';
     };
-    const addStep = (cls, text) => {
+    const addStep = (cls, text, phase = null) => {
         const line = document.createElement('div');
-        line.className = 'agent-process-line ' + cls;
-        line.textContent = text;
+        line.className = 'agent-process-line ' + cls + (phase ? ' is-' + phase : '');
+        const iconKind = phase === 'error'
+            ? 'error'
+            : phase === 'done'
+                ? 'success'
+                : phase === 'running'
+                    ? 'pending'
+                    : null;
+        if (iconKind) {
+            line.appendChild(createStatusIcon(iconKind));
+            const label = document.createElement('span');
+            label.textContent = text;
+            line.appendChild(label);
+        } else {
+            line.textContent = text;
+        }
         engine.appendProcessLine(ensureProcessBox(), line);
         state.steps.push({ cls, text });
         refreshCount();
@@ -130,9 +145,10 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         if (type === 'progress') {
             if (ev.tool && ev.status !== 'error' && !state.mutatedTools.includes(ev.tool))
                 state.mutatedTools.push(ev.tool);
-            if (typeof data === 'string')
-                addStep('step', data);
-            else {
+            if (typeof data === 'string') {
+                const phase = ev.phase || (ev.status === 'error' ? 'error' : ev.status ? 'done' : null);
+                addStep('step', data, phase);
+            } else {
                 window.__waifuWorkProgress.upsert(ensureProcessBox(), data, line => engine.appendProcessLine(processBox, line));
                 const step = state.steps.find(item => item.work?.id === data.work.id);
                 if (step)
@@ -193,7 +209,10 @@ export function renderFailed(applyMsg, span, errMsg, partial, meta = null) {
         note.dataset.errMsg = String(errMsg || '');
         if (meta?.traceId) note.dataset.traceId = String(meta.traceId);
         if (meta?.errorCode) note.dataset.errorCode = String(meta.errorCode);
-        note.textContent = errMsg;
+        note.appendChild(createStatusIcon('error'));
+        const errSpan = document.createElement('span');
+        errSpan.textContent = errMsg;
+        note.appendChild(errSpan);
         span.appendChild(note);
         const traceParts = [];
         if (meta?.convId != null && meta.convId !== '') traceParts.push(`#${meta.convId}`);
@@ -216,7 +235,10 @@ export function renderFailed(applyMsg, span, errMsg, partial, meta = null) {
                 const fbBtn = document.createElement('button');
                 fbBtn.type = 'button';
                 fbBtn.className = 'chat-feedback-btn chat-err-feedback-inline';
-                fbBtn.textContent = '⚑ 反馈异常';
+                fbBtn.appendChild(createStatusIcon('flag'));
+                const fbLabel = document.createElement('span');
+                fbLabel.textContent = '反馈异常';
+                fbBtn.appendChild(fbLabel);
                 fbBtn.addEventListener('click', () => {
                     meta.onFeedback({
                         source: 'chat_error',

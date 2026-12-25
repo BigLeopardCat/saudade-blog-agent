@@ -8,7 +8,7 @@ import hashlib
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -74,6 +74,8 @@ class SlotAcquirer(Protocol):
 
 
 GraphBuilder = Callable[[CallerIdentity], Any]
+ContextEnricher = Callable[[CallerIdentity, RunContext], Awaitable[RunContext]]
+RunSucceededHook = Callable[[CallerIdentity, RunContext], Awaitable[None]]
 
 
 @dataclass
@@ -252,12 +254,16 @@ class RunManager:
         checkpointer: Any = None,
         slot_pool: SlotAcquirer | None = None,
         settler: RunSettler | None = None,
+        context_enricher: ContextEnricher | None = None,
+        on_run_succeeded: RunSucceededHook | None = None,
     ) -> None:
         self.store = store
         self._graph_builder = graph_builder
         self._checkpointer = checkpointer
         self._slot_pool = slot_pool
         self._settler = settler
+        self._context_enricher = context_enricher
+        self._on_run_succeeded = on_run_succeeded
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._cancel_flags: dict[str, asyncio.Event] = {}
         self._subscribers: dict[str, set[asyncio.Queue[RunEventRecord | None]]] = {}
@@ -463,10 +469,13 @@ class RunManager:
             effective_input = await _heal_dangling_if_needed(graph, config, graph_input)
             run_context = RunContext.from_caller(
                 caller,
+                trace_id=trace.trace_id,
                 actor_kind=run.actor_kind.value,
                 page_context=page_context,
                 chat_quota=chat_quota,
             )
+            if self._context_enricher is not None:
+                run_context = await self._context_enricher(caller, run_context)
             session_raw = f"saudade-v2:{caller.uid}:{caller.role.value}:{caller.conversation_id}"
             session_key = hashlib.sha256(session_raw.encode("utf-8")).hexdigest()
             with session_scope(session_key), turn_tool_dedup_scope():
@@ -487,6 +496,8 @@ class RunManager:
                 await self._finalize_cancelled(run, trace)
             else:
                 await self._finalize_success_or_interrupt(run, exec_state, trace)
+                if self._on_run_succeeded is not None and not exec_state.interrupted:
+                    await self._on_run_succeeded(caller, run_context)
         except asyncio.CancelledError:
             await self._finalize_cancelled(run, trace)
         except Exception as exc:  # noqa: BLE001

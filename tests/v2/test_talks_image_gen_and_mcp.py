@@ -796,7 +796,7 @@ async def test_article_patch_ops_suite_policy_prompts_and_injection_guard() -> N
 
     # 6. Built-in MCP Prompts.
     plist = await mcp.handle_rpc({"jsonrpc": "2.0", "id": 7, "method": "prompts/list"})
-    assert plist is not None and len(plist["result"]["prompts"]) == 4
+    assert plist is not None and len(plist["result"]["prompts"]) == 5
     pget = await mcp.handle_rpc(
         {
             "jsonrpc": "2.0",

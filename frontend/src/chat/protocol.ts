@@ -27,7 +27,7 @@ interface TaskInputs {
   [key: string]: unknown;
 }
 interface ClientAction {
-  action: 'navigate' | 'theme' | 'effect' | 'scroll' | 'support_feedback';
+  action: 'navigate' | 'theme' | 'effect' | 'scroll' | 'support_feedback' | 'operator_escalation';
   [key: string]: unknown;
 }
 interface ApprovalRequestItem {
@@ -45,7 +45,7 @@ interface ApprovalRequest {
 export type ChatEvent =
   | {type: 'text'; data: string; seq?: number}
   | {type: 'error'; data: string; code?: string; traceId?: string; seq?: number}
-  | {type: 'progress'; data: string | {text: string; work: Work}; tool?: string; status?: string; seq?: number}
+  | {type: 'progress'; data: string | {text: string; work: Work}; tool?: string; status?: string; phase?: 'running' | 'done' | 'error'; seq?: number}
   | {type: 'done' | 'accepted'; data: {traceId?: string}; seq?: number}
   | {type: 'text_reset' | 'cancelled'; data: Record<string, never>; seq?: number}
   | {type: 'confirmation'; data: Confirmation; seq?: number}
@@ -76,7 +76,9 @@ const TOOL_LABELS: Record<string, string> = {
   my_activity: '查看个人动态',
   my_action: '执行个人操作',
   my_support: '处理客服与工单',
+  request_operator_decision: '向运营官发起异步协作',
   my_delete_notifications: '删除站内通知',
+  ops_memory: '读写运营备忘',
   admin_overview: '获取站点概览',
   admin_diagnostics: '读取站点诊断',
   admin_report: '生成运营报表',
@@ -135,7 +137,7 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
     return attach({type: 'text', data: value.text});
   }
   if (event === 'tool_start' && object(value) && typeof value.tool === 'string' && value.tool) {
-    return attach({type: 'progress', data: `正在${toolLabel(value.tool)}…`});
+    return attach({type: 'progress', data: `正在${toolLabel(value.tool)}…`, tool: value.tool, phase: 'running'});
   }
   if (event === 'tool_end' && object(value) && typeof value.tool === 'string' && typeof value.status === 'string') {
     const label = toolLabel(value.tool);
@@ -144,10 +146,11 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
       data: `${value.status === 'error' ? '执行失败' : '已完成'}：${label}`,
       tool: value.tool,
       status: value.status,
+      phase: value.status === 'error' ? 'error' : 'done',
     });
   }
   if (event === 'client_action' && object(value)
-      && ['navigate', 'theme', 'effect', 'scroll', 'support_feedback'].includes(String(value.action))) {
+      && ['navigate', 'theme', 'effect', 'scroll', 'support_feedback', 'operator_escalation'].includes(String(value.action))) {
     return attach({type: 'client_action', data: value as ClientAction});
   }
   if (event === 'approval_request' && object(value) && value.kind === 'hitl_approval'

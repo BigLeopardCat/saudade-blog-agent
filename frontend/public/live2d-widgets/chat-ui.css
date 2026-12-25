@@ -1120,4 +1120,153 @@
   background: #e85275; border-color: #e85275; color: #fff; font-weight: 500;
 }
 #waifu-chat .chat-support-btn:disabled { opacity: 0.6; cursor: not-allowed; }
-#waifu-chat .chat-support-done { font-size: 12.5px; font-weight: 500; color: var(--chat-ink); }
+#waifu-chat .chat-support-done {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12.5px; font-weight: 500; color: var(--chat-ink);
+}
+
+/* Custom inline SVG animated status icons (replacing native character emojis). */
+#waifu-chat .agent-process-line {
+  display: flex; align-items: flex-start; gap: 6px;
+}
+#waifu-chat .chat-msg-err-note {
+  display: flex; align-items: flex-start; gap: 6px;
+}
+#waifu-chat .chat-err-feedback-inline {
+  display: inline-flex; align-items: center; gap: 4px;
+}
+#waifu-chat .chat-status-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; width: 16px; height: 16px; margin-top: 1px;
+  color: var(--chat-muted);
+}
+#waifu-chat .chat-status-svg { display: block; width: 16px; height: 16px; }
+#waifu-chat .chat-status-icon.is-pending { color: #d85a82; }
+#waifu-chat .chat-status-icon.is-success { color: #2b9b66; }
+#waifu-chat .chat-status-icon.is-error { color: var(--chat-danger, #d94c5b); }
+#waifu-chat .chat-status-icon.is-degraded { color: #c4842d; }
+#waifu-chat .chat-status-icon.is-flag { color: currentColor; width: 14px; height: 14px; margin-top: 0; }
+#waifu-chat .chat-status-icon.is-flag .chat-status-svg { width: 14px; height: 14px; }
+
+#waifu-chat .chat-svg-orbit {
+  transform-origin: 10px 10px;
+  animation: chat-svg-spin 1.05s linear infinite;
+}
+#waifu-chat .chat-svg-pulse {
+  transform-origin: 10px 10px;
+  animation: chat-svg-pulse 1.8s ease-in-out infinite;
+}
+#waifu-chat .chat-svg-check {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 0;
+  animation: chat-svg-draw 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+#waifu-chat .chat-status-icon.is-error .chat-status-svg {
+  animation: chat-svg-shake 0.38s ease-in-out both;
+}
+
+/* Floating 泠月喵 Q-chibi sticker badge for status & escalation cards. */
+#waifu-chat .chat-sticker-badge {
+  width: 44px; height: 44px; object-fit: contain; flex-shrink: 0;
+  border-radius: 10px; user-select: none; pointer-events: none;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.12));
+}
+#waifu-chat .chat-support-done .chat-sticker-badge { width: 34px; height: 34px; }
+#waifu-chat .chat-sticker-badge.is-pending,
+#waifu-chat .chat-sticker-badge.is-degraded {
+  animation: chat-sticker-float 2.6s ease-in-out infinite;
+}
+#waifu-chat .chat-sticker-badge.is-approved,
+#waifu-chat .chat-sticker-badge.is-replied {
+  animation: chat-sticker-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Non-blocking Async Operator Escalation Card (ADR-0043). */
+#waifu-chat .chat-escalation-card {
+  margin-top: 10px; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--chat-line); background: var(--chat-soft);
+  color: var(--chat-ink); font-size: 12.5px;
+  display: flex; align-items: flex-start; gap: 10px;
+  animation: chat-card-in 0.24s ease-out both;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+#waifu-chat .chat-escalation-card[data-state='pending'] {
+  border-color: rgba(232, 82, 117, 0.42);
+}
+#waifu-chat .chat-escalation-card[data-state='approved'],
+#waifu-chat .chat-escalation-card[data-state='replied'] {
+  border-color: rgba(43, 155, 102, 0.45);
+}
+#waifu-chat .chat-escalation-card[data-state='rejected'] {
+  border-color: rgba(217, 76, 91, 0.45);
+}
+#waifu-chat .chat-escalation-card[data-state='degraded'] {
+  border-color: rgba(196, 132, 45, 0.45);
+}
+#waifu-chat .chat-escalation-media {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+#waifu-chat .chat-escalation-body { flex: 1; min-width: 0; display: grid; gap: 4px; }
+#waifu-chat .chat-escalation-head {
+  display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--chat-ink);
+}
+#waifu-chat .chat-escalation-summary {
+  font-size: 12px; color: var(--chat-ink); opacity: 0.92; word-break: break-word;
+}
+#waifu-chat .chat-escalation-hint {
+  font-size: 11.5px; color: var(--chat-muted); line-height: 1.45;
+}
+#waifu-chat .chat-escalation-actions {
+  display: flex; align-items: center; gap: 10px; margin-top: 3px; flex-wrap: wrap;
+}
+#waifu-chat .chat-escalation-btn {
+  cursor: pointer; border: 1px solid var(--chat-line); border-radius: 7px;
+  padding: 3px 9px; font-size: 11.5px; background: var(--chat-paper); color: var(--chat-ink);
+}
+#waifu-chat .chat-escalation-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+#waifu-chat .chat-escalation-link {
+  font-size: 11.5px; color: #d85a82; text-decoration: none;
+}
+#waifu-chat .chat-escalation-link:hover { text-decoration: underline; }
+
+@keyframes chat-svg-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes chat-svg-pulse {
+  0%, 100% { opacity: 0.2; transform: scale(0.96); }
+  50% { opacity: 0.5; transform: scale(1.04); }
+}
+@keyframes chat-svg-draw {
+  from { stroke-dashoffset: 18; opacity: 0.2; }
+  to { stroke-dashoffset: 0; opacity: 1; }
+}
+@keyframes chat-svg-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-2px); }
+  75% { transform: translateX(2px); }
+}
+@keyframes chat-sticker-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+@keyframes chat-sticker-pop {
+  0% { transform: scale(0.84); opacity: 0.4; }
+  65% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes chat-card-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #waifu-chat .chat-svg-orbit,
+  #waifu-chat .chat-svg-pulse,
+  #waifu-chat .chat-svg-check,
+  #waifu-chat .chat-status-icon.is-error .chat-status-svg,
+  #waifu-chat .chat-sticker-badge,
+  #waifu-chat .chat-escalation-card {
+    animation: none !important;
+    transition: none !important;
+  }
+}

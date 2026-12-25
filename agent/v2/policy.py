@@ -37,11 +37,14 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "ops_daily_brief": RiskTier.TIER_0_READ,
     "ops_content_audit": RiskTier.TIER_0_READ,
     "ops_audit_log": RiskTier.TIER_0_READ,
+    "ops_feedback_digest": RiskTier.TIER_0_READ,
+    "ops_list_escalations": RiskTier.TIER_0_READ,
     "iot_list_devices": RiskTier.TIER_0_READ,
     "iot_device_telemetry": RiskTier.TIER_0_READ,
     # Tier 1 default (direct execution with Idempotency-Key)
     "my_action": RiskTier.TIER_1_LOW_WRITE,
     "my_support": RiskTier.TIER_1_LOW_WRITE,
+    "request_operator_decision": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_article": RiskTier.TIER_1_LOW_WRITE,
     "admin_edit_article": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_talk": RiskTier.TIER_1_LOW_WRITE,
@@ -52,6 +55,8 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_manage_gallery": RiskTier.TIER_1_LOW_WRITE,
     "admin_image_generation": RiskTier.TIER_1_LOW_WRITE,
     "ops_memory": RiskTier.TIER_1_LOW_WRITE,
+    "ops_proposals": RiskTier.TIER_1_LOW_WRITE,
+    "ops_resolve_escalation": RiskTier.TIER_1_LOW_WRITE,
     "manage_schedule": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
     # Tier 2 always: destructive deletions / sanctions / site-wide broadcast / hardware-cmd
@@ -83,6 +88,7 @@ _READ_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
     "admin_moderate": frozenset({"detail"}),
     "admin_image_generation": frozenset({"options", "list", "detail"}),
     "ops_memory": frozenset({"list"}),
+    "ops_proposals": frozenset({"list"}),
 }
 
 

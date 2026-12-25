@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -14,6 +17,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from agent.v2.rag.store import ChunkStore
 from agent.v2.rag.worker import embed_texts_openai_compatible
+from agent.v2.redaction import redact_secrets
 from agent.v2.runs.store import InMemoryRunStore, PostgresRunStore, RunStore
 from config.settings import settings
 
@@ -27,6 +31,7 @@ MIN_VECTOR_SCORE = 0.60
 MIN_LEXICAL_STRONG_SCORE = 0.60
 MIN_HYBRID_VECTOR_WITH_STRONG_LEX = 0.50
 MIN_LEXICAL_ONLY_SCORE = 0.60
+LOW_CONFIDENCE_TOP_SCORE = 0.65
 
 _active_chunk_store: ChunkStore | None = None
 _active_chunk_loop: asyncio.AbstractEventLoop | None = None
@@ -137,11 +142,64 @@ def passes_relevance_gate(scores: Mapping[str, Any] | None) -> bool:
     return True
 
 
+def _extract_top_score(items: list[dict[str, Any]]) -> float | None:
+    best: float | None = None
+    for item in items:
+        scores = item.get("scores")
+        if not isinstance(scores, Mapping):
+            continue
+        for key in ("vector", "lexical", "bm25"):
+            val = scores.get(key)
+            if isinstance(val, int | float) and not isinstance(val, bool):
+                fv = float(val)
+                if best is None or fv > best:
+                    best = fv
+    return round(best, 4) if best is not None else None
+
+
+def record_rag_miss(
+    query: str,
+    *,
+    mode: str,
+    raw_count: int,
+    kept_count: int,
+    top_score: float | None,
+    base_dir: Path | None = None,
+) -> Path | None:
+    """Append a redacted zero-hit or low-confidence RAG query to `{trace_dir}/rag_misses.jsonl`."""
+    cleaned = " ".join(query.split()).strip()
+    if not cleaned:
+        return None
+    if kept_count == 0:
+        reason = "zero_hit"
+    elif top_score is not None and top_score < LOW_CONFIDENCE_TOP_SCORE:
+        reason = "low_confidence"
+    else:
+        return None
+    target = (base_dir or Path(settings.trace_dir)) / "rag_misses.jsonl"
+    record = {
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        "query": redact_secrets(cleaned, profile="strict")[:120],
+        "mode": mode,
+        "raw_count": raw_count,
+        "kept_count": kept_count,
+        "top_score": top_score,
+        "reason": reason,
+    }
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+        return target
+    except OSError:
+        return None
+
+
 async def _query_chunk_store(
     store: ChunkStore,
     query: str,
     limit: int,
-) -> tuple[list[dict[str, Any]], str, int]:
+) -> tuple[list[dict[str, Any]], str, int, float | None]:
     query_vec: list[float] | None = None
     route_mode = "pg_lexical"
     if settings.embedding_base_url.strip() and settings.embedding_model.strip():
@@ -154,13 +212,10 @@ async def _query_chunk_store(
             logger.warning("[v2.rag] query embedding unavailable, falling back to lexical: %s", exc)
 
     raw_hits = await store.hybrid_search(query, query_vector=query_vec, top_k=limit)
-    kept: list[dict[str, Any]] = []
-    for hit in raw_hits[:limit]:
-        item = hit.to_semantic_hit(route=route_mode)
-        if not passes_relevance_gate(item.get("scores")):
-            continue
-        kept.append(item)
-    return kept, route_mode, len(raw_hits)
+    raw_items = [hit.to_semantic_hit(route=route_mode) for hit in raw_hits[:limit]]
+    kept = [item for item in raw_items if passes_relevance_gate(item.get("scores"))]
+    top_score = _extract_top_score(kept or raw_items)
+    return kept, route_mode, len(raw_hits), top_score
 
 
 def default_semantic_search(query: str, limit: int = 5) -> list[dict[str, Any]]:
@@ -172,18 +227,26 @@ def default_semantic_search(query: str, limit: int = 5) -> list[dict[str, Any]]:
     t0 = time.perf_counter()
     try:
         future = asyncio.run_coroutine_threadsafe(_query_chunk_store(store, query, limit), loop)
-        results, route_mode, raw_count = future.result(timeout=8.0)
+        results, route_mode, raw_count, top_score = future.result(timeout=8.0)
     except Exception as exc:  # noqa: BLE001
         logger.debug("[v2.rag] single-track article_chunk search skipped: %s", exc)
         return []
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     logger.info(
-        "[v2.rag] query=%r mode=%s raw=%d kept=%d elapsed_ms=%.1f",
+        "[v2.rag] query=%r mode=%s raw=%d kept=%d top=%s elapsed_ms=%.1f",
         query[:60],
         route_mode,
         raw_count,
         len(results),
+        top_score,
         elapsed_ms,
+    )
+    record_rag_miss(
+        query,
+        mode=route_mode,
+        raw_count=raw_count,
+        kept_count=len(results),
+        top_score=top_score,
     )
     return results

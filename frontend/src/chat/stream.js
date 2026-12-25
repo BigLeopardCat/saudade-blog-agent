@@ -431,6 +431,16 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                         subject: data.subject || '',
                                         summary: data.summary || '',
                                     }
+                                    : data.action === 'operator_escalation'
+                                    ? {
+                                        kind: 'operator_escalation',
+                                        case_id: data.case_id || null,
+                                        category: data.category || '',
+                                        requested_action: data.requested_action || '',
+                                        status: data.status || 'pending',
+                                        degraded_to_manual: Boolean(data.degraded_to_manual),
+                                        expires_at: data.expires_at || '',
+                                    }
                                     : null;
                                 if (cmd) {
                                     programCmds.push(cmd);

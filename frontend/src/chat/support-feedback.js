@@ -1,3 +1,5 @@
+import { createStatusIcon, createStickerBadge } from './status-icons.js';
+
 const SKIP_SELECTORS = '#waifu-chat, #waifu, script, style, noscript, svg, canvas, nav, footer, input[type="password"]';
 
 export function readPageExcerpt(doc = typeof document !== 'undefined' ? document : null, maxChars = 1400) {
@@ -24,13 +26,15 @@ export function readPageExcerpt(doc = typeof document !== 'undefined' ? document
 
 async function postV1(path, body, token) {
     const idem = `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const headers = {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idem,
+    };
+    if (token) headers.Authorization = 'Bearer ' + token;
     const resp = await fetch(path, {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + token,
-            'Idempotency-Key': idem,
-        },
+        credentials: 'include',
+        headers,
         body: JSON.stringify(body),
     });
     const payload = await resp.json().catch(() => null);
@@ -237,7 +241,11 @@ export function mountSupportFeedbackCard(container, cmd, traceCtx = null) {
             card.replaceChildren();
             const done = document.createElement('div');
             done.className = 'chat-support-done';
-            done.textContent = `已确认解决 · 感谢你给泠月喵的 ${stars}（${selectedScore}/5）评分！`;
+            done.appendChild(createStickerBadge('approved'));
+            done.appendChild(createStatusIcon('success'));
+            const doneText = document.createElement('span');
+            doneText.textContent = `已确认解决 · 感谢你给泠月喵的 ${stars}（${selectedScore}/5）评分！`;
+            done.appendChild(doneText);
             card.appendChild(done);
         } catch (_) {
             statusLine.textContent = '网络异常，请稍后再试。';
@@ -306,9 +314,13 @@ export function mountSupportFeedbackCard(container, cmd, traceCtx = null) {
             card.replaceChildren();
             const done = document.createElement('div');
             done.className = 'chat-support-done';
-            done.textContent = cid
+            done.appendChild(createStickerBadge('replied'));
+            done.appendChild(createStatusIcon('success'));
+            const doneText = document.createElement('span');
+            doneText.textContent = cid
                 ? `已转为人工工单 #${cid}（已附带诉求与溯源信息），管理员回复后会通过站内通知提醒你。`
                 : '已提交人工工单（已附带诉求与溯源信息），管理员回复后会通过站内通知提醒你。';
+            done.appendChild(doneText);
             card.appendChild(done);
         } catch (_) {
             statusLine.textContent = '网络异常，请稍后再试。';

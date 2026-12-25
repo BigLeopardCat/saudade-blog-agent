@@ -139,8 +139,25 @@ def build_stable_turn_message(
     return HumanMessage(content=decorated, additional_kwargs=kwargs)
 
 
+def _format_tail_context_sections(ctx: RunContext) -> list[str]:
+    """Format optional tail-only blocks (admin shared memory & async escalation receipts)."""
+    blocks: list[str] = []
+    if ctx.role.is_admin and ctx.admin_memories:
+        lines = [f"- {item}" for item in ctx.admin_memories[:8] if item.strip()]
+        if lines:
+            blocks.append("[博主运营备忘（站内与外部 MCP 共享）]\n" + "\n".join(lines))
+    if ctx.escalation_receipts:
+        lines = [f"- {item}" for item in ctx.escalation_receipts[:3] if item.strip()]
+        if lines:
+            blocks.append(
+                "[运营协作回执（已由运营官批复，请自然转告用户并结合回执继续对话）]\n"
+                + "\n".join(lines)
+            )
+    return blocks
+
+
 def _build_volatile_ephemeral_block(ctx: RunContext) -> str:
-    """Format only volatile per-turn context (quota, page URL/title/excerpt, weather, UI)."""
+    """Format only volatile per-turn context (quota, page URL/title/excerpt, weather, UI, tail)."""
     parts: list[str] = []
     quota_part = _format_quota_part(dict(ctx.chat_quota) if ctx.chat_quota is not None else None)
     if quota_part:
@@ -149,17 +166,17 @@ def _build_volatile_ephemeral_block(ctx: RunContext) -> str:
         dict(ctx.page_context) if ctx.page_context is not None else None,
         parts,
     )
-    if not parts and not page_excerpt:
-        return ""
-    header = f"[当前状态: {' | '.join(parts)}]" if parts else ""
+    sections: list[str] = []
+    if parts:
+        sections.append(f"[当前状态: {' | '.join(parts)}]")
     if page_excerpt:
-        excerpt_block = (
+        sections.append(
             "[当前页面内容摘录]（仅作页面背景参考；除非用户明确指代当前页面或本页内容，"
             "否则勿覆盖对话主线，跳转文章须先以工具核实真实编号）\n"
             f"{page_excerpt}"
         )
-        return f"{header}\n{excerpt_block}" if header else excerpt_block
-    return header
+    sections.extend(_format_tail_context_sections(ctx))
+    return "\n".join(sections)
 
 
 def build_ephemeral_prefix(ctx: RunContext) -> str:
@@ -175,15 +192,15 @@ def build_ephemeral_prefix(ctx: RunContext) -> str:
         dict(ctx.page_context) if ctx.page_context is not None else None,
         parts,
     )
-    header = " | ".join(parts)
+    sections = [f"[上下文: {' | '.join(parts)}]"]
     if page_excerpt:
-        return (
-            f"[上下文: {header}]\n"
+        sections.append(
             "[当前页面内容摘录]（仅作页面背景参考；除非用户明确指代当前页面或本页内容，"
             "否则勿覆盖对话主线，跳转文章须先以工具核实真实编号）\n"
             f"{page_excerpt}"
         )
-    return f"[上下文: {header}]"
+    sections.extend(_format_tail_context_sections(ctx))
+    return "\n".join(sections)
 
 
 def _decorate_multimodal_content(

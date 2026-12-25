@@ -25,6 +25,7 @@ class WatchdogConfig:
     mem_warn_pct: float = 90.0
     cooldown_seconds: float = 1800.0
     webhook_url: str = ""
+    internal_message_secret: str = ""
     backend_base: str = ""
     embedding_health_url: str = ""
 
@@ -101,6 +102,55 @@ async def _post_webhook(
     except httpx.HTTPError:
         logger.warning(
             "[watchdog] webhook delivery failed for %s", finding.signature, exc_info=True
+        )
+        return False
+
+
+async def _post_internal_notice(
+    backend_base: str,
+    secret: str,
+    owner_uid: int,
+    finding: WatchdogFinding,
+    *,
+    now_ts: float,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> bool:
+    if not secret.strip() or owner_uid <= 0:
+        return False
+    base = (backend_base or _host_base_url()).rstrip("/")
+    safe_sig = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in finding.signature)[:32]
+    kind = "rec" if finding.is_recovery else "alt"
+    idem_key = f"wd-{safe_sig}-{kind}-{int(now_ts // 300)}"
+    title = f"[站点巡检] {finding.title}"[:60]
+    payload: dict[str, Any] = {
+        "from_user_id": owner_uid,
+        "to_user_id": owner_uid,
+        "title": title,
+        "content": finding.detail[:400],
+        "deliver_message": False,
+        "notify": True,
+        "notify_title": title,
+        "notify_content": finding.detail[:400],
+        "notify_link": "/dashboard/analytics",
+        "sensitive": False,
+        "notify_sensitive": False,
+    }
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(6.0), transport=transport, trust_env=False
+        ) as client:
+            resp = await client.post(
+                f"{base}/api/v1/internal/messages",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {secret.strip()}",
+                    "Idempotency-Key": idem_key,
+                },
+            )
+            return resp.is_success
+    except httpx.HTTPError:
+        logger.warning(
+            "[watchdog] internal notice delivery failed for %s", finding.signature, exc_info=True
         )
         return False
 
@@ -227,6 +277,20 @@ class HealthWatchdog:
             await self._save_active_alerts()
 
         for item in emitted:
+            action_taken = "ledger_only"
+            if self._cfg.webhook_url:
+                ok = await _post_webhook(self._cfg.webhook_url, item, transport=self._transport)
+                action_taken = "webhook" if ok else "webhook_failed"
+            elif self._cfg.internal_message_secret.strip():
+                ok = await _post_internal_notice(
+                    self._cfg.backend_base,
+                    self._cfg.internal_message_secret,
+                    self._cfg.owner_uid,
+                    item,
+                    now_ts=now,
+                    transport=self._transport,
+                )
+                action_taken = "internal_notice" if ok else "internal_notice_failed"
             await self._store.append_ledger(
                 LedgerEntry(
                     owner_uid=self._cfg.owner_uid,
@@ -235,9 +299,7 @@ class HealthWatchdog:
                     autonomy_level="L0",
                     summary=f"[巡检] {item.title}",
                     target_ref=item.signature,
-                    action_taken="webhook" if self._cfg.webhook_url else "ledger_only",
+                    action_taken=action_taken,
                 )
             )
-            if self._cfg.webhook_url:
-                await _post_webhook(self._cfg.webhook_url, item, transport=self._transport)
         return emitted

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from agent.v2.client import BlogV1Client
 from agent.v2.middleware import current_tool_call_id
 from agent.v2.redaction import redact_secrets
+from agent.v2.state import current_run_context
 
 
 def _sanitize_key_part(raw: str) -> str:
@@ -140,6 +141,31 @@ class MySupportArgs(BaseModel):
     )
     rating: int | None = Field(default=None, ge=1, le=5, description="1 至 5 星服务评分。")
     rating_comment: str = Field(default="", description="可选服务评价文字（最多 500 字）。")
+
+
+class RequestOperatorDecisionArgs(BaseModel):
+    category: str = Field(
+        ...,
+        min_length=1,
+        max_length=48,
+        description=(
+            "协作申请分类：quota_adjust（额度调整）、content_correction（文章纠错）、"
+            "bug_report（站点或助手故障）、access_request（扩展服务/权限申请）、"
+            "other（其他），或扩展 FAQ 中标注的 category。"
+        ),
+    )
+    summary: str = Field(
+        ...,
+        min_length=4,
+        max_length=400,
+        description="客观简洁的诉求与背景摘要（勿包含敏感凭证）。",
+    )
+    requested_action: str = Field(
+        ...,
+        min_length=2,
+        max_length=120,
+        description="期望运营官批复或协助执行的具体动作。",
+    )
 
 
 def _format_inbox_notification_line(n: dict[str, Any]) -> str:
@@ -633,6 +659,72 @@ async def _run_my_support(
     return f"已更新工单：{_format_support_case_line(data)}", {}
 
 
+async def _run_request_operator_decision(
+    client: BlogV1Client,
+    *,
+    category: str,
+    summary: str,
+    requested_action: str,
+    config: RunnableConfig | None = None,
+) -> tuple[str, dict[str, Any]]:
+    ctx = current_run_context()
+    configurable = (config or {}).get("configurable") or {}
+    raw_conv = ctx.conversation_id if ctx is not None else configurable.get("conversation_id", 0)
+    conversation_id = int(raw_conv) if isinstance(raw_conv, int) and raw_conv > 0 else 0
+    if conversation_id <= 0:
+        return "当前不在有效会话上下文中，无法发起异步运营协作，请改用常规工单。", {}
+
+    clean_cat = category.strip().lower()[:48]
+    safe_summary = redact_secrets(" ".join(summary.split()), profile="strict")[:400]
+    safe_action = redact_secrets(" ".join(requested_action.split()), profile="strict")[:120]
+    if not clean_cat or not safe_summary or not safe_action:
+        return "发起运营协作申请需要填写有效的 category、summary 与 requested_action。", {}
+
+    trace_id = (ctx.trace_id if ctx is not None else "").strip()[:64]
+    payload: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "category": clean_cat,
+        "summary": safe_summary,
+        "requested_action": safe_action,
+    }
+    if trace_id:
+        payload["source_trace_id"] = trace_id
+    idem = make_idempotency_key(config, "operator-escalation", payload=payload)
+    res = await client.post(
+        "/api/v1/me/support/escalations",
+        json_body=payload,
+        config=config,
+        idempotency_key=idem,
+    )
+    if not res.ok:
+        return f"未能提交实时运营协作申请：{res.error_message}", {}
+    data = res.data if isinstance(res.data, dict) else {}
+    case_id = data.get("case_id")
+    degraded = bool(data.get("degraded_to_manual"))
+    expires_at = str(data.get("expires_at") or "")
+    note = (
+        f"已为你提交运营协作工单 #{case_id}（当前请求较多，已自动转为常规工单跟进）；"
+        "你可以继续与我正常对话，运营处理完成后会通过站内通知提醒你。"
+        if degraded
+        else f"已向站长/运营官异步提交协作申请（单号 #{case_id}），当前对话不会被阻塞，"
+        "我们可以继续聊别的话题；运营批复后状态卡会自动更新并在后续对话中同步给你。"
+    )
+    return (
+        note,
+        {
+            "client_action": {
+                "action": "operator_escalation",
+                "case_id": case_id,
+                "category": clean_cat,
+                "requested_action": safe_action,
+                "status": "pending",
+                "degraded_to_manual": degraded,
+                "expires_at": expires_at,
+            }
+        },
+    )
+
+
 def build_me_tools(
     client: BlogV1Client,
     *,
@@ -715,6 +807,20 @@ def build_me_tools(
             config=config,
         )
 
+    async def request_operator_decision(
+        category: str,
+        summary: str,
+        requested_action: str,
+        config: RunnableConfig,
+    ) -> tuple[str, dict[str, Any]]:
+        return await _run_request_operator_decision(
+            client,
+            category=category,
+            summary=summary,
+            requested_action=requested_action,
+            config=config,
+        )
+
     support_desc = (
         "在对话框内直接处理客服工单与满意度评分：查询/提交/补充/转人工工单，"
         "确认已解决并打 1-5 星评分，或在答疑完成后弹出「确认已解决 + 五星评分」卡片。"
@@ -755,6 +861,16 @@ def build_me_tools(
             name="my_support",
             description=support_desc,
             args_schema=MySupportArgs,
+            response_format="content_and_artifact",
+        ),
+        StructuredTool.from_function(
+            coroutine=request_operator_decision,
+            name="request_operator_decision",
+            description=(
+                "遇到需要站长/运营官审批或越权决策的请求时，异步向运营侧发起协作申请（非阻塞，"
+                "不打断后续对话，并展示实时进度卡；仅已登录常规账号可用，受频次限制）。"
+            ),
+            args_schema=RequestOperatorDecisionArgs,
             response_format="content_and_artifact",
         ),
     ]

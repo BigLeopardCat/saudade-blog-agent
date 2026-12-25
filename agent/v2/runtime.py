@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
@@ -20,13 +20,15 @@ from langgraph.checkpoint.memory import MemorySaver
 from agent.api.authentication import verify_assertion_claims
 from agent.scheduling.delegation_store import save_background_delegation
 from agent.scheduling.service import DbosSchedulerService
-from agent.v2.client import BlogV1Client
+from agent.v2.client import BlogV1Client, _host_base_url
 from agent.v2.extensions.registry import ExtensionRegistry
 from agent.v2.graph import build_graph, resolve_recursion_limit
 from agent.v2.persistence import default_semantic_search
+from agent.v2.redaction import redact_secrets
 from agent.v2.runs.manager import RunManager, RunSettler
 from agent.v2.runs.store import InMemoryRunStore, RunStore
-from agent.v2.state import CallerIdentity, Role
+from agent.v2.state import CallerIdentity, Role, RunContext
+from agent.v2.steward.store import StewardStore
 from agent.v2.tools import build_tool_registry
 from agent.v2.tools.public import format_extension_catalog
 from config.settings import settings
@@ -134,12 +136,14 @@ class V2Runtime:
         run_store: RunStore | None = None,
         slot_pool: ChatSlotPool | None = None,
         settler: RunSettler | None = None,
+        steward_store: StewardStore | None = None,
     ) -> None:
         self._model_factory = model_factory
         self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or MemorySaver()
         self.client = client or BlogV1Client()
         self.extensions = extensions or ExtensionRegistry([])
         self.scheduler = scheduler
+        self.steward_store = steward_store
         self.semantic_search = (
             semantic_search if semantic_search is not None else default_semantic_search
         )
@@ -157,6 +161,8 @@ class V2Runtime:
             checkpointer=self.checkpointer,
             slot_pool=slot_pool,
             settler=settler,
+            context_enricher=self.enrich_run_context,
+            on_run_succeeded=self.on_run_succeeded,
         )
 
     def _get_llm_http_client(self) -> httpx.AsyncClient | None:
@@ -262,6 +268,129 @@ class V2Runtime:
 
         self._support_ext_refresh_task = loop.create_task(_bg())
 
+    async def load_admin_memories(self, uid: int) -> tuple[str, ...]:
+        """Load up to 8 active admin preference/rule entries from shared `steward_memory`."""
+        if self.steward_store is None or uid <= 0:
+            return ()
+        try:
+            items = await self.steward_store.list_memory(uid, active_only=True)
+        except Exception:  # noqa: BLE001
+            logger.debug("[v2.runtime] failed to load admin memories", exc_info=True)
+            return ()
+        lines: list[str] = []
+        for item in items:
+            if item.kind not in {"preference", "rule"}:
+                continue
+            content = " ".join(item.content.split())[:180]
+            if content:
+                lines.append(f"[{item.kind}/{item.key}] {content}")
+            if len(lines) >= 8:
+                break
+        return tuple(lines)
+
+    async def load_pending_escalation_receipts(
+        self, uid: int, conversation_id: int
+    ) -> tuple[tuple[str, ...], tuple[int, ...]]:
+        """Fetch resolved, unconsumed async escalation receipts for `(uid, conversation_id)`."""
+        secret = settings.internal_message_secret.strip()
+        if uid <= 0 or conversation_id <= 0 or not secret:
+            return (), ()
+        base = _host_base_url().rstrip("/")
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(2.0),
+                transport=getattr(self.client, "_transport", None),
+                trust_env=False,
+            ) as http:
+                resp = await http.get(
+                    f"{base}/api/v1/internal/escalations/pending-injection",
+                    params={"user_id": uid, "conversation_id": conversation_id},
+                    headers={"Authorization": f"Bearer {secret}"},
+                )
+            if not resp.is_success:
+                return (), ()
+            payload = resp.json()
+            raw_items = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(raw_items, list) or not raw_items:
+                return (), ()
+        except Exception:  # noqa: BLE001
+            logger.debug("[v2.runtime] failed to load pending escalation receipts", exc_info=True)
+            return (), ()
+
+        lines: list[str] = []
+        case_ids: list[int] = []
+        for item in raw_items[:3]:
+            if not isinstance(item, dict):
+                continue
+            cid = item.get("caseId") or item.get("case_id")
+            if not isinstance(cid, int) or cid <= 0:
+                continue
+            status = str(item.get("status") or "resolved")
+            cat = str(item.get("category") or "other")
+            raw_note = str(item.get("staffNote") or item.get("staff_note") or "").strip()
+            safe_note = redact_secrets(" ".join(raw_note.split()), profile="strict")[:240]
+            lines.append(
+                f"协作单 #{cid}（{cat}，状态：{status}）：{safe_note or '运营已完成处理'}"
+            )
+            case_ids.append(cid)
+        return tuple(lines), tuple(case_ids)
+
+    async def mark_escalation_receipts_injected(
+        self, uid: int, conversation_id: int, case_ids: Sequence[int]
+    ) -> None:
+        """Atomically mark injected async escalation receipts consumed after turn completion."""
+        secret = settings.internal_message_secret.strip()
+        ids = [int(cid) for cid in case_ids if isinstance(cid, int) and cid > 0]
+        if uid <= 0 or conversation_id <= 0 or not ids or not secret:
+            return
+        base = _host_base_url().rstrip("/")
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(2.0),
+                transport=getattr(self.client, "_transport", None),
+                trust_env=False,
+            ) as http:
+                await http.post(
+                    f"{base}/api/v1/internal/escalations/mark-injected",
+                    json={
+                        "user_id": uid,
+                        "conversation_id": conversation_id,
+                        "case_ids": ids,
+                    },
+                    headers={"Authorization": f"Bearer {secret}"},
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug("[v2.runtime] failed to mark escalation receipts injected", exc_info=True)
+
+    async def enrich_run_context(self, caller: CallerIdentity, ctx: RunContext) -> RunContext:
+        """Attach shared admin memories & pending escalation receipts (fail-open)."""
+        memories = await self.load_admin_memories(caller.uid) if caller.role.is_admin else ()
+        receipts, case_ids = (
+            await self.load_pending_escalation_receipts(caller.uid, caller.conversation_id)
+            if caller.role.is_authenticated and caller.conversation_id > 0
+            else ((), ())
+        )
+        if not memories and not receipts:
+            return ctx
+        return RunContext.from_caller(
+            caller,
+            trace_id=ctx.trace_id,
+            actor_kind=ctx.actor_kind,
+            page_context=ctx.page_context,
+            chat_quota=ctx.chat_quota,
+            admin_memories=memories,
+            escalation_receipts=receipts,
+            injected_escalation_ids=case_ids,
+            now=ctx.now,
+        )
+
+    async def on_run_succeeded(self, caller: CallerIdentity, ctx: RunContext) -> None:
+        """Consume any escalation receipts that were delivered in a completed turn."""
+        if ctx.injected_escalation_ids:
+            await self.mark_escalation_receipts_injected(
+                caller.uid, caller.conversation_id, ctx.injected_escalation_ids
+            )
+
     async def aclose(self) -> None:
         if self._support_ext_refresh_task is not None and not self._support_ext_refresh_task.done():
             self._support_ext_refresh_task.cancel()
@@ -332,6 +461,7 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
         semantic_search=runtime.semantic_search,
         extra_tools=extra,
         extension_catalog=runtime.support_extension_catalog,
+        steward_store=runtime.steward_store,
     )
     tools = registry.tools_for_role(caller.role)
     with session_scope(_provider_session_key(caller)):

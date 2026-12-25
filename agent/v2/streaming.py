@@ -282,6 +282,23 @@ def _error_sse_frame(trace: TurnTrace, exc: Exception, thread_id: str) -> str:
     )
 
 
+async def _prepare_run_context(
+    runtime: V2Runtime,
+    caller: CallerIdentity,
+    *,
+    trace_id: str,
+    page_context: dict[str, Any] | None,
+    chat_quota: dict[str, Any] | None,
+) -> RunContext:
+    ctx = RunContext.from_caller(
+        caller,
+        trace_id=trace_id,
+        page_context=page_context,
+        chat_quota=chat_quota,
+    )
+    return await runtime.enrich_run_context(caller, ctx)
+
+
 async def _stream_graph(
     runtime: V2Runtime,
     caller: CallerIdentity,
@@ -298,13 +315,15 @@ async def _stream_graph(
 ) -> AsyncIterator[str]:
     graph = _build_turn_graph(runtime, caller)
     config = _build_run_config(caller, with_media_handler=has_images)
-    run_context = RunContext.from_caller(
-        caller,
-        page_context=page_context,
-        chat_quota=chat_quota,
-    )
     trace = _build_turn_trace(
         caller, kind=kind, message_preview=message_preview, hitl_decision=hitl_decision
+    )
+    run_context = await _prepare_run_context(
+        runtime,
+        caller,
+        trace_id=trace.trace_id,
+        page_context=page_context,
+        chat_quota=chat_quota,
     )
     reply_chunks: list[str] = []
     recent_ai_messages: list[AnyMessage] = []
@@ -363,6 +382,7 @@ async def _stream_graph(
             await _finish_normal_stream(aiter, trace)
 
     if not interrupted:
+        await runtime.on_run_succeeded(caller, run_context)
         yield _sse("done", {"reply": "".join(reply_chunks)})
 
 

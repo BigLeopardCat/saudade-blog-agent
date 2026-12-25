@@ -1,4 +1,5 @@
 import { mountSupportFeedbackCard } from './support-feedback.js';
+import { mountOperatorEscalationCard } from './operator-escalation.js';
 
 export function createCommandDispatcher({ browserActions, roundConvId, msg, processFrom, appearance, navConfirm }) {
     const { markVisitorChoice, applyDarkMode, toggleEffect } = appearance;
@@ -105,6 +106,12 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
                 convId: roundConvId,
                 traceId,
             });
+            return c.__done;
+        }
+        if (c.kind === 'operator_escalation') {
+            if (!allowDeferred || !contentSpan)
+                return false;
+            c.__done = mountOperatorEscalationCard(contentSpan, c);
             return c.__done;
         }
         c.__done = true;

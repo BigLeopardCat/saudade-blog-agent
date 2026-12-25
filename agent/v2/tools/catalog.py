@@ -19,6 +19,7 @@ from agent.v2.registry import (
     ToolSpec,
 )
 from agent.v2.state import RiskTier, Role
+from agent.v2.steward.store import StewardStore
 from agent.v2.tools.admin import build_admin_tools
 from agent.v2.tools.me import build_me_tools
 from agent.v2.tools.public import build_public_tools
@@ -37,6 +38,8 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "ops_daily_brief": AutonomyLevel.OBSERVE,
     "ops_content_audit": AutonomyLevel.OBSERVE,
     "ops_audit_log": AutonomyLevel.OBSERVE,
+    "ops_feedback_digest": AutonomyLevel.OBSERVE,
+    "ops_list_escalations": AutonomyLevel.OBSERVE,
     "iot_list_devices": AutonomyLevel.OBSERVE,
     "iot_device_telemetry": AutonomyLevel.OBSERVE,
     # L1 Silent reversible housekeeping
@@ -44,10 +47,12 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "admin_manage_todo": AutonomyLevel.SILENT,
     "admin_manage_gallery": AutonomyLevel.SILENT,
     "ops_memory": AutonomyLevel.SILENT,
+    "ops_proposals": AutonomyLevel.PROPOSE,
     "iot_oled_display": AutonomyLevel.SILENT,
     # L2 Act & notify (reversible admin ops)
     "admin_moderate": AutonomyLevel.NOTIFY,
     "admin_manage_account": AutonomyLevel.NOTIFY,
+    "ops_resolve_escalation": AutonomyLevel.NOTIFY,
     "manage_schedule": AutonomyLevel.NOTIFY,
     # L3 Propose only (content publication / edits)
     "admin_manage_article": AutonomyLevel.PROPOSE,
@@ -59,6 +64,7 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "my_action": AutonomyLevel.NEVER,
     "my_delete_notifications": AutonomyLevel.NEVER,
     "my_support": AutonomyLevel.NEVER,
+    "request_operator_decision": AutonomyLevel.NEVER,
     "admin_delete_records": AutonomyLevel.NEVER,
     "admin_sanction_account": AutonomyLevel.NEVER,
     "admin_publish_announcement": AutonomyLevel.NEVER,
@@ -98,6 +104,7 @@ def build_tool_registry(
     extra_tools: Sequence[BaseTool] = (),
     iot_enabled: bool | None = None,
     extension_catalog: str = "",
+    steward_store: StewardStore | None = None,
 ) -> ToolRegistry:
     """Assemble the static, ordered `ToolRegistry` for the given caller role."""
     registry = ToolRegistry()
@@ -118,6 +125,11 @@ def build_tool_registry(
     if role.is_admin:
         for tool in build_admin_tools(http_client):
             registry.register(_spec_for_tool(tool, ADMIN_ROLES))
+        extra_names = {t.name for t in extra_tools}
+        if steward_store is not None and "ops_memory" not in extra_names:
+            from mcp_servers.blog.ops_tools import build_ops_memory_tool
+
+            registry.register(_spec_for_tool(build_ops_memory_tool(steward_store), ADMIN_ROLES))
     extra_roles = (
         ADMIN_ROLES
         if role.is_admin

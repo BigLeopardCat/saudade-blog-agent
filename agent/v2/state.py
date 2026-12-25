@@ -97,9 +97,13 @@ class RunContext:
     role: Role = Role.VISITOR
     delegation_token: str = ""
     conversation_id: int = 0
+    trace_id: str = ""
     actor_kind: Literal["user", "steward"] = "user"
     page_context: Mapping[str, Any] | None = None
     chat_quota: Mapping[str, Any] | None = None
+    admin_memories: tuple[str, ...] = ()
+    escalation_receipts: tuple[str, ...] = ()
+    injected_escalation_ids: tuple[int, ...] = ()
     now: datetime | None = None
 
     @classmethod
@@ -107,9 +111,13 @@ class RunContext:
         cls,
         caller: CallerIdentity,
         *,
+        trace_id: str = "",
         actor_kind: Literal["user", "steward"] = "user",
         page_context: Mapping[str, Any] | None = None,
         chat_quota: Mapping[str, Any] | None = None,
+        admin_memories: tuple[str, ...] = (),
+        escalation_receipts: tuple[str, ...] = (),
+        injected_escalation_ids: tuple[int, ...] = (),
         now: datetime | None = None,
     ) -> RunContext:
         return cls(
@@ -117,9 +125,13 @@ class RunContext:
             role=caller.role,
             delegation_token=caller.delegation_token,
             conversation_id=caller.conversation_id,
+            trace_id=trace_id,
             actor_kind=actor_kind,
             page_context=page_context,
             chat_quota=chat_quota,
+            admin_memories=admin_memories,
+            escalation_receipts=escalation_receipts,
+            injected_escalation_ids=injected_escalation_ids,
             now=now if now is not None else datetime.now(_SHANGHAI),
         )
 

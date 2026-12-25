@@ -66,6 +66,8 @@
       const view = read(ask.convId), old = view.records.find(row => row.id === ask.id);
       const anchor = owners.get(ask.id);
       const row = { ...old, id: ask.id, task_id: ask.task_id, q: ask.q, exp: ask.exp,
+        run_id: ask.run_id || old?.run_id || '',
+        proposal_id: ask.proposal_id || old?.proposal_id || '',
         notices: ask.notices,
         details: ask.details,
         image_review: ask.image_review,

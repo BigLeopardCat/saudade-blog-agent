@@ -112,6 +112,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     )
                     scheduler_service = None
             extensions = ExtensionRegistry(list(ext_list))
+            pool = getattr(run_store, "_pool", None)
+            steward_store: StewardStore = (
+                PostgresStewardStore(pool) if pool is not None else InMemoryStewardStore()
+            )
+            await steward_store.setup()
             runtime = V2Runtime(
                 checkpointer=v2_checkpointer,
                 extensions=extensions,
@@ -119,16 +124,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 run_store=run_store,
                 slot_pool=app.state.chat_slots,
                 settler=HttpRunSettler(),
+                steward_store=steward_store,
             )
             await runtime.refresh_support_extensions(force=True)
             app.state.v2_runtime = runtime
             app.state.runtime = runtime
             app.state.run_manager = runtime.run_manager
-            pool = getattr(run_store, "_pool", None)
-            steward_store: StewardStore = (
-                PostgresStewardStore(pool) if pool is not None else InMemoryStewardStore()
-            )
-            await steward_store.setup()
             mcp_client = BlogV1Client(timeout=30.0)
             mcp_extra = extensions.tools_for(Role.ADMIN, mcp_client)
             mcp_server = BlogMcpServer(
@@ -151,6 +152,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         disk_warn_pct=settings.watchdog_disk_warn_pct,
                         mem_warn_pct=settings.watchdog_mem_warn_pct,
                         webhook_url=settings.watchdog_webhook_url,
+                        internal_message_secret=settings.internal_message_secret,
                         embedding_health_url=emb_health,
                     ),
                 )
