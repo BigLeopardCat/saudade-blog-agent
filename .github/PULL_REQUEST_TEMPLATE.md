@@ -1,12 +1,12 @@
-## 变更
+## Summary
 
-<!-- 说明问题、最终行为和必要取舍。小改动一两句话即可。 -->
+<!-- Describe the problem, final behavior, and key trade-offs concisely in English. -->
 
-## 验证
+## Verification
 
-<!-- 列出实际执行的命令、结果或 CI 链接；说明未运行及跳过项。 -->
+<!-- List commands run, results, or CI links; note any skipped checks. -->
 
-## 发布影响
+## Release Impact
 
-<!-- 仅在跨仓契约、配置或数据迁移、发布顺序及回滚有影响时保留本节。 -->
-<!-- 列出相关 PR 和固定版本；已合并与已部署分别说明。 -->
+<!-- Keep this section only for cross-repo contracts, config/DB migrations, rollout order, or rollback steps. -->
+<!-- List linked PRs and pinned commits; distinguish merged from deployed. -->

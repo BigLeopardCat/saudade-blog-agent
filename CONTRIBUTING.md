@@ -60,24 +60,24 @@ pytest 9.2.0 存在[动态属性恢复回归](https://github.com/pytest-dev/pyte
 
 ## 提交与评审
 
-采用 [Conventional Commits 1.0](https://www.conventionalcommits.org/zh-hans/v1.0.0/)。维护者默认使用中文描述，类型和 scope 使用英文；接受英文贡献，不要求逐行双语。
+采用 [Conventional Commits 1.0](https://www.conventionalcommits.org/en/v1.0.0/)。**提交信息、PR 标题与 PR 正文统一使用英文**（祈使语气、客观简洁）。
 
 ```text
-type(scope): 描述
-type(scope)!: 不兼容变更的描述
+type(scope): description
+type(scope)!: breaking change description
 ```
 
 类型使用小写：
 
 `feat` · `fix` · `refactor` · `perf` · `test` · `docs` · `style` · `build` · `ci` · `chore` · `revert`
 
-- 标题不超过 60 个字符，说明最终变化；模块明确时使用小写 scope，如 `chat`、`auth`、`rag`、`ui`、`eval`。整个仓库的改动可省略 scope。
-- Dependabot 自动 PR 按事件中的真实作者识别，标题可至 256 字符，仍校验类型、格式和单行文本；人工 PR 与主线提交保持 60 字符限制。合并时使用简短的 Squash 标题。
+- 标题不超过 60 个字符，用英文说明最终变化；模块明确时使用小写 scope，如 `chat`、`auth`、`rag`、`ui`、`eval`、`ci`。整个仓库的改动可省略 scope。
+- Dependabot 自动 PR 按事件中的真实作者识别，标题可至 256 字符，仍校验类型、格式和单行文本；人工 PR 与主线提交保持 60 字符限制。合并时使用简短的英文 Squash 标题。
 - `feat` 表示新增能力，`fix` 表示修复缺陷，`perf` 表示性能或成本改善，`refactor` 表示保持行为的结构调整。`style` 仅用于代码格式，界面变化按功能或修复归类。
-- 正文按需说明原因、必要取舍和影响，与标题空一行；可以使用自然段或列表。保留真实贡献者信息和标准 Git trailers。
+- 正文按需用英文说明原因、必要取舍和影响，与标题空一行；可以使用自然段或列表。保留真实贡献者信息和标准 Git trailers。
 - 不兼容的接口、配置或数据变化使用 `!` 或 `BREAKING CHANGE:`，并在 PR 中说明迁移与发布顺序。
 
-示例：`fix(chat): 恢复暂停任务后的执行状态`、`perf(rag): 减少重复向量化请求`、`docs: 更新本地开发说明`。
+示例：`fix(chat): restore paused run execution state`、`perf(rag): deduplicate repeated embedding requests`、`docs: update local development guide`。
 
 功能、修复、接口、依赖、数据库和 CI 改动通过 PR。维护者的小范围文档勘误可直接提交主线。分支名描述任务，前缀自定。
 
