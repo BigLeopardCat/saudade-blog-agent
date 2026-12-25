@@ -198,8 +198,22 @@ async def test_s5_otlp_langfuse_config_payload_and_export() -> None:
         "output_tokens": 180,
         "cache_read_tokens": 2800,
         "tool_calls": [
-            {"call_id": "c1", "name": "search_articles", "status": "success"},
-            {"call_id": "c2", "name": "admin_delete_records", "status": "rejected"},
+            {
+                "call_id": "c1",
+                "name": "search_articles",
+                "status": "success",
+                "started_ms": 200,
+                "ended_ms": 550,
+                "duration_ms": 350,
+            },
+            {
+                "call_id": "c2",
+                "name": "admin_delete_records",
+                "status": "rejected",
+                "started_ms": 900,
+                "ended_ms": 950,
+                "duration_ms": 50,
+            },
         ],
     }
     payload = build_otlp_payload(record)
@@ -214,6 +228,12 @@ async def test_s5_otlp_langfuse_config_payload_and_export() -> None:
     root_id = spans[0]["spanId"]
     assert all(s["parentSpanId"] == root_id for s in spans[1:])
     assert spans[3]["status"]["code"] == 2  # rejected tool recorded as error status
+    # Tool spans carry real per-tool timing, not the root span's full window.
+    root_start = int(spans[0]["startTimeUnixNano"])
+    assert int(spans[2]["startTimeUnixNano"]) == root_start + 200_000_000
+    assert int(spans[2]["endTimeUnixNano"]) == root_start + 550_000_000
+    assert int(spans[3]["startTimeUnixNano"]) == root_start + 900_000_000
+    assert int(spans[3]["endTimeUnixNano"]) == root_start + 950_000_000
 
     posted: list[tuple[str, str, dict[str, object]]] = []
 

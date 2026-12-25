@@ -1,8 +1,7 @@
-"""OpenTelemetry GenAI semantic conventions & OTLP/HTTP exporter for Langfuse (ADR-0041 S5).
+"""OpenTelemetry GenAI semantic conventions & OTLP/HTTP exporter built on `opentelemetry-sdk`.
 
-Zero-dependency OTLP/HTTP JSON emitter targeting self-hosted Langfuse
-(`/api/public/otel/v1/traces` with Basic auth) or any generic OTLP collector
-(`OTEL_EXPORTER_OTLP_ENDPOINT`), while JSONL traces remain active as fallback.
+Constructs real OpenTelemetry `ReadableSpan`s with accurate per-tool start/end timing
+and exports OTLP/HTTP JSON to Langfuse (`/api/public/otel/v1/traces`) or any OTLP collector.
 """
 
 from __future__ import annotations
@@ -12,11 +11,22 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.trace import (
+    SpanContext,
+    SpanKind,
+    Status,
+    StatusCode,
+    TraceFlags,
+    set_span_in_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +63,20 @@ def resolve_otlp_config(env: Mapping[str, str] | None = None) -> OtlpConfig | No
     return None
 
 
+class _CollectorExporter(SpanExporter):
+    """In-memory OTel SDK exporter capturing finished `ReadableSpan` objects in creation order."""
+
+    def __init__(self) -> None:
+        self.spans: list[ReadableSpan] = []
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        self.spans.extend(spans)
+        return SpanExportResult.SUCCESS
+
+    def shutdown(self) -> None:
+        return None
+
+
 def _otel_attr(key: str, val: Any) -> dict[str, Any]:
     if isinstance(val, bool):
         return {"key": key, "value": {"boolValue": val}}
@@ -63,30 +87,122 @@ def _otel_attr(key: str, val: Any) -> dict[str, Any]:
     return {"key": key, "value": {"stringValue": str(val)}}
 
 
-def _make_span(
-    *,
-    trace_id: str,
-    span_id: str,
-    parent_span_id: str | None,
-    name: str,
-    start_ns: int,
-    end_ns: int,
-    attributes: Mapping[str, Any],
-    status_error: str | None = None,
-) -> dict[str, Any]:
-    span: dict[str, Any] = {
-        "traceId": trace_id,
-        "spanId": span_id,
-        "name": name,
+def _serialize_readable_span(span: ReadableSpan, *, trace_id_hex: str) -> dict[str, Any]:
+    ctx = span.context
+    span_id_hex = f"{ctx.span_id:016x}" if ctx is not None else uuid.uuid4().hex[:16]
+    parent_id_hex = f"{span.parent.span_id:016x}" if span.parent is not None else None
+    start_ns = int(span.start_time or 0)
+    end_ns = max(start_ns, int(span.end_time or start_ns))
+    status_code = 2 if span.status.status_code == StatusCode.ERROR else 1
+    status_obj: dict[str, Any] = {"code": status_code}
+    if status_code == 2 and span.status.description:
+        status_obj["message"] = span.status.description
+    serialized: dict[str, Any] = {
+        "traceId": trace_id_hex,
+        "spanId": span_id_hex,
+        "name": span.name,
         "kind": 1,  # SPAN_KIND_INTERNAL
         "startTimeUnixNano": str(start_ns),
-        "endTimeUnixNano": str(max(start_ns, end_ns)),
-        "attributes": [_otel_attr(k, v) for k, v in attributes.items() if v is not None],
-        "status": {"code": 2, "message": status_error} if status_error else {"code": 1},
+        "endTimeUnixNano": str(end_ns),
+        "attributes": [
+            _otel_attr(k, v) for k, v in (span.attributes or {}).items() if v is not None
+        ],
+        "status": status_obj,
     }
-    if parent_span_id:
-        span["parentSpanId"] = parent_span_id
-    return span
+    if parent_id_hex:
+        serialized["parentSpanId"] = parent_id_hex
+    return serialized
+
+
+def _resolve_child_window(
+    call: Mapping[str, Any],
+    *,
+    root_start_ns: int,
+    root_end_ns: int,
+    fallback_cursor_ns: int,
+) -> tuple[int, int]:
+    """Compute real child span timestamps from per-tool `started_ms`/`ended_ms`/`duration_ms`."""
+    raw_start = call.get("started_ms")
+    raw_end = call.get("ended_ms")
+    raw_dur = call.get("duration_ms")
+    if isinstance(raw_start, (int, float)) and raw_start >= 0:
+        c_start = min(root_end_ns, root_start_ns + int(raw_start) * 1_000_000)
+        if isinstance(raw_end, (int, float)) and raw_end >= raw_start:
+            c_end = min(root_end_ns, root_start_ns + int(raw_end) * 1_000_000)
+        elif isinstance(raw_dur, (int, float)) and raw_dur >= 0:
+            c_end = min(root_end_ns, c_start + int(raw_dur) * 1_000_000)
+        else:
+            c_end = c_start
+        return c_start, max(c_start, c_end)
+    if isinstance(raw_dur, (int, float)) and raw_dur >= 0:
+        c_start = min(root_end_ns, fallback_cursor_ns)
+        c_end = min(root_end_ns, c_start + int(raw_dur) * 1_000_000)
+        return c_start, max(c_start, c_end)
+    return min(root_end_ns, fallback_cursor_ns), min(root_end_ns, fallback_cursor_ns)
+
+
+def _emit_child_spans(
+    tracer: Any,
+    root_ctx: Any,
+    record: Mapping[str, Any],
+    *,
+    start_ns: int,
+    end_ns: int,
+    error_msg: str | None,
+) -> None:
+    tool_calls = [c for c in (record.get("tool_calls") or []) if isinstance(c, Mapping)]
+    tool_windows: list[tuple[Mapping[str, Any], int, int]] = []
+    cursor_ns = start_ns
+    for call in tool_calls:
+        c_start, c_end = _resolve_child_window(
+            call,
+            root_start_ns=start_ns,
+            root_end_ns=end_ns,
+            fallback_cursor_ns=cursor_ns,
+        )
+        tool_windows.append((call, c_start, c_end))
+        cursor_ns = max(cursor_ns, c_end)
+
+    rounds = max(0, int(record.get("rounds") or 0))
+    if rounds > 0:
+        total_tool_ns = sum(max(0, c_end - c_start) for _, c_start, c_end in tool_windows)
+        chat_end_ns = max(start_ns, end_ns - total_tool_ns)
+        chat_span = tracer.start_span(
+            "gen_ai.chat",
+            context=root_ctx,
+            kind=SpanKind.INTERNAL,
+            attributes={
+                "gen_ai.operation.name": "chat",
+                "gen_ai.request.model": str(record.get("model") or ""),
+                "gen_ai.usage.input_tokens": int(record.get("input_tokens") or 0),
+                "gen_ai.usage.output_tokens": int(record.get("output_tokens") or 0),
+                "gen_ai.usage.cache_read_input_tokens": int(record.get("cache_read_tokens") or 0),
+                "saudade.rounds": rounds,
+            },
+            start_time=start_ns,
+        )
+        chat_span.set_status(
+            Status(StatusCode.ERROR, error_msg) if error_msg else Status(StatusCode.OK)
+        )
+        chat_span.end(end_time=chat_end_ns)
+
+    for call, c_start, c_end in tool_windows:
+        t_status = str(call.get("status") or "success")
+        t_err = t_status if t_status in {"error", "rejected"} else None
+        tool_span = tracer.start_span(
+            f"gen_ai.execute_tool:{call.get('name', 'unknown')}",
+            context=root_ctx,
+            kind=SpanKind.INTERNAL,
+            attributes={
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": str(call.get("name") or ""),
+                "gen_ai.tool.call.id": str(call.get("call_id") or ""),
+                "saudade.tool.status": t_status,
+            },
+            start_time=c_start,
+        )
+        tool_span.set_status(Status(StatusCode.ERROR, t_err) if t_err else Status(StatusCode.OK))
+        tool_span.end(end_time=c_end)
 
 
 def build_otlp_payload(
@@ -95,16 +211,26 @@ def build_otlp_payload(
     service_name: str = "saudade-blog-agent",
     now_ns: int | None = None,
 ) -> dict[str, Any]:
-    """Convert a v2 `TurnTrace` record into an OTLP/HTTP `resourceSpans` payload."""
+    """Convert a v2 `TurnTrace` record into an OTLP/HTTP `resourceSpans` payload via OTel SDK."""
     end_ns = now_ns if now_ns is not None else time.time_ns()
     duration_ms = max(1, int(record.get("duration_ms") or 1))
     start_ns = end_ns - duration_ms * 1_000_000
 
     raw_tid = str(record.get("trace_id") or "")
-    trace_id = (raw_tid + uuid.uuid4().hex)[:32].ljust(32, "0")
-    root_span_id = uuid.uuid4().hex[:16]
-
+    trace_id_hex = (raw_tid + uuid.uuid4().hex)[:32].ljust(32, "0")
     error_msg = str(record.get("error") or "") or None
+
+    collector = _CollectorExporter()
+    resource = Resource.create(
+        {
+            "service.name": service_name,
+            "saudade.git_sha": str(record.get("sha") or ""),
+        }
+    )
+    provider = TracerProvider(resource=resource)
+    provider.add_span_processor(SimpleSpanProcessor(collector))
+    tracer = provider.get_tracer("saudade.agent.v2", "2.1")
+
     root_attrs: dict[str, Any] = {
         "gen_ai.operation.name": "agent.run",
         "gen_ai.request.model": str(record.get("model") or ""),
@@ -116,85 +242,46 @@ def build_otlp_payload(
         "saudade.kind": str(record.get("kind") or "stream"),
         "saudade.status": str(record.get("status") or "ok"),
         "saudade.rounds": int(record.get("rounds") or 0),
-        "saudade.ttft_ms": record.get("ttft_ms"),
         "saudade.redaction.count": int(record.get("redaction_count") or 0),
     }
+    if record.get("ttft_ms") is not None:
+        root_attrs["saudade.ttft_ms"] = int(record["ttft_ms"])
     redaction_rules = record.get("redaction_rules")
     if isinstance(redaction_rules, list) and redaction_rules:
         root_attrs["saudade.redaction.rules"] = ",".join(str(r) for r in redaction_rules)
-    spans: list[dict[str, Any]] = [
-        _make_span(
-            trace_id=trace_id,
-            span_id=root_span_id,
-            parent_span_id=None,
-            name="agent.run",
-            start_ns=start_ns,
-            end_ns=end_ns,
-            attributes=root_attrs,
-            status_error=error_msg,
-        )
+
+    root_span = tracer.start_span(
+        "agent.run",
+        kind=SpanKind.INTERNAL,
+        attributes=root_attrs,
+        start_time=start_ns,
+    )
+    root_span.set_status(
+        Status(StatusCode.ERROR, error_msg) if error_msg else Status(StatusCode.OK)
+    )
+    root_ctx = set_span_in_context(root_span)
+    root_span.end(end_time=end_ns)
+
+    _emit_child_spans(
+        tracer, root_ctx, record, start_ns=start_ns, end_ns=end_ns, error_msg=error_msg
+    )
+
+    provider.shutdown()
+    serialized_spans = [
+        _serialize_readable_span(s, trace_id_hex=trace_id_hex) for s in collector.spans
     ]
-
-    rounds = max(0, int(record.get("rounds") or 0))
-    if rounds > 0:
-        spans.append(
-            _make_span(
-                trace_id=trace_id,
-                span_id=uuid.uuid4().hex[:16],
-                parent_span_id=root_span_id,
-                name="gen_ai.chat",
-                start_ns=start_ns,
-                end_ns=end_ns,
-                attributes={
-                    "gen_ai.operation.name": "chat",
-                    "gen_ai.request.model": str(record.get("model") or ""),
-                    "gen_ai.usage.input_tokens": int(record.get("input_tokens") or 0),
-                    "gen_ai.usage.output_tokens": int(record.get("output_tokens") or 0),
-                    "gen_ai.usage.cache_read_input_tokens": int(
-                        record.get("cache_read_tokens") or 0
-                    ),
-                    "saudade.rounds": rounds,
-                },
-                status_error=error_msg,
-            )
-        )
-
-    for call in record.get("tool_calls") or []:
-        if not isinstance(call, Mapping):
-            continue
-        t_status = str(call.get("status") or "success")
-        t_err = t_status if t_status in {"error", "rejected"} else None
-        spans.append(
-            _make_span(
-                trace_id=trace_id,
-                span_id=uuid.uuid4().hex[:16],
-                parent_span_id=root_span_id,
-                name=f"gen_ai.execute_tool:{call.get('name', 'unknown')}",
-                start_ns=start_ns,
-                end_ns=end_ns,
-                attributes={
-                    "gen_ai.operation.name": "execute_tool",
-                    "gen_ai.tool.name": str(call.get("name") or ""),
-                    "gen_ai.tool.call.id": str(call.get("call_id") or ""),
-                    "saudade.tool.status": t_status,
-                },
-                status_error=t_err,
-            )
-        )
-
     return {
         "resourceSpans": [
             {
                 "resource": {
                     "attributes": [
-                        _otel_attr("service.name", service_name),
-                        _otel_attr("saudade.git_sha", str(record.get("sha") or "")),
+                        _otel_attr(k, v) for k, v in resource.attributes.items()
                     ]
                 },
                 "scopeSpans": [
                     {
                         "scope": {"name": "saudade.agent.v2", "version": "2.1"},
-                        "spans": spans,
+                        "spans": serialized_spans,
                     }
                 ],
             }
@@ -228,3 +315,13 @@ async def export_turn_otlp(
     except Exception:  # noqa: BLE001
         logger.debug("[v2.otel] OTLP export failed", exc_info=True)
         return False
+
+
+__all__ = [
+    "OtlpConfig",
+    "SpanContext",
+    "TraceFlags",
+    "build_otlp_payload",
+    "export_turn_otlp",
+    "resolve_otlp_config",
+]

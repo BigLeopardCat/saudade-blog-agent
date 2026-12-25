@@ -167,6 +167,7 @@ class TurnTrace:
             self._accumulate_billing(msg)
             if msg.tool_calls:
                 self._mark_first_event()
+            now_ms = int((time.monotonic() - self._t0) * 1000)
             for call in msg.tool_calls or []:
                 args = call.get("args")
                 arg_keys = sorted(args.keys()) if isinstance(args, dict) else []
@@ -176,6 +177,7 @@ class TurnTrace:
                         "name": str(call.get("name") or ""),
                         "arg_keys": arg_keys,
                         "status": "pending",
+                        "started_ms": now_ms,
                     }
                 )
 
@@ -212,9 +214,13 @@ class TurnTrace:
                         self.redaction_rules.update(str(r) for r in rules if r)
 
     def _upsert_tool_status(self, *, call_id: str, name: str, status: str) -> None:
+        ended_ms = int((time.monotonic() - self._t0) * 1000)
         for entry in self.tool_calls:
             if call_id and entry["call_id"] == call_id:
                 entry["status"] = status
+                entry["ended_ms"] = ended_ms
+                started_ms = int(entry.get("started_ms") or 0)
+                entry["duration_ms"] = max(0, ended_ms - started_ms)
                 return
         self.tool_calls.append(
             {
@@ -222,6 +228,9 @@ class TurnTrace:
                 "name": name,
                 "arg_keys": [],
                 "status": status,
+                "started_ms": ended_ms,
+                "ended_ms": ended_ms,
+                "duration_ms": 0,
             }
         )
 
@@ -301,4 +310,5 @@ async def record_v2_trace(trace: TurnTrace, *, base_dir: Path | None = None) -> 
 
     cfg = resolve_otlp_config()
     if cfg is not None:
-        await export_turn_otlp(record, config=cfg)
+        otlp_record = {**record, "tool_calls": list(trace.tool_calls)}
+        await export_turn_otlp(otlp_record, config=cfg)

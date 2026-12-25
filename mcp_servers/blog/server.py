@@ -22,7 +22,6 @@ import asyncio
 import json
 import logging
 import os
-import sys
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -521,31 +520,45 @@ class BlogMcpServer:
         return _rpc_err(req_id, -32601, f"Method not found: {method}")
 
 
-async def _run_stdio() -> None:
+def build_fastmcp(server: BlogMcpServer | None = None) -> Any:
+    """Build an official `FastMCP` server wrapping `BlogMcpServer` for stdio transport."""
+    from mcp.server.fastmcp import FastMCP
+
+    instance = server or BlogMcpServer()
+    app = FastMCP("saudade-mcp-blog", instructions=_OPERATOR_CHARTER)
+    for descriptor in instance._descriptors:
+        tool_name = str(descriptor["name"])
+        tool_desc = str(descriptor.get("description") or tool_name)
+
+        async def _dispatch(_name: str = tool_name, **kwargs: Any) -> str:
+            resp = await instance.handle_rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": uuid.uuid4().hex,
+                    "method": "tools/call",
+                    "params": {"name": _name, "arguments": kwargs},
+                }
+            )
+            if not resp:
+                return ""
+            if "error" in resp:
+                raise RuntimeError(str(resp["error"].get("message") or resp["error"]))
+            blocks = (resp.get("result") or {}).get("content") or []
+            return "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict))
+
+        _dispatch.__name__ = tool_name
+        app.tool(name=tool_name, description=tool_desc)(_dispatch)
+    return app
+
+
+def main() -> None:
     static_tok = os.environ.get("MCP_BLOG_DELEGATION_TOKEN", "").strip()
     provider = DelegationTokenProvider(static_token=static_tok or None)
     server = BlogMcpServer(token_provider=provider)
     try:
-        for line in sys.stdin:
-            cleaned = line.strip()
-            if not cleaned:
-                continue
-            try:
-                req = json.loads(cleaned)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(req, dict):
-                continue
-            resp = await server.handle_rpc(req)
-            if resp is not None:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
+        build_fastmcp(server).run(transport="stdio")
     finally:
-        await server.aclose()
-
-
-def main() -> None:
-    asyncio.run(_run_stdio())
+        asyncio.run(server.aclose())
 
 
 if __name__ == "__main__":
