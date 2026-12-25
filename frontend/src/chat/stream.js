@@ -440,6 +440,11 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                         op: data.op || 'open',
                                         bait_updated: Boolean(data.bait_updated),
                                     }
+                                    : data.action === 'tour'
+                                    ? {
+                                        kind: 'tour',
+                                        tour_id: data.tour_id || 'auto',
+                                    }
                                     : null;
                                 if (cmd) {
                                     programCmds.push(cmd);

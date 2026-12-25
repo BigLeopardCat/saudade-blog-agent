@@ -135,6 +135,17 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
             c.__done = true;
             return true;
         }
+        if (c.kind === 'tour') {
+            try {
+                const panel = document.getElementById('waifu-chat-panel');
+                if (panel) panel.classList.remove('active');
+            } catch {}
+            window.dispatchEvent(new CustomEvent('saudade-tour-start', {
+                detail: { tourId: String(c.tour_id || 'auto') },
+            }));
+            c.__done = true;
+            return true;
+        }
         c.__done = true;
         return true;
     };

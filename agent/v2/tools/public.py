@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -155,32 +157,31 @@ class ReadArticleArgs(BaseModel):
 
 class BrowseSiteArgs(BaseModel):
     resource: Literal[
-        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq"
+        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours"
     ] = Field(
         default="all",
         description=(
-            "查看站点信息类型：all、about、taxonomy（分类与标签）、"
-            "announcements、talks、guestbook、faq（常见问题自主查询）。"
+            "查看站点信息：all、about、taxonomy、announcements、talks、guestbook、"
+            "faq（常见问题）或 tours（站点新功能动态与交互式导览清单）。"
         ),
     )
     limit: int = Field(default=8, ge=1, le=20, description="每种动态返回的条数。")
 
 
 class PageActionArgs(BaseModel):
-    action: Literal["navigate", "theme", "effect", "scroll", "fishing"] = Field(
+    action: Literal["navigate", "theme", "effect", "scroll", "fishing", "tour"] = Field(
         ...,
         description=(
-            "前端页面动作：navigate（跳转页面）、theme（切换明暗主题）、"
-            "effect（背景特效）、scroll（滚动到顶部/底部）、fishing（打开钓鱼小游戏界面）。"
+            "前端动作：navigate（跳转）、theme（主题）、effect（特效）、"
+            "scroll（滚动）、fishing（钓鱼游戏）、tour（交互式聚光灯导览）。"
         ),
     )
     target: str = Field(
         ...,
         description=(
-            "动作目标：navigate 传真实站内路径如 /、/about、/talk、/times、/guestbook、"
-            "/article/42、/category/1、/device-console/ 或管理员路径 /dashboard/analytics；"
-            "theme 传 dark/light/toggle；effect 传 sakura/rain/snow/off；"
-            "scroll 传 top/bottom；fishing 传 open。"
+            "动作目标：navigate 传站内路径；theme 传 dark/light/toggle；"
+            "effect 传 sakura/rain/snow/off；scroll 传 top/bottom；"
+            "fishing 传 open；tour 传 auto、whats-new-latest 或导览 ID。"
         ),
     )
 
@@ -593,15 +594,180 @@ def _format_faq_topics(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+_DEFAULT_TOUR_MANIFEST: dict[str, Any] = {
+    "manifestVersion": "2026.12.25",
+    "whatsNew": {
+        "version": "2026.12.25-tour-fishing",
+        "tourId": "whats-new-latest",
+        "audience": ["visitor", "user", "admin"],
+        "title": "泠月喵互动导览 & 钓鱼抢鱼上线啦！",
+        "summary": (
+            "新增交互式聚光灯导览、钓鱼抢鱼小游戏（方向键 QTE + 螃蟹复仇 + 全站排行）"
+            "与帮助中心私密通知。"
+        ),
+    },
+    "tours": [
+        {
+            "id": "onboarding-visitor",
+            "audience": ["visitor", "user", "admin"],
+            "title": "30 秒逛遍博客",
+            "summary": "认识导航栏、全站搜索、昼夜主题、泠月喵助手、钓鱼小游戏与帮助中心。",
+        },
+        {
+            "id": "onboarding-user",
+            "audience": ["user", "admin"],
+            "title": "登录用户与助手进阶",
+            "summary": "个人中心未读红点、私密通知、助手交互能力、钓鱼全站排行与工单中心。",
+        },
+        {
+            "id": "onboarding-admin",
+            "audience": ["admin"],
+            "title": "管理后台与运营速览",
+            "summary": "二级自适应后台侧栏、数据报表、客服工单审批台与站长级泠月喵能力。",
+        },
+        {
+            "id": "whats-new-latest",
+            "audience": ["visitor", "user", "admin"],
+            "title": "最新功能巡览",
+            "summary": "高亮展示本次上新的钓鱼抢鱼、交互式导览与帮助中心私密通知升级。",
+        },
+    ],
+}
+
+_tour_cache: tuple[str, float, dict[str, Any]] | None = None
+
+
+def _role_audience(role: Role) -> str:
+    if role.is_admin:
+        return "admin"
+    if role is Role.USER:
+        return "user"
+    return "visitor"
+
+
+def _load_tour_manifest() -> dict[str, Any]:
+    """Load site tours & what's-new manifest from optional runtime JSON file with mtime cache."""
+    global _tour_cache
+    raw_path = (settings.site_tours_file or "").strip()
+    if not raw_path:
+        return _DEFAULT_TOUR_MANIFEST
+    path = Path(raw_path)
+    try:
+        mtime = path.stat().st_mtime
+        if _tour_cache and _tour_cache[0] == raw_path and _tour_cache[1] == mtime:
+            return _tour_cache[2]
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict) and isinstance(parsed.get("tours"), list):
+            _tour_cache = (raw_path, mtime, parsed)
+            return parsed
+    except Exception:
+        pass
+    return _DEFAULT_TOUR_MANIFEST
+
+
+def _format_tours_guide(role: Role) -> str:
+    manifest = _load_tour_manifest()
+    audience = _role_audience(role)
+    lines: list[str] = ["### 站点新功能动态与交互式导览"]
+    whats_new = manifest.get("whatsNew")
+    if isinstance(whats_new, dict):
+        wn_aud = whats_new.get("audience") or ["visitor", "user", "admin"]
+        if audience in wn_aud:
+            ver = str(whats_new.get("version") or "").strip()
+            title = str(whats_new.get("title") or "").strip()
+            summary = str(whats_new.get("summary") or "").strip()
+            tid = str(whats_new.get("tourId") or "whats-new-latest").strip()
+            lines.append(f"- **最新上新**（{ver}）：**{title}** — {summary}（导览 ID：`{tid}`）")
+
+    tours = manifest.get("tours")
+    if isinstance(tours, list):
+        lines.append(
+            "\n可用交互式聚光灯导览"
+            "（对方同意体验后可调 `page_action(action='tour', target='<id>')` 启动）："
+        )
+        for item in tours:
+            if not isinstance(item, dict):
+                continue
+            aud = item.get("audience") or ["visitor", "user", "admin"]
+            if audience not in aud:
+                continue
+            tid = str(item.get("id") or "").strip()
+            title = str(item.get("title") or tid).strip()
+            summary = str(item.get("summary") or "").strip()
+            if tid:
+                lines.append(f"- `{tid}` · **{title}**：{summary}")
+    return "\n".join(lines)
+
+
+def _resolve_tour_target(target: str, *, role: Role) -> tuple[str | None, str]:
+    manifest = _load_tour_manifest()
+    audience = _role_audience(role)
+    raw = target.strip().lower()
+    wn = manifest.get("whatsNew")
+    wn_tour_id = (
+        str(wn.get("tourId") or "whats-new-latest")
+        if isinstance(wn, dict)
+        else "whats-new-latest"
+    )
+
+    aliases: dict[str, str] = {
+        "": "auto",
+        "auto": "auto",
+        "onboarding": "auto",
+        "guide": "auto",
+        "导览": "auto",
+        "新手": "auto",
+        "新手导览": "auto",
+        "visitor": "onboarding-visitor",
+        "访客": "onboarding-visitor",
+        "user": "onboarding-user",
+        "用户": "onboarding-user",
+        "admin": "onboarding-admin",
+        "dashboard": "onboarding-admin",
+        "后台": "onboarding-admin",
+        "管理员": "onboarding-admin",
+        "whats-new": wn_tour_id,
+        "whats_new": wn_tour_id,
+        "new": wn_tour_id,
+        "latest": wn_tour_id,
+        "新功能": wn_tour_id,
+        "上新": wn_tour_id,
+        "fishing": wn_tour_id,
+    }
+    resolved = aliases.get(raw, raw)
+    if resolved == "auto":
+        resolved = (
+            "onboarding-admin"
+            if audience == "admin"
+            else "onboarding-user"
+            if audience == "user"
+            else "onboarding-visitor"
+        )
+
+    raw_tours = manifest.get("tours")
+    tours: list[Any] = raw_tours if isinstance(raw_tours, list) else []
+    for item in tours:
+        if not isinstance(item, dict) or str(item.get("id") or "").strip().lower() != resolved:
+            continue
+        aud = item.get("audience") or ["visitor", "user", "admin"]
+        if audience not in aud:
+            return None, "forbidden"
+        return str(item.get("id")), str(item.get("title") or resolved)
+    return None, "not_found"
+
+
 async def _run_browse_site(
     client: BlogV1Client,
     *,
     resource: Literal[
-        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq"
+        "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours"
     ] = "all",
     limit: int = 8,
+    role: Role = Role.VISITOR,
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource == "tours":
+        return _format_tours_guide(role)
     if resource == "faq":
         res = await client.get("/api/v1/public/support/topics", config=config)
         if not res.ok:
@@ -645,34 +811,66 @@ async def _verify_article_navigation(
     return True, ""
 
 
+def _run_tour_action(
+    target: str, *, role: Role, is_admin: bool
+) -> tuple[str, dict[str, Any]]:
+    effective_role = Role.ADMIN if is_admin and not role.is_admin else role
+    tour_id, info = _resolve_tour_target(target, role=effective_role)
+    if tour_id is None:
+        if info == "forbidden":
+            return f"当前角色无权启动该导览：{target}。", {}
+        return (
+            f"未找到导览 `{target}`，可先调 `browse_site(resource='tours')` 查看可用导览。",
+            {},
+        )
+    return (
+        f"已为你启动交互式聚光灯导览：{info}（{tour_id}）！",
+        {"client_action": {"action": "tour", "tour_id": tour_id}},
+    )
+
+
+async def _run_navigate_action(
+    client: BlogV1Client,
+    *,
+    target: str,
+    is_admin: bool,
+    iot_enabled: bool,
+    config: RunnableConfig | None,
+) -> tuple[str, dict[str, Any]]:
+    path, status = _resolve_navigation_path(
+        target, is_admin=is_admin, iot_enabled=iot_enabled
+    )
+    if path is None:
+        available = _describe_available_routes(is_admin=is_admin, iot_enabled=iot_enabled)
+        if status == "iot_disabled":
+            return f"当前站点未开启物联网控制台（/device-console/）。可用页面：{available}", {}
+        if status == "admin_forbidden":
+            return f"当前角色无权访问管理后台路径：{target}。可用页面：{available}", {}
+        return f"不支持或不存在的站内路径：{target}。请改用真实路径：{available}", {}
+    ok, detail = await _verify_article_navigation(
+        client, path, is_admin=is_admin, config=config
+    )
+    if not ok:
+        return detail, {}
+    return (
+        f"已发送页面跳转指令：{path}{detail}",
+        {"client_action": {"action": "navigate", "path": path}},
+    )
+
+
 async def _run_page_action(
     client: BlogV1Client,
     *,
-    action: Literal["navigate", "theme", "effect", "scroll", "fishing"],
+    action: Literal["navigate", "theme", "effect", "scroll", "fishing", "tour"],
     target: str,
+    role: Role = Role.VISITOR,
     is_admin: bool = False,
     iot_enabled: bool = True,
     config: RunnableConfig | None = None,
 ) -> tuple[str, dict[str, Any]]:
     if action == "navigate":
-        path, status = _resolve_navigation_path(
-            target, is_admin=is_admin, iot_enabled=iot_enabled
-        )
-        if path is None:
-            available = _describe_available_routes(is_admin=is_admin, iot_enabled=iot_enabled)
-            if status == "iot_disabled":
-                return f"当前站点未开启物联网控制台（/device-console/）。可用页面：{available}", {}
-            if status == "admin_forbidden":
-                return f"当前角色无权访问管理后台路径：{target}。可用页面：{available}", {}
-            return f"不支持或不存在的站内路径：{target}。请改用真实路径：{available}", {}
-        ok, detail = await _verify_article_navigation(
-            client, path, is_admin=is_admin, config=config
-        )
-        if not ok:
-            return detail, {}
-        return (
-            f"已发送页面跳转指令：{path}{detail}",
-            {"client_action": {"action": "navigate", "path": path}},
+        return await _run_navigate_action(
+            client, target=target, is_admin=is_admin, iot_enabled=iot_enabled, config=config
         )
     if action == "theme":
         mode = target.strip().lower()
@@ -695,6 +893,8 @@ async def _run_page_action(
             "已为你打开泠月喵钓鱼小游戏界面！",
             {"client_action": {"action": "fishing", "op": "open"}},
         )
+    if action == "tour":
+        return _run_tour_action(target, role=role, is_admin=is_admin)
     effect = target.strip().lower()
     if effect not in {"sakura", "rain", "snow", "off"}:
         return "effect 仅支持 sakura、rain、snow 或 off。", {}
@@ -753,14 +953,16 @@ def build_public_tools(
     async def browse_site(
         config: RunnableConfig,
         resource: Literal[
-            "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq"
+            "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours"
         ] = "all",
         limit: int = 8,
     ) -> str:
-        return await _run_browse_site(client, resource=resource, limit=limit, config=config)
+        return await _run_browse_site(
+            client, resource=resource, limit=limit, role=role, config=config
+        )
 
     async def page_action(
-        action: Literal["navigate", "theme", "effect", "scroll", "fishing"],
+        action: Literal["navigate", "theme", "effect", "scroll", "fishing", "tour"],
         target: str,
         config: RunnableConfig,
     ) -> tuple[str, dict[str, Any]]:
@@ -768,6 +970,7 @@ def build_public_tools(
             client,
             action=action,
             target=target,
+            role=role,
             is_admin=is_admin,
             iot_enabled=resolved_iot,
             config=config,
@@ -775,7 +978,7 @@ def build_public_tools(
 
     available_routes = _describe_available_routes(is_admin=is_admin, iot_enabled=resolved_iot)
     browse_desc = (
-        "查看博客介绍、作者社交链接、分类标签目录、最新公告、说说、河灯留言或常见问题（faq）。"
+        "查看博客介绍、分类标签、公告、说说、留言、常见问题（faq）或站点新功能与互动导览（tours）。"
     )
     if extension_catalog.strip():
         browse_desc += (
@@ -810,7 +1013,7 @@ def build_public_tools(
             coroutine=page_action,
             name="page_action",
             description=(
-                "直接执行浏览器页面跳转、明暗主题切换、滚动、樱花/雨雪特效或打开钓鱼小游戏界面，无需用户确认。"
+                "直接执行页面跳转、主题切换、滚动、特效、钓鱼小游戏或启动交互式聚光灯导览（tour）。"
                 f"当前可用站内跳转路径：{available_routes}。"
             ),
             args_schema=PageActionArgs,
