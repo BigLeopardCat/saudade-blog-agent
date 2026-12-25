@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -86,6 +88,22 @@ async def embed_texts_openai_compatible(
     return out
 
 
+def _article_version_ms(item: dict[str, Any]) -> int:
+    raw = str(item.get("updated_at") or item.get("updatedAt") or "").strip()
+    if raw:
+        normalized = raw.replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(normalized)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            ms = int(dt.timestamp() * 1000)
+            if ms > 0:
+                return ms
+        except ValueError:
+            pass
+    return int(time.time() * 1000)
+
+
 class IncrementalRagWorker:
     """Manages PostgreSQL `article_chunk` schema, initial backfill, and periodic outbox sync."""
 
@@ -145,7 +163,8 @@ class IncrementalRagWorker:
             aid = item.get("id")
             if isinstance(aid, int) and aid > 0 and aid not in existing:
                 try:
-                    outcome = await self._indexer.reindex_article(aid, version=1)
+                    version = _article_version_ms(item)
+                    outcome = await self._indexer.reindex_article(aid, version=version)
                     if outcome == "upserted":
                         indexed += 1
                 except Exception:  # noqa: BLE001

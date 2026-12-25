@@ -236,3 +236,60 @@ async def test_s5_otlp_langfuse_config_payload_and_export() -> None:
     assert len(posted) == 1
     assert posted[0][0] == "http://127.0.0.1:3001/api/public/otel/v1/traces"
     assert posted[0][1] == f"Basic {expected_b64}"
+
+
+def test_rag_backfill_version_ms_parses_updated_at() -> None:
+    from agent.v2.rag.worker import _article_version_ms
+
+    ts_ms = _article_version_ms({"updated_at": "2026-12-24T12:00:00Z"})
+    assert ts_ms == 1798113600000
+    assert _article_version_ms({"updatedAt": "2026-12-24 12:00:00"}) == 1798113600000
+    assert _article_version_ms({}) > 1_700_000_000_000
+
+
+@pytest.mark.anyio
+async def test_postgres_chunk_store_upsert_uses_transaction() -> None:
+    from contextlib import asynccontextmanager
+    from typing import Any
+
+    from agent.v2.rag.store import PostgresChunkStore
+
+    events: list[str] = []
+
+    class _FakeCursor:
+        async def fetchone(self) -> dict[str, int]:
+            return {"v": 0}
+
+    class _FakeConn:
+        @asynccontextmanager
+        async def transaction(self) -> Any:
+            events.append("tx_enter")
+            try:
+                yield self
+            finally:
+                events.append("tx_exit")
+
+        async def execute(self, sql: str, _params: Any = None) -> _FakeCursor:
+            events.append(sql.strip().split()[0].upper())
+            return _FakeCursor()
+
+    class _FakePool:
+        @asynccontextmanager
+        async def connection(self) -> Any:
+            yield _FakeConn()
+
+    store = PostgresChunkStore(_FakePool())
+    chunks = chunk_article(
+        article_id=7,
+        title="Test",
+        content="# Intro\nHello world",
+        tags=["rust"],
+        category="tech",
+        version=1798113600000,
+    )
+    applied = await store.upsert_article(7, chunks, version=1798113600000)
+    assert applied is True
+    assert events[0] == "tx_enter"
+    assert events[-1] == "tx_exit"
+    assert "DELETE" in events
+    assert "INSERT" in events

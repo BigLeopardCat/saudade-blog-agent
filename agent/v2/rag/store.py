@@ -223,7 +223,7 @@ class PostgresChunkStore:
         *,
         version: int,
     ) -> bool:
-        async with self._pool.connection() as conn:
+        async with self._pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 "SELECT COALESCE(MAX(article_version), -1) AS v "
                 "FROM article_chunk WHERE article_id = %s",
