@@ -969,3 +969,89 @@ def test_ops_trace_slo_summary_reads_today_jsonl(
     assert "失败 1" in summary
     assert "40%" in summary
     assert "$0.0035" in summary
+
+
+@pytest.mark.anyio
+async def test_mcp_oauth_dcr_rate_limit_and_authorized_client_eviction_protection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+
+    from mcp_servers.blog import oauth as oauth_mod
+
+    oauth_mod.reset_oauth_state()
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "passkey-secret-at-least-32-chars!!")
+    monkeypatch.setattr(settings, "mcp_oauth_signing_secret", "oauth-signing-secret-32-chars-ok!")
+    monkeypatch.setattr(settings, "mcp_oauth_allowed_redirect_hosts", "gemini.google.com,localhost")
+
+    app = FastAPI()
+    app.include_router(oauth_mod.mcp_oauth_router)
+
+    # Seed one authorized client and fill remaining slots with transient unauthorized clients.
+    oauth_mod._REGISTERED_CLIENTS["mcp_authorized_owner"] = ("https://gemini.google.com/callback",)
+    oauth_mod._AUTHORIZED_CLIENTS.add("mcp_authorized_owner")
+    for idx in range(oauth_mod._MAX_REGISTERED_CLIENTS - 1):
+        oauth_mod._REGISTERED_CLIENTS[f"mcp_transient_{idx}"] = ("http://localhost/cb",)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://saudade.site",
+    ) as client:
+        for _ in range(oauth_mod._DCR_MAX_PER_IP):
+            r = await client.post(
+                "/mcp/oauth/register",
+                json={"redirect_uris": ["http://localhost/cb"], "client_name": "probe"},
+            )
+            assert r.status_code == 201
+        blocked = await client.post(
+            "/mcp/oauth/register",
+            json={"redirect_uris": ["http://localhost/cb"], "client_name": "probe"},
+        )
+        assert blocked.status_code == 429
+    # Authorized client must never be evicted by transient DCR floods.
+    assert "mcp_authorized_owner" in oauth_mod._REGISTERED_CLIENTS
+    oauth_mod.reset_oauth_state()
+
+
+@pytest.mark.anyio
+async def test_mcp_http_rejects_oversized_batch_and_rate_limits_bad_bearer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+
+    from mcp_servers.blog import http_router as mcp_http
+
+    mcp_http.reset_mcp_http_state()
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "static-mcp-token-at-least-32-chars")
+    monkeypatch.setattr(settings, "mcp_oauth_signing_secret", "oauth-signing-secret-32-chars-ok!")
+
+    app = FastAPI()
+    app.include_router(mcp_http.mcp_blog_router)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://saudade.site",
+    ) as client:
+        oversized = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(11)]
+        r_batch = await client.post(
+            "/mcp",
+            headers={"Authorization": "Bearer static-mcp-token-at-least-32-chars"},
+            json=oversized,
+        )
+        assert r_batch.status_code == 400
+        assert r_batch.json()["error"]["code"] == -32600
+
+        for _ in range(mcp_http._AUTH_FAIL_MAX):
+            r_bad = await client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer wrong-token"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            )
+            assert r_bad.status_code == 401
+        r_limited = await client.post(
+            "/mcp",
+            headers={"Authorization": "Bearer wrong-token"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        )
+        assert r_limited.status_code == 429
+    mcp_http.reset_mcp_http_state()

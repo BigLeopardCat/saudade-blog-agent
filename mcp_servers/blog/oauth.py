@@ -38,6 +38,10 @@ _MAX_CSRF_TOKENS = 256
 _MAX_REVOKED_JTIS = 1024
 _PASSKEY_WINDOW_S = 300.0
 _PASSKEY_MAX_FAILURES = 5
+_DCR_WINDOW_S = 600.0
+_DCR_MAX_PER_IP = 10
+_TOKEN_FAIL_WINDOW_S = 300.0
+_TOKEN_FAIL_MAX = 20
 _CSRF_COOKIE_NAME = "mcp_oauth_csrf"
 
 
@@ -53,18 +57,24 @@ class _AuthCode:
 
 _PENDING_CODES: dict[str, _AuthCode] = {}
 _REGISTERED_CLIENTS: dict[str, tuple[str, ...]] = {}
+_AUTHORIZED_CLIENTS: set[str] = set()
 _CSRF_TOKENS: dict[str, float] = {}
 _REVOKED_REFRESH_JTIS: dict[str, float] = {}
 _PASSKEY_FAILURES: dict[str, list[float]] = {}
+_DCR_ATTEMPTS: dict[str, list[float]] = {}
+_TOKEN_FAILURES: dict[str, list[float]] = {}
 
 
 def reset_oauth_state() -> None:
     """Clear in-memory OAuth state (intended for unit test isolation)."""
     _PENDING_CODES.clear()
     _REGISTERED_CLIENTS.clear()
+    _AUTHORIZED_CLIENTS.clear()
     _CSRF_TOKENS.clear()
     _REVOKED_REFRESH_JTIS.clear()
     _PASSKEY_FAILURES.clear()
+    _DCR_ATTEMPTS.clear()
+    _TOKEN_FAILURES.clear()
 
 
 def _passkey_secret() -> str:
@@ -251,21 +261,45 @@ def _verify_csrf_and_origin(request: Request, form_csrf: str) -> bool:
     return exp is not None and exp > time.monotonic()
 
 
-def _check_passkey_rate_limit(ip: str) -> bool:
+def _check_window_limit(
+    bucket: dict[str, list[float]],
+    key: str,
+    *,
+    window_s: float,
+    max_events: int,
+) -> bool:
     now = time.monotonic()
-    attempts = [ts for ts in _PASSKEY_FAILURES.get(ip, []) if now - ts < _PASSKEY_WINDOW_S]
-    if attempts:
-        _PASSKEY_FAILURES[ip] = attempts
+    events = [ts for ts in bucket.get(key, []) if now - ts < window_s]
+    if events:
+        bucket[key] = events
     else:
-        _PASSKEY_FAILURES.pop(ip, None)
-    return len(attempts) < _PASSKEY_MAX_FAILURES
+        bucket.pop(key, None)
+    return len(events) < max_events
+
+
+def _record_window_event(bucket: dict[str, list[float]], key: str, *, window_s: float) -> None:
+    now = time.monotonic()
+    events = [ts for ts in bucket.get(key, []) if now - ts < window_s]
+    events.append(now)
+    bucket[key] = events
+
+
+def _check_passkey_rate_limit(ip: str) -> bool:
+    return _check_window_limit(
+        _PASSKEY_FAILURES, ip, window_s=_PASSKEY_WINDOW_S, max_events=_PASSKEY_MAX_FAILURES
+    )
 
 
 def _record_passkey_failure(ip: str) -> None:
-    now = time.monotonic()
-    attempts = [ts for ts in _PASSKEY_FAILURES.get(ip, []) if now - ts < _PASSKEY_WINDOW_S]
-    attempts.append(now)
-    _PASSKEY_FAILURES[ip] = attempts
+    _record_window_event(_PASSKEY_FAILURES, ip, window_s=_PASSKEY_WINDOW_S)
+
+
+def _evict_unverified_client() -> bool:
+    for cid in list(_REGISTERED_CLIENTS):
+        if cid not in _AUTHORIZED_CLIENTS:
+            _REGISTERED_CLIENTS.pop(cid, None)
+            return True
+    return False
 
 
 def _prune_revoked_jtis() -> None:
@@ -440,6 +474,12 @@ async def oauth_register(request: Request) -> JSONResponse:
     signing = _signing_secret()
     if not _oauth_enabled():
         return JSONResponse(status_code=503, content={"error": "server_error"})
+    ip = _client_ip(request)
+    if not _check_window_limit(
+        _DCR_ATTEMPTS, ip, window_s=_DCR_WINDOW_S, max_events=_DCR_MAX_PER_IP
+    ):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    _record_window_event(_DCR_ATTEMPTS, ip, window_s=_DCR_WINDOW_S)
     try:
         body: Any = await request.json()
     except ValueError:
@@ -458,7 +498,8 @@ async def oauth_register(request: Request) -> JSONResponse:
     auth_method = str(body.get("token_endpoint_auth_method") or "none")
     client_id = f"mcp_{secrets.token_hex(12)}"
     while len(_REGISTERED_CLIENTS) >= _MAX_REGISTERED_CLIENTS:
-        _REGISTERED_CLIENTS.pop(next(iter(_REGISTERED_CLIENTS)), None)
+        if not _evict_unverified_client():
+            return JSONResponse(status_code=429, content={"error": "too_many_clients"})
     _REGISTERED_CLIENTS[client_id] = tuple(uris)
     resp: dict[str, Any] = {
         "client_id": client_id,
@@ -563,6 +604,7 @@ async def oauth_authorize_post(request: Request) -> HTMLResponse | RedirectRespo
 
     _CSRF_TOKENS.pop(csrf_token, None)
     _PASSKEY_FAILURES.pop(ip, None)
+    _AUTHORIZED_CLIENTS.add(client_id)
     _prune_codes()
     code = secrets.token_urlsafe(32)
     _PENDING_CODES[code] = _AuthCode(
@@ -621,6 +663,7 @@ def _handle_code_grant(request: Request, params: dict[str, str], signing: str) -
         return JSONResponse(status_code=400, content={"error": "invalid_client"})
     if not _verify_pkce(code_verifier, entry.code_challenge, entry.code_challenge_method):
         return JSONResponse(status_code=400, content={"error": "invalid_grant"})
+    _AUTHORIZED_CLIENTS.add(entry.client_id)
     return JSONResponse(
         content=_issue_token_pair(entry.client_id, entry.scope, signing),
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
@@ -656,10 +699,19 @@ async def oauth_token(request: Request) -> JSONResponse:
     signing = _signing_secret()
     if not _oauth_enabled():
         return JSONResponse(status_code=503, content={"error": "server_error"})
+    ip = _client_ip(request)
+    if not _check_window_limit(
+        _TOKEN_FAILURES, ip, window_s=_TOKEN_FAIL_WINDOW_S, max_events=_TOKEN_FAIL_MAX
+    ):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
     params = await _parse_token_params(request)
     grant_type = params.get("grant_type", "").strip()
     if grant_type == "authorization_code":
-        return _handle_code_grant(request, params, signing)
-    if grant_type == "refresh_token":
-        return _handle_refresh_grant(request, params, signing)
-    return JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})
+        resp = _handle_code_grant(request, params, signing)
+    elif grant_type == "refresh_token":
+        resp = _handle_refresh_grant(request, params, signing)
+    else:
+        resp = JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})
+    if resp.status_code >= 400:
+        _record_window_event(_TOKEN_FAILURES, ip, window_s=_TOKEN_FAIL_WINDOW_S)
+    return resp
