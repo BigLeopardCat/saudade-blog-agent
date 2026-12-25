@@ -1,6 +1,6 @@
 # ADR-0043：双面职责边界与非阻塞异步运营协作协议（Async Escalation Protocol）
 
-- **状态**：已采纳（Phase 1 与 Phase 2 V1 已落地；Phase 2 V2 待推进）
+- **状态**：已采纳（Phase 1–3 全量落地）
 - **日期**：2026-12-25
 - **修订**：[ADR-0042](adr-0042-autonomous-steward.md)（将深度运营分析与规划职责收敛至外部 MCP Control Plane，保留站内轻运维与共享记忆/台账）
 - **前置**：[ADR-0040](adr-0040-v2-architecture.md)（极简内核）、[ADR-0041](adr-0041-v2.1-runtime-convergence.md)（Run 模型与 `domain_event` Outbox）、[ADR-0042](adr-0042-autonomous-steward.md)（常驻管家台账、运营记忆与提案池）
@@ -175,3 +175,11 @@ stateDiagram-v2
 - **拒绝方案 A：编码 Agent 式自由多 Agent 对话协议** — 复杂度高、循环失控与 Token 放大风险不可控，且站内访客场景不需要多轮自由协商，只需要结构化“申请 → 审批 → 回执”。
 - **拒绝方案 B：使用 LangGraph `interrupt()` 挂起用户线程** — 会阻塞该会话的后续普通问答，用户体验差，且与多标签页/多任务并发语义冲突。
 - **拒绝方案 C：新建独立的 `agent_escalation` 平行表** — 会导致管理员在后台工单台与协作收件箱两处重复审批，扩展 `support_case` 更符合单一真源原则。
+
+---
+
+## 9. 落地备注（Implementation Notes）
+
+- **Phase 3 V2（2026-12-25）**：
+  - Rust 端新增 3 个内部端点（均由 `INTERNAL_MESSAGE_SECRET` 鉴权）：`POST /api/v1/internal/escalations/expire-stale`（超时 24h 自动降级为常规工单并通知）、`GET /api/v1/internal/escalations/pending-pretriage`（返回带账号状态与 30 天驳回/自动通过计数的只读快照）、`POST /api/v1/internal/escalations/{id}/auto-approve`（Rust 侧硬限定 `quota_adjust` 分类并执行真实额度重置 + Outbox 事件 + 站内通知）。
+  - Agent 侧新增零 Token 确定性预审器 `agent/v2/steward/pretriage.py` 并接入 `saudade-scheduler` 后台守护线程：默认 **Fail-Closed**（仅当站长在 `steward_memory` 显式启用 `pretriage.quota_adjust` 规则时才自动放行），命中越权或注入特征一律拦留人工审理并全量写入 `steward_ledger` 审计台账。

@@ -29,6 +29,8 @@ from agent.scheduling.service import (
     SCHEDULER_TIMEZONE,
     resolve_scheduling_dsn,
 )
+from agent.v2.steward.pretriage import run_escalation_maintenance_sweep
+from agent.v2.steward.store import PostgresStewardStore
 from config.settings import settings
 from utils.logging import setup_logging
 
@@ -281,6 +283,42 @@ def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
     )
 
 
+def _start_pretriage_thread(
+    stop_event: threading.Event,
+    dsn: str,
+) -> threading.Thread | None:
+    if not settings.pretriage_enabled:
+        return None
+    interval = max(30, int(settings.pretriage_sweep_interval_seconds or 120))
+    owner_uid = int(settings.pretriage_owner_uid or 1)
+
+    def _loop() -> None:
+        store = PostgresStewardStore(dsn) if dsn else None
+        logger.info(
+            "[scheduler.pretriage] started (interval=%ss, owner_uid=%s)",
+            interval,
+            owner_uid,
+        )
+        while not stop_event.is_set():
+            try:
+                sweep = run_escalation_maintenance_sweep(store=store, owner_uid=owner_uid)
+                if sweep.expired_count or sweep.auto_approved_ids or sweep.blocked_unsafe_ids:
+                    logger.info(
+                        "[scheduler.pretriage] expired=%s auto_approved=%s blocked=%s held=%s",
+                        sweep.expired_count,
+                        sweep.auto_approved_ids,
+                        sweep.blocked_unsafe_ids,
+                        len(sweep.held_for_human_ids),
+                    )
+            except Exception:
+                logger.warning("[scheduler.pretriage] sweep failed", exc_info=True)
+            stop_event.wait(interval)
+
+    thread = threading.Thread(target=_loop, name="saudade-pretriage", daemon=True)
+    thread.start()
+    return thread
+
+
 def main() -> None:
     setup_logging()
     if not settings.scheduling_enabled:
@@ -317,11 +355,15 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
+    pretriage_thread = _start_pretriage_thread(stop_event, dsn)
     ready_path = READY_FILE if os.getenv("SCHEDULER_CONTAINER_READINESS") == "1" else None
     try:
         with ready(ready_path):
             stop_event.wait()
     finally:
+        stop_event.set()
+        if pretriage_thread is not None:
+            pretriage_thread.join(timeout=5.0)
         DBOS.destroy()
         logger.info("Saudade DBOS scheduler worker stopped.")
 

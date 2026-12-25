@@ -156,6 +156,9 @@ class Settings(BaseSettings):
     # HTTP processes use its database client, without starting schedulers.
     scheduling_enabled: bool = False
     scheduling_dsn: str = ""
+    pretriage_enabled: bool = True
+    pretriage_sweep_interval_seconds: int = 120
+    pretriage_owner_uid: int = 1
 
     # Dedicated Blog Management MCP API (for Gemini CLI / Antigravity / remote MCP clients).
     # Fail-closed when mcp_blog_api_token is empty; never exposes shell or code-edit tools.
