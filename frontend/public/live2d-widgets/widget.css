@@ -114,14 +114,17 @@
 }
 
 #waifu-tool {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 6px;
   opacity: 0;
   position: absolute;
   right: -10px;
   top: 50%;
   transform: translateY(-50%);
+  max-height: 292px;
   padding: 5px;
   border-radius: 16px;
   border: 1px solid rgba(255,255,255,.7);
@@ -129,17 +132,28 @@
   box-shadow: 0 5px 20px rgba(70,45,65,.12);
   transition: opacity .2s;
 }
+/* Auto-wrap into 2 compact columns on desktop when host adds extra buttons,
+   preventing the toolbar from ever overflowing below the 300px #waifu box. */
+#waifu-tool:has(button:nth-child(8)) {
+  display: grid;
+  grid-template-columns: repeat(2, 34px);
+  gap: 4px;
+}
 #waifu:hover #waifu-tool, #waifu:focus-within #waifu-tool { opacity: 1; }
 #waifu-tool button {
+  box-sizing: border-box;
+  flex: 0 0 auto;
   display: grid;
   place-items: center;
   width: 34px;
   height: 34px;
+  margin: 0;
   padding: 7px;
   border: 0;
   border-radius: 10px;
   background: transparent;
   color: #5c4759;
+  line-height: 1;
   cursor: pointer;
 }
 #waifu-tool button:hover { color: #a64e70; background: rgba(175,115,145,.12); }
@@ -1778,11 +1792,22 @@
   }
   #waifu-tool {
     display: grid;
-    grid-template-columns: repeat(2, 34px);
+    grid-template-columns: repeat(2, 32px);
     gap: 4px;
     right: auto;
     left: 88px;
     top: calc(100% - 75px);
+    max-height: 144px;
+    padding: 4px;
+  }
+  #waifu-tool button {
+    width: 32px;
+    height: 32px;
+    padding: 6px;
+  }
+  /* Auto-expand to 3 columns on mobile when >=7 tools exist so rows never exceed the 150px mascot height */
+  #waifu-tool:has(button:nth-child(7)) {
+    grid-template-columns: repeat(3, 32px);
   }
   /* 缩完之后 300×300 的盒子里**只剩左下角**那点墨迹是有内容的，其余全透。
      不关掉命中测试的话，正文在那 300×300 的矩形内一律点不到（移动端尤其致命：

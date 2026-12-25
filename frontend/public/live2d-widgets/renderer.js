@@ -2,20 +2,18 @@
   'use strict';
 
   const MODEL_PATH = '/live2d_model/agent_2.model3.json';
-  // 前五个工具按钮的顺序是锁定的契约（顺序由数组决定，别重排）
-  const TOOL_ORDER = ['switch-model', 'switch-texture', 'photo', 'info', 'quit'];
+  // 内置工具按钮顺序（顺序由数组决定，别重排）
+  const TOOL_ORDER = ['switch-model', 'switch-texture', 'info', 'quit'];
   const icon = (path) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="' + path + '"/></svg>';
   const ICONS = {
     'switch-model': icon('M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 8 0 0 1 16 0v2'),
     'switch-texture': icon('m8 3-6 4 3 5 3-2v11h8V10l3 2 3-5-6-4a4 4 0 0 1-8 0Z'),
-    photo: icon('M8 5l2-2h4l2 2h5v15H3V5ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'),
     info: icon('M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v6M12 7h.01'),
     quit: icon('m6 6 12 12M6 18 18 6'),
   };
   const TITLES = {
     'switch-model': '更换看板娘',
     'switch-texture': '换装',
-    photo: '拍照',
     info: '关于 Agent 项目',
     quit: '收起看板娘',
   };
@@ -23,7 +21,6 @@
     welcome: '欢迎阅读<span>「$1」</span>',
     referrer: 'Hello！来自 <span>$1</span> 的朋友',
     changeFail: '当前只有这一套模型。',
-    photo: '拍照完成啦。',
     goodbye: '下次再见。',
     time: [
       { hour: '6-7', text: '早上好！一日之计在于晨，美好的一天就要开始了～' },
@@ -164,29 +161,6 @@
       },
       'switch-texture': () => {
         show(MSG.changeFail, 6000, 9);   // 同上：没有第二套贴图
-      },
-      photo: () => {
-        show(MSG.photo, 6000, 9);
-        const canvas = document.getElementById('live2d');
-        if (!canvas) return;
-        let url = '';
-        try {
-          const inset = Number(document.getElementById('waifu')?.dataset.canvasInset) || 0;
-          if (inset > 0) {
-            const ratio = canvas.width / canvas.clientWidth;
-            const frame = document.createElement('canvas');
-            frame.width = Math.round(canvas.width + inset * ratio); frame.height = canvas.height;
-            frame.getContext('2d').drawImage(canvas, inset * ratio, 0);
-            url = frame.toDataURL('image/png');
-          } else url = canvas.toDataURL('image/png');
-        } catch (e) { return; }
-        const a = document.createElement('a');
-        a.style.display = 'none';
-        a.href = url;
-        a.download = 'live2d-photo.png';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
       },
       info: () => {
         g.open('https://github.com/BigLeopardCat/saudade-blog-agent', '_blank', 'noopener,noreferrer');
@@ -336,6 +310,11 @@
       const el = document.getElementById('waifu');
 
       show(welcomeText(), 7000, 11);
+      // Register core tools synchronously right after mounting #waifu so host-injected
+      // buttons (e.g. chat/mini-games) always append in deterministic order without
+      // racing the async Live2D texture load or collapsing toolbar layout mid-mount.
+      registerTools();
+      setupDrag();
 
       startPixi(canvas)
         .catch((err) => {
@@ -346,7 +325,6 @@
         })
         .then(() => {
           registerTools();
-          setupDrag();
           el.classList.add('waifu-active');
         });
       return true;

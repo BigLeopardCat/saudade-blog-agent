@@ -33,7 +33,7 @@ export async function assertWidgetTools(browser) {
     const tools = page.locator('#waifu-tool button');
     await tools.last().waitFor();
     assert.deepEqual(await tools.evaluateAll(elements => elements.map(element => element.id)),
-      ['switch-model', 'switch-texture', 'photo', 'info', 'quit'].map(name => 'waifu-tool-' + name));
+      ['switch-model', 'switch-texture', 'info', 'quit'].map(name => 'waifu-tool-' + name));
     await page.waitForFunction(() => document.querySelector('#waifu-canvas').getBoundingClientRect().bottom <= innerHeight);
     for (const width of [1440, 390]) {
       await page.setViewportSize({width, height: 900});
@@ -68,9 +68,6 @@ export async function assertWidgetTools(browser) {
     await page.keyboard.press('Enter');
     assert.deepEqual(await page.evaluate(() => window.__toolOpened),
       [['https://github.com/BigLeopardCat/saudade-blog-agent', '_blank', 'noopener,noreferrer']]);
-    const download = page.waitForEvent('download');
-    await page.locator('#waifu-tool-photo').click();
-    assert.equal((await download).suggestedFilename(), 'live2d-photo.png');
     await page.locator('#waifu-tool-quit').click();
     await page.locator('#waifu.waifu-hidden').waitFor({state: 'attached'});
     assert.equal(await page.locator('#waifu-toggle').evaluate(element => element.classList.contains('waifu-toggle-active')), true);
