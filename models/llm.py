@@ -107,31 +107,12 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
         "max_retries": kwargs.pop("max_retries", 2),
         **kwargs,
     }
-    try:
-        from agent.runtime.control import model_options
-
-        deadline_options = model_options(params["timeout"])
-        if deadline_options:
-            params.update(deadline_options)
-            params["max_retries"] = 0
-    except ImportError:
-        pass
     from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.callbacks.manager import CallbackManager
 
     from models.media import ModelMediaHandler
 
     handlers: list[BaseCallbackHandler] = [ModelMediaHandler()]
-    try:
-        from agent.runtime.budget import current_budget
-        from agent.runtime.model_budget import ModelBudgetHandler
-
-        budget = current_budget()
-        if budget is not None:
-            handlers.append(ModelBudgetHandler(budget))
-            params["max_retries"] = 0
-    except ImportError:
-        pass
     params["callbacks"] = CallbackManager.configure(params.get("callbacks"), handlers)
     # Provider-specific thinking fields belong in extra_body. Preserve caller fields:
     # strict providers require consistent reasoning metadata when replaying tool calls.
@@ -146,11 +127,6 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
         params["default_headers"] = _hdrs
     if seed:
         params["seed"] = int(seed)
-    from models.transport import current_io
-
-    io = current_io()
-    if io is not None:
-        params.setdefault("http_async_client", io.client)
     client = (DeepSeekChat if settings._provider_prefix in {"deepseek", "opencode"}
               and params["model"].startswith("deepseek-") else ChatOpenAI)
     return client(**params)

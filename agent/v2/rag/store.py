@@ -7,6 +7,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from pgvector import Vector
+from pgvector.psycopg import register_vector_async
+
 from agent.v2.rag.chunking import ArticleChunk
 from agent.v2.rag.tokenization import query_features
 
@@ -210,11 +213,16 @@ class PostgresChunkStore:
     def __init__(self, pool: Any) -> None:
         self._pool = pool
 
+    async def _register_vector(self, conn: Any) -> None:
+        if hasattr(conn, "adapters"):
+            await register_vector_async(conn)
+
     async def setup(self) -> None:
         statements = [stmt.strip() for stmt in _PG_CHUNK_SCHEMA.split(";") if stmt.strip()]
         async with self._pool.connection() as conn:
             for stmt in statements:
                 await conn.execute(stmt)
+            await self._register_vector(conn)
 
     async def upsert_article(
         self,
@@ -224,6 +232,7 @@ class PostgresChunkStore:
         version: int,
     ) -> bool:
         async with self._pool.connection() as conn, conn.transaction():
+            await self._register_vector(conn)
             cur = await conn.execute(
                 "SELECT COALESCE(MAX(article_version), -1) AS v "
                 "FROM article_chunk WHERE article_id = %s",
@@ -243,7 +252,7 @@ class PostgresChunkStore:
                 )
             """
             for ch in chunks:
-                vec_str = _format_pg_vector(ch.embedding) if ch.embedding is not None else None
+                vec_param = Vector(list(ch.embedding)) if ch.embedding is not None else None
                 await conn.execute(
                     insert_sql,
                     (
@@ -253,7 +262,7 @@ class PostgresChunkStore:
                         list(ch.heading_path),
                         ch.content,
                         ch.lexical_tokens,
-                        vec_str,
+                        vec_param,
                         version,
                     ),
                 )
@@ -286,12 +295,12 @@ class PostgresChunkStore:
         use_vec = mode in ("hybrid", "vector") and query_vector is not None
         tsq = _build_pg_or_tsquery(query_features(query)) if use_lex else ""
         cand_limit = max(10, top_k * 4)
-        vec_str = (
-            _format_pg_vector(query_vector)
+        vec_param = (
+            Vector(list(query_vector))
             if (use_vec and query_vector is not None)
             else None
         )
-        if not tsq and vec_str is None:
+        if not tsq and vec_param is None:
             return []
 
         sql = """
@@ -354,10 +363,11 @@ class PostgresChunkStore:
         """
         params = (
             tsq, tsq, tsq, tsq, cand_limit,
-            vec_str, vec_str, vec_str, cand_limit,
+            vec_param, vec_param, vec_param, cand_limit,
             rrf_k, rrf_k, top_k,
         )
         async with self._pool.connection() as conn:
+            await self._register_vector(conn)
             cur = await conn.execute(sql, params)
             rows = await cur.fetchall()
         return [

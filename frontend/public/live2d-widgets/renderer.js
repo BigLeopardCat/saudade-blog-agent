@@ -67,7 +67,13 @@
       if (!el) return;
       if (tipsTimer) { clearTimeout(tipsTimer); tipsTimer = null; }
       sessionStorage.setItem('waifu-message-priority', String(priority));
-      el.innerHTML = pickOne(text);
+      el.textContent = '';
+      const chosen = String(pickOne(text) ?? '');
+      const parts = chosen.split(/<br\s*\/?>/i);
+      parts.forEach((part, idx) => {
+        if (idx > 0) el.appendChild(document.createElement('br'));
+        el.appendChild(document.createTextNode(part));
+      });
       el.classList.add('waifu-tips-active');
       tipsTimer = setTimeout(() => {
         sessionStorage.removeItem('waifu-message-priority');

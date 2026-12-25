@@ -108,6 +108,8 @@ async def _post_webhook(
 class HealthWatchdog:
     """Deterministic 0-token site health & resource watchdog with cooldown & recovery alerts."""
 
+    _STATE_KEY = "watchdog_active_alerts"
+
     def __init__(
         self,
         store: StewardStore,
@@ -119,6 +121,28 @@ class HealthWatchdog:
         self._cfg = config or WatchdogConfig()
         self._transport = transport
         self._active_alerts: dict[str, float] = {}
+        self._state_loaded = False
+
+    async def _load_active_alerts(self) -> None:
+        if self._state_loaded:
+            return
+        self._state_loaded = True
+        saved = await self._store.get_state(self._cfg.owner_uid, self._STATE_KEY)
+        if isinstance(saved, dict):
+            alerts = saved.get("alerts")
+            if isinstance(alerts, dict):
+                self._active_alerts = {
+                    str(k): float(v)
+                    for k, v in alerts.items()
+                    if isinstance(v, (int, float))
+                }
+
+    async def _save_active_alerts(self) -> None:
+        await self._store.set_state(
+            self._cfg.owner_uid,
+            self._STATE_KEY,
+            {"alerts": dict(self._active_alerts)},
+        )
 
     async def _collect_current_issues(
         self,
@@ -173,19 +197,23 @@ class HealthWatchdog:
         mem_pct: float | None = None,
     ) -> list[WatchdogFinding]:
         """Run one 0-token check; emit alerts/recoveries respecting cooldown."""
-        now = time.monotonic() if now_ts is None else now_ts
+        await self._load_active_alerts()
+        now = time.time() if now_ts is None else now_ts
         current = await self._collect_current_issues(disk_pct=disk_pct, mem_pct=mem_pct)
         emitted: list[WatchdogFinding] = []
+        changed = False
 
         for sig, finding in current.items():
             last_sent = self._active_alerts.get(sig)
             if last_sent is None or (now - last_sent) >= self._cfg.cooldown_seconds:
                 self._active_alerts[sig] = now
                 emitted.append(finding)
+                changed = True
 
         recovered = [sig for sig in list(self._active_alerts) if sig not in current]
         for sig in recovered:
             self._active_alerts.pop(sig, None)
+            changed = True
             emitted.append(
                 WatchdogFinding(
                     signature=sig,
@@ -194,6 +222,9 @@ class HealthWatchdog:
                     is_recovery=True,
                 )
             )
+
+        if changed:
+            await self._save_active_alerts()
 
         for item in emitted:
             await self._store.append_ledger(

@@ -13,8 +13,8 @@ import threading
 import time
 from datetime import datetime
 
+from agent.v2.redaction import redact_credentials
 from config.settings import settings
-from utils.secret_redaction import redact_credentials
 
 logger = logging.getLogger(__name__)
 

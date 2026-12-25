@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import json
@@ -11,6 +10,7 @@ import time
 from typing import Literal
 
 import httpx
+from tenacity import AsyncRetrying, RetryCallState, retry_if_exception_type, stop_after_attempt
 
 from agent.v2.client import _host_base_url
 from agent.v2.runs.models import RunRecord
@@ -47,6 +47,10 @@ def _extract_conversation_id(thread_id: str) -> int:
         return 0
 
 
+class _RetryableSettlementError(Exception):
+    """Raised on 5xx settlement responses so tenacity retries them cleanly."""
+
+
 class HttpRunSettler:
     """Delivers idempotent `POST /api/v1/internal/runs/{run_id}/settle` callbacks with retry."""
 
@@ -65,6 +69,12 @@ class HttpRunSettler:
         self._transport = transport
         self._retry_delays = retry_delays
 
+    def _wait_delay(self, retry_state: RetryCallState) -> float:
+        idx = max(0, retry_state.attempt_number - 1)
+        if idx < len(self._retry_delays):
+            return self._retry_delays[idx]
+        return self._retry_delays[-1] if self._retry_delays else 0.0
+
     async def settle(
         self,
         run: RunRecord,
@@ -82,23 +92,32 @@ class HttpRunSettler:
             "reply": preview[:65536] if outcome == "commit" else "",
         }
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        ts = str(int(time.time()))
-        signature = sign_internal_body(body, secret=secret, timestamp=ts)
         url = f"{self._base_url}/api/v1/internal/runs/{run.run_id}/settle"
-        headers = {
-            "Content-Type": "application/json",
-            "X-Internal-Timestamp": ts,
-            "X-Internal-Signature": signature,
-        }
+        attempts = len(self._retry_delays) + 1
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(self._timeout),
             transport=self._transport,
             trust_env=False,
         ) as client:
-            for attempt in range(len(self._retry_delays) + 1):
-                try:
-                    resp = await client.post(url, content=body, headers=headers)
-                    if resp.status_code < 500:
+            try:
+                async for attempt in AsyncRetrying(
+                    stop=stop_after_attempt(attempts),
+                    wait=self._wait_delay,
+                    retry=retry_if_exception_type((httpx.HTTPError, _RetryableSettlementError)),
+                    reraise=True,
+                ):
+                    with attempt:
+                        ts = str(int(time.time()))
+                        headers = {
+                            "Content-Type": "application/json",
+                            "X-Internal-Timestamp": ts,
+                            "X-Internal-Signature": sign_internal_body(
+                                body, secret=secret, timestamp=ts
+                            ),
+                        }
+                        resp = await client.post(url, content=body, headers=headers)
+                        if resp.status_code >= 500:
+                            raise _RetryableSettlementError(f"HTTP {resp.status_code}")
                         if not resp.is_success:
                             logger.warning(
                                 "[v2.runs.settler] rejected run=%s status=%d",
@@ -106,12 +125,10 @@ class HttpRunSettler:
                                 resp.status_code,
                             )
                         return
-                except httpx.HTTPError as exc:
-                    logger.warning(
-                        "[v2.runs.settler] attempt=%d failed for run=%s: %s",
-                        attempt + 1,
-                        run.run_id,
-                        exc,
-                    )
-                if attempt < len(self._retry_delays):
-                    await asyncio.sleep(self._retry_delays[attempt])
+            except (httpx.HTTPError, _RetryableSettlementError) as exc:
+                logger.warning(
+                    "[v2.runs.settler] exhausted %d attempts for run=%s: %s",
+                    attempts,
+                    run.run_id,
+                    exc,
+                )

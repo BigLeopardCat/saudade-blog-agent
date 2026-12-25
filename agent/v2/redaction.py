@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -261,3 +262,59 @@ def redact_tool_message(
     extra = dict(msg.additional_kwargs)
     extra["redaction"] = {"count": count, "rules": list(rules), "profile": profile}
     return msg.model_copy(update={"content": cleaned, "additional_kwargs": extra}), count, rules
+
+
+_STRUCTURED_SECRET_FIELDS = frozenset(
+    {
+        "authorization",
+        "proxy_authorization",
+        "api_key",
+        "apikey",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "confirm_token",
+        "confirm_tokens",
+        "token",
+        "password",
+        "passwd",
+        "client_secret",
+        "secret_key",
+        "jwt_secret",
+        "agent_assertion_secret",
+        "agent_confirm_secret",
+        "blog_delegation_secret",
+    }
+)
+
+
+def redact_credentials(value: Any, *, structured: bool = True) -> Any:
+    """Redact credentials from structured diagnostic payloads using the unified ruleset."""
+    if isinstance(value, dict):
+        return {
+            key: REDACTED
+            if structured
+            and isinstance(key, str)
+            and (
+                key.lower().replace("-", "_") in _STRUCTURED_SECRET_FIELDS
+                or key.lower().endswith("_api_key")
+            )
+            else redact_credentials(item, structured=structured)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return type(value)(redact_credentials(item, structured=structured) for item in value)
+    if not isinstance(value, str):
+        return value
+    if value.lstrip().startswith(("{", "[")):
+        try:
+            parsed = json.loads(value)
+            filtered = redact_credentials(parsed, structured=structured)
+        except RecursionError:
+            return REDACTED
+        except ValueError:
+            pass
+        else:
+            if filtered != parsed:
+                return json.dumps(filtered, ensure_ascii=False, separators=(",", ":"))
+    return redact_secrets(value, profile="secrets")

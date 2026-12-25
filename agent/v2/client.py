@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from langchain_core.runnables import RunnableConfig
+from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 from agent.v2.state import resolve_delegation_token
 from config.settings import settings
@@ -115,8 +116,13 @@ class BlogV1Client:
     ) -> httpx.Response:
         client = self._get_client()
         attempts = 2 if method.upper() == "GET" else 1
-        for attempt in range(attempts):
-            try:
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(attempts),
+            wait=wait_fixed(_GET_RETRY_DELAY_S),
+            retry=retry_if_exception_type(_TRANSIENT_GET_ERRORS),
+            reraise=True,
+        ):
+            with attempt:
                 return await client.request(
                     method,
                     url,
@@ -124,10 +130,6 @@ class BlogV1Client:
                     json=json_body,
                     headers=headers,
                 )
-            except _TRANSIENT_GET_ERRORS:
-                if attempt + 1 >= attempts:
-                    raise
-                await asyncio.sleep(_GET_RETRY_DELAY_S)
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def request(

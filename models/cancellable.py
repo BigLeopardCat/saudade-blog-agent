@@ -10,7 +10,6 @@ from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_openai import ChatOpenAI
 
-from models.transport import current_io
 from utils.provider_billing import from_usage
 
 
@@ -130,57 +129,37 @@ class CancellableModel(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
-        io = current_io()
-        if io is None:
-            last_usage: Any | None = None
-            last_billing: dict[str, Any] | None = None
-            for chunk in super()._stream(
-                messages, stop=stop, run_manager=None, **kwargs
-            ):
-                cleaned, usage, billing = _extract_and_strip_chunk_telemetry(chunk)
-                if usage is not None:
-                    last_usage = usage
-                if billing is not None:
-                    last_billing = billing
-                if run_manager is not None:
-                    run_manager.on_llm_new_token(
-                        cleaned.text,
-                        chunk=cleaned,
-                        logprobs=(cleaned.generation_info or {}).get("logprobs"),
-                    )
-                yield cleaned
-            if last_usage is not None or last_billing is not None:
-                final_chunk = _build_final_telemetry_chunk(last_usage, last_billing)
-                if run_manager is not None:
-                    run_manager.on_llm_new_token(
-                        final_chunk.text,
-                        chunk=final_chunk,
-                        logprobs=(final_chunk.generation_info or {}).get("logprobs"),
-                    )
-                yield final_chunk
-            return
-        for chunk in io.iterate(lambda: self._astream(messages, stop=stop, **kwargs)):
-            if run_manager:
+        last_usage: Any | None = None
+        last_billing: dict[str, Any] | None = None
+        for chunk in super()._stream(
+            messages, stop=stop, run_manager=None, **kwargs
+        ):
+            cleaned, usage, billing = _extract_and_strip_chunk_telemetry(chunk)
+            if usage is not None:
+                last_usage = usage
+            if billing is not None:
+                last_billing = billing
+            if run_manager is not None:
                 run_manager.on_llm_new_token(
-                    chunk.text,
-                    chunk=chunk,
-                    logprobs=(chunk.generation_info or {}).get("logprobs"),
+                    cleaned.text,
+                    chunk=cleaned,
+                    logprobs=(cleaned.generation_info or {}).get("logprobs"),
                 )
-            yield chunk
+            yield cleaned
+        if last_usage is not None or last_billing is not None:
+            final_chunk = _build_final_telemetry_chunk(last_usage, last_billing)
+            if run_manager is not None:
+                run_manager.on_llm_new_token(
+                    final_chunk.text,
+                    chunk=final_chunk,
+                    logprobs=(final_chunk.generation_info or {}).get("logprobs"),
+                )
+            yield final_chunk
 
     def _generate(
         self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any
     ) -> Any:
-        io = current_io()
-        if io is None:
-            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
-        parent = super()
-
-        async def result() -> Any:
-            yield await parent._agenerate(messages, stop=stop, **kwargs)
-
-        (value,) = io.iterate(result)
-        return value
+        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
 
 
 class CancellableChatOpenAI(CancellableModel, ChatOpenAI):

@@ -91,35 +91,7 @@ class Settings(BaseSettings):
     # Zero leaves sampling to the provider.
     llm_seed: int = 0
 
-    # Agent request budgets include cached input tokens.
-    # Deployment sets the verified endpoint capacity; unknown models stay conservative.
-    agent_context_tokens: int = Field(default=128000, gt=0)
-    # Application working input is independent of the provider's model window.
-    agent_input_tokens: int = Field(default=128000, gt=0)
-    agent_task_tokens: int = Field(default=1000000, gt=0)
-    agent_task_seconds: int = Field(default=300, gt=0)
-    agent_model_calls: int = Field(default=12, ge=2)
-    agent_tool_calls: int = Field(default=16, gt=0)
-    agent_reasoning_effort: Literal["none", "low", "high", "max"] = "low"
-    agent_output_tokens: int = Field(default=4096, ge=128)
-    agent_extended_output_tokens: int = Field(default=8192, ge=128)
-    agent_output_material_threshold: int = Field(default=4096, ge=128)
-    agent_tool_result_tokens: int = Field(default=24000, ge=128)
-    # Additional domain schemas; fixed tools/discovery remain in the complete request budget.
-    agent_tool_schema_tokens: int = Field(default=4096, ge=128)
-    agent_summary_output_tokens: int = Field(default=4096, ge=128)
-    agent_compaction_trigger: float = Field(default=0.8, gt=0, lt=1)
-    agent_compaction_target: float = Field(default=0.4, gt=0, lt=1)
     agent_verbose: bool = True
-
-    @model_validator(mode="after")
-    def validate_output_budgets(self):
-        ceiling = min(self.agent_context_tokens, self.agent_task_tokens)
-        if max(self.agent_output_tokens, self.agent_summary_output_tokens) >= ceiling:
-            raise ValueError("Agent output limits must leave room for input tokens")
-        if self.agent_compaction_target >= self.agent_compaction_trigger:
-            raise ValueError("Compaction target must be below its trigger")
-        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -142,11 +114,8 @@ class Settings(BaseSettings):
     max_body_bytes: int = Field(default=12 * 1024 * 1024, gt=0,
                                 validation_alias="AGENT_MAX_BODY_BYTES")
     max_concurrent_streams: int = Field(default=8, gt=0, validation_alias="AGENT_MAX_CONCURRENT")
-    review_concurrency: int = Field(default=4, gt=0, validation_alias="AGENT_MAX_REVIEW")
 
     # ── IoT 设备服务（ESP32 OLED 显示等）─────────────────────────────
-    # Independent identity and approval keys; backend capabilities are host-issued.
-    confirmation_secret: str = Field(default="", validation_alias="AGENT_CONFIRM_SECRET")
     agent_assertion_secret: str = ""
     delegation_dir: str = "data/delegations"
 
@@ -156,10 +125,7 @@ class Settings(BaseSettings):
 
     # Call the host backend with the verified caller identity.
     agent_admin_base: str = "http://127.0.0.1:3000"
-
-    # Public host API used by tools and retrieval.
-    blog_api_base: str = "http://127.0.0.1:3000/api/public"
-    # Optional service-network transport; browser destinations still use blog_api_base.
+    # Optional service-network transport; browser destinations still use public origin.
     blog_internal_api_base: str = ""
 
     # Optional vector retrieval configuration.
@@ -168,18 +134,9 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""            # EMBEDDING_API_KEY
     embedding_base_url: str = ""           # EMBEDDING_BASE_URL（留空 = SDK 默认端点）
     embedding_model: str = ""
-    # Zero omits dimensions; a positive value validates every returned vector length.
-    embedding_dim: int = 0
     embedding_batch_size: int = 10
     embedding_timeout: float = 15.0
-    embedding_profile: str = ""
-    # Visitor query vectors have a bounded memory cache, separate from corpus storage.
-    embedding_query_cache: int = 256
     rrf_k: int = 60
-    rag_context_mode: Literal["window", "parent", "neighbors"] = "window"
-    rag_context_tokens: int = Field(default=1024, ge=1, le=16384)
-    rag_vector_dsn: str = ""
-    rag_vector_collection: str = "blog-public"
 
     # ── Logging ─────────────────────────────────────────────────────
     log_level: str = "INFO"
@@ -190,8 +147,6 @@ class Settings(BaseSettings):
     # invalid configuration aborts startup without an in-memory fallback.
     # Use a separate database: framework setup manages its own schema.
     checkpoint_dsn: str = ""               # CHECKPOINT_DSN
-    # Reject a business database name supplied by the deployment.
-    checkpoint_forbid_db: str = ""         # CHECKPOINT_FORBID_DB
 
     # Optional durable administrator jobs. The worker owns DBOS lifecycle;
     # HTTP processes use its database client, without starting schedulers.

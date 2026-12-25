@@ -67,7 +67,7 @@ def test_three_tier_risk_classification() -> None:
         is RiskTier.TIER_2_HIGH_WRITE
     )
     assert (
-        classify_risk("admin_manage_announcement", {"action": "create", "title": "维护"})
+        classify_risk("admin_publish_announcement", {"title": "维护", "content": "停机维护"})
         is RiskTier.TIER_2_HIGH_WRITE
     )
     assert (

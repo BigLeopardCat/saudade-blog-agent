@@ -118,7 +118,11 @@ def build_tool_registry(
     if role.is_admin:
         for tool in build_admin_tools(http_client):
             registry.register(_spec_for_tool(tool, ADMIN_ROLES))
-    extra_roles = ADMIN_ROLES if role.is_admin else AUTH_ROLES
+    extra_roles = (
+        ADMIN_ROLES
+        if role.is_admin
+        else (AUTH_ROLES if role.is_authenticated else ALL_TOOL_ROLES)
+    )
     for tool in extra_tools:
         registry.register(_spec_for_tool(tool, extra_roles))
     return registry
