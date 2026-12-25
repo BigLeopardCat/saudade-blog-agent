@@ -167,11 +167,11 @@ class BrowseSiteArgs(BaseModel):
 
 
 class PageActionArgs(BaseModel):
-    action: Literal["navigate", "theme", "effect", "scroll"] = Field(
+    action: Literal["navigate", "theme", "effect", "scroll", "fishing"] = Field(
         ...,
         description=(
             "前端页面动作：navigate（跳转页面）、theme（切换明暗主题）、"
-            "effect（背景特效）、scroll（滚动到顶部/底部）。"
+            "effect（背景特效）、scroll（滚动到顶部/底部）、fishing（打开钓鱼小游戏界面）。"
         ),
     )
     target: str = Field(
@@ -180,7 +180,7 @@ class PageActionArgs(BaseModel):
             "动作目标：navigate 传真实站内路径如 /、/about、/talk、/times、/guestbook、"
             "/article/42、/category/1、/device-console/ 或管理员路径 /dashboard/analytics；"
             "theme 传 dark/light/toggle；effect 传 sakura/rain/snow/off；"
-            "scroll 传 top/bottom。"
+            "scroll 传 top/bottom；fishing 传 open。"
         ),
     )
 
@@ -648,7 +648,7 @@ async def _verify_article_navigation(
 async def _run_page_action(
     client: BlogV1Client,
     *,
-    action: Literal["navigate", "theme", "effect", "scroll"],
+    action: Literal["navigate", "theme", "effect", "scroll", "fishing"],
     target: str,
     is_admin: bool = False,
     iot_enabled: bool = True,
@@ -689,6 +689,11 @@ async def _run_page_action(
         return (
             f"已滚动页面至：{pos}",
             {"client_action": {"action": "scroll", "position": pos}},
+        )
+    if action == "fishing":
+        return (
+            "已为你打开泠月喵钓鱼小游戏界面！",
+            {"client_action": {"action": "fishing", "op": "open"}},
         )
     effect = target.strip().lower()
     if effect not in {"sakura", "rain", "snow", "off"}:
@@ -755,7 +760,7 @@ def build_public_tools(
         return await _run_browse_site(client, resource=resource, limit=limit, config=config)
 
     async def page_action(
-        action: Literal["navigate", "theme", "effect", "scroll"],
+        action: Literal["navigate", "theme", "effect", "scroll", "fishing"],
         target: str,
         config: RunnableConfig,
     ) -> tuple[str, dict[str, Any]]:
@@ -805,7 +810,7 @@ def build_public_tools(
             coroutine=page_action,
             name="page_action",
             description=(
-                "直接执行浏览器页面跳转、明暗主题切换、滚动到顶部/底部或樱花/雨雪特效，无需用户确认。"
+                "直接执行浏览器页面跳转、明暗主题切换、滚动、樱花/雨雪特效或打开钓鱼小游戏界面，无需用户确认。"
                 f"当前可用站内跳转路径：{available_routes}。"
             ),
             args_schema=PageActionArgs,

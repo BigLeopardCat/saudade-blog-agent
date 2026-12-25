@@ -27,7 +27,7 @@ interface TaskInputs {
   [key: string]: unknown;
 }
 interface ClientAction {
-  action: 'navigate' | 'theme' | 'effect' | 'scroll' | 'support_feedback' | 'operator_escalation';
+  action: 'navigate' | 'theme' | 'effect' | 'scroll' | 'support_feedback' | 'operator_escalation' | 'fishing';
   [key: string]: unknown;
 }
 interface ApprovalRequestItem {
@@ -150,7 +150,7 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
     });
   }
   if (event === 'client_action' && object(value)
-      && ['navigate', 'theme', 'effect', 'scroll', 'support_feedback', 'operator_escalation'].includes(String(value.action))) {
+      && ['navigate', 'theme', 'effect', 'scroll', 'support_feedback', 'operator_escalation', 'fishing'].includes(String(value.action))) {
     return attach({type: 'client_action', data: value as ClientAction});
   }
   if (event === 'approval_request' && object(value) && value.kind === 'hitl_approval'

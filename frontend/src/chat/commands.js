@@ -125,6 +125,16 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
             c.__done = mountOperatorEscalationCard(contentSpan, c);
             return c.__done;
         }
+        if (c.kind === 'fishing') {
+            if (c.bait_updated) {
+                window.dispatchEvent(new CustomEvent('saudade-fishing-bait-updated'));
+            }
+            if (c.op === 'open') {
+                window.dispatchEvent(new CustomEvent('saudade-fishing-start'));
+            }
+            c.__done = true;
+            return true;
+        }
         c.__done = true;
         return true;
     };

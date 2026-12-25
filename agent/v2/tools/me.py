@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from typing import Any, Literal
 
+import httpx
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
-from agent.v2.client import BlogV1Client
+from agent.v2.client import BlogV1Client, _host_base_url
 from agent.v2.middleware import current_tool_call_id
 from agent.v2.redaction import redact_secrets
+from agent.v2.runs.settler import sign_internal_body
 from agent.v2.state import current_run_context
+from config.settings import settings
 
 
 def _sanitize_key_part(raw: str) -> str:
@@ -66,9 +70,9 @@ class MyInboxArgs(BaseModel):
 
 
 class MyActivityArgs(BaseModel):
-    kind: Literal["favorites", "guestbook", "quota", "all"] = Field(
+    kind: Literal["favorites", "guestbook", "quota", "fishing", "all"] = Field(
         default="favorites",
-        description="查看个人记录：favorites（我的收藏）、guestbook（我的河灯留言）、quota（对话额度与申请状态）、all。",
+        description="类型：favorites、guestbook、quota、fishing（鱼饵/背包/被抢/榜单）、all。",
     )
     limit: int = Field(default=20, ge=1, le=50, description="返回条数。")
 
@@ -80,16 +84,13 @@ class MyActionArgs(BaseModel):
         "mark_notifications_read",
         "mark_messages_read",
         "apply_quota",
+        "grant_fishing_bait",
     ] = Field(
         ...,
-        description=(
-            "个人低风险操作：favorite/unfavorite（收藏文章）、"
-            "mark_notifications_read/mark_messages_read（标已读，ids 留空为全读）、"
-            "apply_quota（申请重置对话额度，可选填 reason）。"
-        ),
+        description="favorite/unfavorite、mark_*_read、apply_quota、grant_fishing_bait（赏鱼饵，ids=[1~25]由你自定）。",
     )
-    ids: list[int] = Field(default_factory=list, description="目标编号列表（文章或消息 ID）。")
-    reason: str = Field(default="", description="apply_quota 时的申请理由（可选）。")
+    ids: list[int] = Field(default_factory=list, description="目标ID列表或赏鱼饵数量[1~25]。")
+    reason: str = Field(default="", description="理由备注（可选）。")
 
 
 class MyDeleteNotificationsArgs(BaseModel):
@@ -141,6 +142,138 @@ class MySupportArgs(BaseModel):
     )
     rating: int | None = Field(default=None, ge=1, le=5, description="1 至 5 星服务评分。")
     rating_comment: str = Field(default="", description="可选服务评价文字（最多 500 字）。")
+
+
+_FISH_LABELS: dict[str, str] = {
+    "sardine": "银背小鱼",
+    "mackerel": "秋刀鱼",
+    "salmon": "胖三文鱼",
+    "koi": "绯红锦鲤",
+    "golden_tuna": "黄金金枪鱼",
+    "crab": "霸道大螃蟹",
+    "boot": "旧皮靴",
+    "can": "空易拉罐",
+    "sign_404": "404 漂流路牌",
+}
+
+
+async def _fetch_fishing_summary(
+    client: BlogV1Client,
+    *,
+    config: RunnableConfig | None = None,
+) -> str:
+    me_res = await client.get("/api/v1/me/fishing", config=config)
+    if not me_res.ok or not isinstance(me_res.data, dict):
+        return f"暂时无法读取钓鱼记录：{me_res.error_message or '请确认已登录'}"
+    d = me_res.data
+    bait = int(d.get("bait_count", 0))
+    bait_cap = int(d.get("bait_cap", 25))
+    inv_total = int(d.get("inventory_total", 0))
+    stolen_total = int(d.get("stolen_total", 0))
+    lifetime_stolen = int(d.get("lifetime_stolen", 0))
+    crab_pinches = int(d.get("crab_pinches", 0))
+    raw_discovered = d.get("discovered_ids")
+    discovered: list[Any] = raw_discovered if isinstance(raw_discovered, list) else []
+    raw_inv = d.get("inventory_counts")
+    inv_map: dict[str, Any] = raw_inv if isinstance(raw_inv, dict) else {}
+    raw_stolen = d.get("stolen_counts")
+    stolen_map: dict[str, Any] = raw_stolen if isinstance(raw_stolen, dict) else {}
+
+    inv_detail = (
+        "、".join(f"{_FISH_LABELS.get(k, k)}×{v}" for k, v in inv_map.items() if v) or "暂无"
+    )
+    stolen_detail = (
+        "、".join(f"{_FISH_LABELS.get(k, k)}×{v}" for k, v in stolen_map.items() if v) or "暂无"
+    )
+    lines = [
+        "### 我的钓鱼档案",
+        f"- **剩余鱼饵**：{bait} / {bait_cap}（每日刷新 20，上限 25）",
+        f"- **用户背包拥有**：{inv_total} 条（{inv_detail}）",
+        (
+            f"- **被泠月喵顺走**：当前囤货 {stolen_total} 条（{stolen_detail}），"
+            f"历史累计 {lifetime_stolen} 条"
+        ),
+        f"- **螃蟹夹哭复仇**：{crab_pinches} 次 ｜ **已解锁图鉴**：{len(discovered)} / 9",
+    ]
+    lb_res = await client.get(
+        "/api/v1/public/fishing/leaderboard",
+        params={"sort": "inventory", "limit": 5},
+        config=config,
+    )
+    if lb_res.ok and isinstance(lb_res.data, dict):
+        items = lb_res.data.get("items") or []
+        if items:
+            lines.append("\n### 全站背包榜 Top 5")
+            for row in items[:5]:
+                lines.append(
+                    f"{row.get('rank')}. {row.get('nickname')} — "
+                    f"背包 {row.get('inventory_total')} 条 / "
+                    f"被抢 {row.get('lifetime_stolen')} 条 / "
+                    f"螃蟹 {row.get('crab_pinches')} 次"
+                )
+    return "\n".join(lines)
+
+
+async def _grant_fishing_bait(
+    *,
+    amount: int,
+    reason: str = "",
+) -> tuple[str, dict[str, Any]]:
+    ctx = current_run_context()
+    uid = ctx.uid if ctx and ctx.uid else 0
+    if uid <= 0:
+        return "只有已登录账号才能领取鱼饵哦（访客模式鱼饵仅在本地生效）。", {}
+    secret = settings.agent_assertion_secret.strip()
+    if not secret:
+        return "鱼饵发放通道尚未配置内部签名密钥，暂时无法发放。", {}
+
+    req_amount = max(1, min(25, int(amount)))
+    payload = json.dumps(
+        {
+            "user_id": uid,
+            "amount": req_amount,
+            "reason": (reason or "泠月喵心情好赏赐的鱼饵").strip()[:120],
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = sign_internal_body(payload, secret=secret, timestamp=ts)
+    url = f"{_host_base_url().rstrip('/')}/api/v1/internal/fishing/grant-bait"
+    try:
+        async with httpx.AsyncClient(timeout=6.0, trust_env=False) as http_client:
+            resp = await http_client.post(
+                url,
+                content=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Internal-Timestamp": ts,
+                    "X-Internal-Signature": sig,
+                },
+            )
+    except Exception as exc:  # noqa: BLE001
+        return f"发鱼饵请求失败：{exc}", {}
+
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    if resp.status_code >= 400 or not isinstance(body.get("data"), dict):
+        err_msg = (
+            body.get("error", {}).get("message")
+            if isinstance(body.get("error"), dict)
+            else f"HTTP {resp.status_code}"
+        )
+        return f"发鱼饵失败：{err_msg}", {}
+
+    result = body["data"]
+    granted = int(result.get("granted", 0))
+    bait_count = int(result.get("bait_count", 0))
+    bait_cap = int(result.get("bait_cap", 25))
+    artifact = {"client_action": {"action": "fishing", "op": "bait_updated", "bait_updated": True}}
+    if granted <= 0:
+        return f"对方鱼饵已经满仓啦（{bait_count}/{bait_cap}），不需要再补啦！", artifact
+    return f"已成功发放 {granted} 个鱼饵！当前鱼饵：{bait_count}/{bait_cap}。", artifact
 
 
 class RequestOperatorDecisionArgs(BaseModel):
@@ -355,7 +488,7 @@ def _format_support_detail(data: dict[str, Any]) -> str:
 async def _run_my_activity(
     client: BlogV1Client,
     *,
-    kind: Literal["favorites", "guestbook", "quota", "all"] = "favorites",
+    kind: Literal["favorites", "guestbook", "quota", "fishing", "all"] = "favorites",
     limit: int = 20,
     config: RunnableConfig | None = None,
 ) -> str:
@@ -374,7 +507,25 @@ async def _run_my_activity(
         if not qres.ok:
             return f"读取对话额度失败：{qres.error_message}"
         parts.append(_format_quota(qres.data if isinstance(qres.data, dict) else {}))
+    if kind == "fishing":
+        parts.append(await _fetch_fishing_summary(client, config=config))
     return "\n\n".join(parts) if parts else "暂无个人记录。"
+
+
+async def _mark_me_read(
+    client: BlogV1Client,
+    *,
+    endpoint: str,
+    label: str,
+    ids: list[int],
+    idem: str,
+    config: RunnableConfig | None = None,
+) -> str:
+    res = await client.post(endpoint, json_body={"ids": ids}, config=config, idempotency_key=idem)
+    if not res.ok:
+        return f"标记{label}已读失败：{res.error_message}"
+    affected = res.data.get("affected", 0) if isinstance(res.data, dict) else 0
+    return f"已将 {affected} 条{label}标记为已读。"
 
 
 async def _run_my_action(
@@ -387,11 +538,16 @@ async def _run_my_action(
         "mark_messages_read",
         "delete_notification",
         "apply_quota",
+        "grant_fishing_bait",
     ],
     ids: list[int],
+    amount: int = 5,
     reason: str = "",
     config: RunnableConfig | None = None,
-) -> str:
+) -> tuple[str, dict[str, Any]]:
+    if action == "grant_fishing_bait":
+        qty = ids[0] if ids and ids[0] > 0 else amount
+        return await _grant_fishing_bait(amount=qty, reason=reason)
     idem = make_idempotency_key(config, action, payload={"ids": ids, "reason": reason})
     if action == "apply_quota":
         res = await client.post(
@@ -401,12 +557,12 @@ async def _run_my_action(
             idempotency_key=idem,
         )
         if not res.ok:
-            return f"提交额度重置申请失败：{res.error_message}"
+            return f"提交额度重置申请失败：{res.error_message}", {}
         rid = res.data.get("id") if isinstance(res.data, dict) else None
-        return f"已提交对话额度重置申请（编号 #{rid}），管理员处理后会通过站内通知提醒你。"
+        return f"已提交对话额度重置申请（编号 #{rid}），管理员处理后会通过站内通知提醒你。", {}
     if action in {"favorite", "unfavorite"}:
         if not ids:
-            return "请提供要收藏或取消收藏的文章编号。"
+            return "请提供要收藏或取消收藏的文章编号。", {}
         aid = ids[0]
         res = (
             await client.post(f"/api/v1/me/favorites/{aid}", config=config, idempotency_key=idem)
@@ -416,35 +572,33 @@ async def _run_my_action(
             )
         )
         if not res.ok:
-            return f"操作失败：{res.error_message}"
-        return f"已{'收藏' if action == 'favorite' else '取消收藏'}文章 #{aid}。"
+            return f"操作失败：{res.error_message}", {}
+        return f"已{'收藏' if action == 'favorite' else '取消收藏'}文章 #{aid}。", {}
 
     if action == "mark_notifications_read":
-        res = await client.post(
-            "/api/v1/me/notifications/read",
-            json_body={"ids": ids},
+        msg = await _mark_me_read(
+            client,
+            endpoint="/api/v1/me/notifications/read",
+            label="通知",
+            ids=ids,
+            idem=idem,
             config=config,
-            idempotency_key=idem,
         )
-        if not res.ok:
-            return f"标记通知已读失败：{res.error_message}"
-        affected = res.data.get("affected", 0) if isinstance(res.data, dict) else 0
-        return f"已将 {affected} 条通知标记为已读。"
+        return msg, {}
 
     if action == "mark_messages_read":
-        res = await client.post(
-            "/api/v1/me/messages/read",
-            json_body={"ids": ids},
+        msg = await _mark_me_read(
+            client,
+            endpoint="/api/v1/me/messages/read",
+            label="站内信",
+            ids=ids,
+            idem=idem,
             config=config,
-            idempotency_key=idem,
         )
-        if not res.ok:
-            return f"标记站内信已读失败：{res.error_message}"
-        affected = res.data.get("affected", 0) if isinstance(res.data, dict) else 0
-        return f"已将 {affected} 条站内信标记为已读。"
+        return msg, {}
 
     if not ids:
-        return "请提供要删除的通知编号。"
+        return "请提供要删除的通知编号。", {}
     res = await client.delete(
         "/api/v1/me/notifications",
         json_body={"ids": ids},
@@ -452,9 +606,9 @@ async def _run_my_action(
         idempotency_key=idem,
     )
     if not res.ok:
-        return f"删除通知失败：{res.error_message}"
+        return f"删除通知失败：{res.error_message}", {}
     affected = res.data.get("affected", 0) if isinstance(res.data, dict) else 0
-    return f"已删除 {affected} 条本人通知副本。"
+    return f"已删除 {affected} 条本人通知副本。", {}
 
 
 async def _run_my_support_resolve(
@@ -744,7 +898,7 @@ def build_me_tools(
 
     async def my_activity(
         config: RunnableConfig,
-        kind: Literal["favorites", "guestbook", "quota", "all"] = "favorites",
+        kind: Literal["favorites", "guestbook", "quota", "fishing", "all"] = "favorites",
         limit: int = 20,
     ) -> str:
         return await _run_my_activity(client, kind=kind, limit=limit, config=config)
@@ -756,22 +910,28 @@ def build_me_tools(
             "mark_notifications_read",
             "mark_messages_read",
             "apply_quota",
+            "grant_fishing_bait",
         ],
         config: RunnableConfig,
         ids: list[int] | None = None,
         reason: str = "",
-    ) -> str:
+    ) -> tuple[str, dict[str, Any]]:
         return await _run_my_action(
-            client, action=action, ids=ids or [], reason=reason, config=config
+            client,
+            action=action,
+            ids=ids or [],
+            reason=reason,
+            config=config,
         )
 
     async def my_delete_notifications(
         ids: list[int],
         config: RunnableConfig,
     ) -> str:
-        return await _run_my_action(
+        text, _ = await _run_my_action(
             client, action="delete_notification", ids=ids, reason="", config=config
         )
+        return text
 
     async def my_support(
         action: Literal[
@@ -841,14 +1001,18 @@ def build_me_tools(
         StructuredTool.from_function(
             coroutine=my_activity,
             name="my_activity",
-            description="查看当前用户的文章收藏、河灯留言记录或对话额度与重置申请状态。",
+            description="查看收藏、留言、额度或钓鱼档案（鱼饵/背包/被抢/榜单）。",
             args_schema=MyActivityArgs,
         ),
         StructuredTool.from_function(
             coroutine=my_action,
             name="my_action",
-            description="执行个人常规操作：收藏/取消收藏文章、标通知/私信已读、申请重置对话额度。",
+            description=(
+                "个人操作：收藏、标已读、申额度、或用户讨鱼饵时由你自由决定给不给/给多少"
+                "（grant_fishing_bait，每日刷20上限25，趣味道具）。"
+            ),
             args_schema=MyActionArgs,
+            response_format="content_and_artifact",
         ),
         StructuredTool.from_function(
             coroutine=my_delete_notifications,

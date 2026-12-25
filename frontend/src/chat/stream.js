@@ -434,6 +434,12 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                         degraded_to_manual: Boolean(data.degraded_to_manual),
                                         expires_at: data.expires_at || '',
                                     }
+                                    : data.action === 'fishing'
+                                    ? {
+                                        kind: 'fishing',
+                                        op: data.op || 'open',
+                                        bait_updated: Boolean(data.bait_updated),
+                                    }
                                     : null;
                                 if (cmd) {
                                     programCmds.push(cmd);
