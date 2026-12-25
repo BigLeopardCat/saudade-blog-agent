@@ -57,6 +57,17 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
                     c.__done = true;
                     return true;
                 }
+                try {
+                    const parsed = new URL(navUrl, window.location.href);
+                    sessionStorage.setItem('saudade_last_agent_nav', JSON.stringify({
+                        to: parsed.pathname + parsed.search,
+                        from: (window.location.pathname || '') + (window.location.search || ''),
+                        at: Date.now(),
+                        conversationId: roundConvId ? String(roundConvId) : '',
+                        traceId: contentSpan?.closest?.('.chat-msg')?.dataset?.traceId || '',
+                        source: 'agent_command',
+                    }));
+                } catch {}
                 if (window.__spaNavigate && window.__spaNavigate(navUrl)) {
                     jumpedUrl = navUrl;
                     c.__done = true;

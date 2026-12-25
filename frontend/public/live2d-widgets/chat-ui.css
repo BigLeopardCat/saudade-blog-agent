@@ -1000,13 +1000,16 @@
 /* Compact task controls share the same surface in both collapsed window modes. */
 #waifu-chat .chat-service-indicator {
   --signal-color: #8c8798;
-  flex: none; width: 8px; height: 8px; border-radius: 50%;
+  flex: none; width: 8px; height: 8px; border-radius: 50%; cursor: pointer;
   background: var(--signal-color); box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal-color) 14%, transparent);
+  transition: background-color .2s ease, box-shadow .2s ease;
 }
+#waifu-chat .chat-service-indicator[data-state='checking'] { animation: chatLampPulse 1.4s ease-in-out infinite; }
 #waifu-chat .chat-service-indicator[data-state='ready'] { --signal-color: #51b389; }
 #waifu-chat .chat-service-indicator[data-state='busy'] { --signal-color: #e5b44c; }
 #waifu-chat .chat-service-indicator[data-state='paused'] { --signal-color: #72a7e7; }
 #waifu-chat .chat-service-indicator[data-state='offline'] { --signal-color: #e5788e; }
+@keyframes chatLampPulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 #waifu-chat .chat-header-tasks { display: contents; }
 #waifu-chat .chat-task-chip {
   position: absolute; z-index: 2; pointer-events: auto;

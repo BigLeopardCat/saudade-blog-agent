@@ -474,6 +474,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         }
                     }
                     completed = true;
+                    ctx.ui.markServiceReady?.();
                     clearTimeout(idleTimer);
                     clearTimeout(totalTimer);
                     if (reply.typingTimer)
@@ -773,6 +774,21 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                     const a = e.target && e.target.closest && e.target.closest('a[href]');
                     if (!a || !messages.contains(a))
                         return;
+                    if (a.closest?.('.chat-msg.agent')) {
+                        try {
+                            const parsed = new URL(a.href, window.location.href);
+                            if (parsed.host === window.location.host) {
+                                sessionStorage.setItem('saudade_last_agent_nav', JSON.stringify({
+                                    to: parsed.pathname + parsed.search,
+                                    from: (window.location.pathname || '') + (window.location.search || ''),
+                                    at: Date.now(),
+                                    conversationId: ctx.state.conv ? String(ctx.state.conv) : '',
+                                    traceId: a.closest('.chat-msg')?.dataset?.traceId || '',
+                                    source: 'agent_link',
+                                }));
+                            }
+                        } catch {}
+                    }
                     if (!window.__spaNavigate)
                         return;
                     if (window.__spaNavigate(a.href))

@@ -60,13 +60,16 @@
     let ready = null, paused = [], schedules = [], images = [], failed = false;
     let scheduleFailed = false, pausedFailed = false, imageFailed = false, imageMore = false;
     let lastToken = token(), sequence = 0, refreshing = false, lastFetch = 0, clockOffset = 0;
-    let returnFocus, lastHealth = 0;
+    let returnFocus, lastHealth = 0, healthSeq = 0, offlineRetryTimer = null;
     let rendered = '';
     const finishedImages = new Set();
     const request = async (path, data, method = data ? 'POST' : 'GET') => {
+      const tk = token();
+      const headers = { ...(data ? { 'Content-Type': 'application/json' } : {}) };
+      if (tk) headers.Authorization = 'Bearer ' + tk;
       const response = await fetch(path, { method,
         credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(12000),
-        headers: { Authorization: 'Bearer ' + token(), ...(data ? { 'Content-Type': 'application/json' } : {}) },
+        headers,
         ...(data ? { body: JSON.stringify(data) } : {}) });
       if (!response.ok) {
         const error = new Error(response.status === 409 ? '任务状态已变化，请核对最新状态后再试' : '任务请求失败，请稍后重试');
@@ -258,23 +261,44 @@
         if (token() !== tk) void refresh(true);
       }
     }
+    const scheduleOfflineRetry = () => {
+      clearTimeout(offlineRetryTimer);
+      if (ready !== false || document.hidden || !panel.classList.contains('active')) return;
+      offlineRetryTimer = setTimeout(() => { void health(true); }, 6000);
+    };
     const health = async (force = false) => {
       if (!force && Date.now() - lastHealth < 15000) return;
       if (document.hidden || !panel.classList.contains('active')) return;
       lastHealth = Date.now();
-      try { const data = await request('/api/chat/service/status'); ready = data.ready === true; }
-      catch (_) { ready = false; }
+      const seq = ++healthSeq;
+      try {
+        const data = await request('/api/chat/service/status');
+        if (seq !== healthSeq) return;
+        ready = data.ready === true;
+      } catch (_) {
+        if (seq !== healthSeq) return;
+        ready = false;
+      }
+      if (ready === true) clearTimeout(offlineRetryTimer);
+      else scheduleOfflineRetry();
       update();
     };
     const open = e => {
       e?.stopPropagation(); returnFocus = e?.currentTarget;
       ctx.ui.expandChat?.(); viewer.hidden = false; render(true); close.focus({ preventScroll: true }); void refresh(true);
     };
+    lamp?.addEventListener('click', e => { e.stopPropagation(); void health(true); });
     scheduledChip.addEventListener('click', open); pausedChip.addEventListener('click', open);
     panel.querySelector('#conv-tasks-btn').addEventListener('click', open);
     ctx.ui.refreshTaskStatus = update;
     ctx.ui.reloadTasks = () => refresh(true);
     ctx.ui.checkService = () => health(true);
+    ctx.ui.markServiceReady = () => {
+      healthSeq++;
+      clearTimeout(offlineRetryTimer);
+      lastHealth = Date.now();
+      if (ready !== true) { ready = true; update(); }
+    };
     ctx.ui.imageJobChanged = row => {
       let changed = false;
       images = images.map(item => {
@@ -302,12 +326,14 @@
       }
       if (changed) update();
     };
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { void health(); void refresh(); } });
-    new MutationObserver(() => { if (panel.classList.contains('active')) { void health(); void refresh(); } })
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { void health(ready !== true); void refresh(); } });
+    window.addEventListener('online', () => { void health(true); void refresh(true); });
+    window.addEventListener('offline', () => { healthSeq++; clearTimeout(offlineRetryTimer); ready = false; update(); });
+    new MutationObserver(() => { if (panel.classList.contains('active')) { void health(ready !== true); void refresh(); } })
       .observe(panel, { attributes: true, attributeFilter: ['class'] });
     setInterval(() => { if (!document.hidden && panel.classList.contains('active')) update(); }, 1000);
     setInterval(() => { if (!document.hidden && panel.classList.contains('active')) { void health(); void refresh(); } }, 45000);
-    void health(); void refresh(); update();
+    void health(true); void refresh(); update();
   };
   g.__waifuTaskUI = { init, signal, countdown, scheduleLabel, hasCountdown,
     scheduledTask, imageTask, runningTasks };
