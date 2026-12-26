@@ -1,6 +1,6 @@
 # 管理员后台定时任务（DBOS v3.4）
 
-后台定时任务作为可选扩展挂载在 `ExtensionRegistry`（`dbos_scheduler`），仅在 **`SCHEDULING_ENABLED=true` 且 PostgreSQL DBOS 连接就绪** 时向 `admin` / `superadmin` 暴露单个粗粒度工具 `manage_schedule`。未启用或连接不可用时自动隐藏，绝不暴露占位工具。
+后台定时任务作为可选扩展挂载在 `ExtensionRegistry`（`dbos_scheduler`），仅在 **`SCHEDULING_ENABLED=true` 且 PostgreSQL DBOS 连接就绪** 时向 `admin` / `superadmin` 暴露按风险拆分的两个工具：`manage_schedule`（Tier 1，常规查询/新建/启停/试跑）与 `cancel_schedule`（Tier 2，永久取消，强制 HITL 确认）。未启用或连接不可用时自动隐藏，绝不暴露占位工具。
 
 ---
 
@@ -16,11 +16,11 @@ flowchart LR
     Worker["saudade-scheduler.service\n(python -m agent.scheduling.worker)"] <-->|"DBOS.launch() 轮询与步骤恢复"| DB
     Worker -->|"读取 30 天 Scope::Background 令牌"| Tok
     Worker -->|"GET /api/v1/admin/{overview,diagnostics,todos}"| Blog["Saudade-Blog Rust BFF"]
-    Worker -->|"POST /api/protected/automation-results (run_id 幂等)"| Blog
+    Worker -->|"POST /api/v1/admin/automation-results (run_id 幂等)"| Blog
 ```
 
-- **Web 进程（`saudade-agent.service`）**：仅持轻量 `DBOSClient` 连接池（`pool_size=2`），负责 `manage_schedule` 工具与 `/automations`、`/automations/control` 内部控制面路由；每次管理员与 Agent 交互时，自动将 Rust 宿主签发的 30 天 `background_delegation` 原子写入 `0600` 文件（绝不存入 DBOS 数据库）。
-- **Worker 进程（`saudade-scheduler.service` → `scripts/serve_scheduler.sh`）**：运行 `python -m agent.scheduling.worker`，通过 `DBOS.launch()` 轮询持久化调度表并执行 `@DBOS.workflow(name="saudade_scheduled_job")`。
+- **Web 进程（`saudade-agent.service`）**：仅持轻量 `DBOSClient` 连接池（`pool_size=2`），负责 `manage_schedule` / `cancel_schedule` 工具与 `/automations`、`/automations/control` 内部控制面路由；每次管理员与 Agent 交互时，自动将 Rust 宿主签发的 30 天 `background_delegation` 原子写入 `0600` 文件（绝不存入 DBOS 数据库）。
+- **Worker 进程（`saudade-scheduler.service` → `scripts/serve_scheduler.sh`）**：运行 `python -m agent.scheduling.worker`，通过 `DBOS.launch()` 轮询持久化调度表并执行 `@DBOS.workflow(name="saudade_scheduled_job")`，同时运行 ADR-0043 0-Token 确定性白名单预审与超时归档守护线程（默认 Fail-Closed）。
 
 ---
 
@@ -32,13 +32,13 @@ flowchart LR
 3. **`custom_brief`（带巡检说明的站点简报）**：在 `site_digest` 基础上附带任务巡检关注点说明，结果以结构化简报投递站内通知。
 
 ### 硬性安全边界
-- **严禁无人值守破坏性写入**：后台 Worker 仅使用 `Scope::Background` 委托令牌，Rust 宿主在中间件层强制禁止其调用任何文章/图库/账号/公告写接口，仅允许只读 `GET` 与幂等结果投递 `POST /api/protected/automation-results`。
-- **分级 HITL 审批**：`manage_schedule(action="list")` 为 Tier 0 只读直出；`create`、`pause`、`resume`、`cancel`、`trigger`（立即试跑一次）全部强制进入 Tier 2 确认卡，由管理员确认后执行。
+- **严禁无人值守破坏性写入**：后台 Worker 仅使用 `Scope::Background` 委托令牌，Rust 宿主在中间件层强制禁止其调用任何文章/图库/账号/公告写接口，仅允许只读 `GET` 与幂等结果投递 `POST /api/v1/admin/automation-results`。
+- **静态单轨风险边界**：`manage_schedule(action="list")` 为只读（支持去重），`create` / `pause` / `resume` / `trigger` 归属 Tier 1 直接执行并返回回执；永久取消任务独立拆分为 Tier 2 工具 `cancel_schedule`，强制进入 `HumanInTheLoopMiddleware` 确认卡。
 - **防刷屏与多管理员隔离**：
   - 仅接受标准 5 段 Cron 表达式（时区固定 `Asia/Shanghai`），拒绝相邻间隔 `< 5 分钟` 的高频表达式（如 `* * * * *`）；
   - 禁用停机历史补跑（`automatic_backfill=False`），每名管理员最多维护 **20** 个任务；
   - 所有查询与变更强制校验 `context.owner_id == caller.uid`；
-  - 每次执行使用确定性 `run_id = dbos_<sha256(workflow_id)[:32]>` 经 `/api/protected/automation-results` 幂等去重，重试不会产生重复站内通知。
+  - 每次执行使用确定性 `run_id = dbos_<sha256(workflow_id)[:32]>` 经 `/api/v1/admin/automation-results` 幂等去重，重试不会产生重复站内通知。
 
 ---
 

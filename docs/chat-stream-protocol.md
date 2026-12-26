@@ -1,4 +1,14 @@
-# 聊天流式协议 v2
+# Runs API 与 SSE 流式协议（v2.1 现行规范）
+
+> **现行协议入口（ADR-0041 已上线）**：当前生产与跨仓联调（`scripts/ci/chat_stack.py`）统一使用 **Agent Protocol Runs API** 单轨网关：
+> - **博客 BFF 代理路径**：`POST /api/v1/chat/runs`、`GET /api/v1/chat/runs/{run_id}`、`GET /api/v1/chat/runs/{run_id}/events`（支持 `Last-Event-ID` 断线续流）、`POST /api/v1/chat/runs/{run_id}/resume`（HITL `approve` / `edit` / `reject`）、`POST /api/v1/chat/runs/{run_id}/cancel`、`GET /api/v1/chat/conversations/{id}/messages`、`POST /api/v1/chat/conversations/{id}/rewind`。
+> - **Agent 内网路径**：`/v1/runs`、`/v1/runs/{run_id}`、`/v1/runs/{run_id}/events`、`/v1/runs/{run_id}/resume`、`/v1/runs/{run_id}/cancel`；运行终态经 HMAC 签名回调 `POST /api/v1/internal/runs/{run_id}/settle` 幂等落库。
+> - **标准 SSE 帧顺序**：每帧按 `id:` → `event:` → `data:` + 空行发送；事件类型包括 `accepted`、`token`、`tool_start`、`tool_end`、`client_action`、`approval_request`、`done`、`error`。
+> - 下方保留的内容为 **v0.3 历史归档说明（已由 ADR-0041 取代，仅供历史排障参考）**。
+
+---
+
+## [历史归档 / Superseded] v0.3 聊天流式协议 v2
 
 Python 入口为 `POST /chat/stream/v2`，使用标准 SSE `event:` 与 JSON `data:`。
 正文内容不参与事件分类，也不会按命令前缀被过滤或改写。
