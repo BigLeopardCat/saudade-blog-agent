@@ -83,11 +83,24 @@ MCP_BLOG_ALLOW_DESTRUCTIVE=false
 - 将 `"enabled"` 设为 `false` 或删除该条目即可立即恢复全量人工审批；
 - 每次自动放行或站长手动审批均会写入 `ops_audit_log`（归类为 `support`）。
 
+### 3.3 行业标准二进制图片上传（零 Base64 瓶颈）
+
+云端 MCP 客户端（如 Gemini 网页/手机端）无法将数 MB 图片编码成 Base64 塞入 JSON-RPC 工具参数。本服务提供三种标准二进制上传路径（均支持最高 20 MiB 与魔数验图，严格拒绝 SVG）：
+
+1. **一次性预签名上传链接（推荐，Gemini 零摩擦）**：
+   - 模型调用 `ops_upload_gallery_image(action="create_upload_link", storage="r2", folder_id=3, article_id=42)` 获取 15 分钟有效的一次性链接 `https://<your-domain>/mcp/uploads/<ticket_id>?sig=<hmac>`；
+   - 站长点开链接后可直接 **`Ctrl+V` 粘贴剪贴板图片**、拖拽或手机选图，以标准 `multipart/form-data` 直传并自动完成相册归档与设封面；
+   - 模型调用 `ops_upload_gallery_image(action="check_ticket", ticket_id=...)` 立即取回 `image_id` 与公网 URL。
+2. **Bearer 认证标准 Multipart REST 端点（适合脚本 / CLI / 自动化）**：
+   - `POST https://<your-domain>/mcp/uploads/direct`（携带 `Authorization: Bearer <token>`，表单字段 `file` + 可选 `storage`/`folder_id`/`display_name`/`description`/`favorite`/`article_id`/`cover_fit`）。
+3. **公网 HTTPS 图链拉取**：
+   - `ops_upload_gallery_image(action="upload", image_url="https://...")` 经防 SSRF 校验后直接流式拉取入库。
+
 ---
 
 ## 4. 连接 Gemini 自定义 MCP 检查清单
 
-1. 确保反向代理将 `/.well-known/oauth-*`、`/mcp/oauth/*` 与 `/mcp` 转发至 Agent 服务，且保留 `X-Forwarded-Proto`、`X-Forwarded-Host`、`X-Real-IP`；
+1. 确保反向代理将 `/.well-known/oauth-*`、`/mcp/oauth/*`、`/mcp/uploads/`（建议 `client_max_body_size 22m`）与 `/mcp` 转发至 Agent 服务，且保留 `X-Forwarded-Proto`、`X-Forwarded-Host`、`X-Real-IP`；
 2. 确认 `TRUSTED_PROXY_CIDRS` 包含反向代理地址（默认 `127.0.0.1/32,::1/128`）；
 3. 确认 `MCP_OAUTH_ALLOWED_REDIRECT_HOSTS` 包含 `oauth-redirect.googleusercontent.com`（默认值已内置）；
 4. 在 Gemini 添加自定义 MCP 端点 `https://<your-domain>/mcp`，按 OAuth 弹窗提示输入站长 `MCP_BLOG_API_TOKEN` 即可完成授权。

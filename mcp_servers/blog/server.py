@@ -96,10 +96,12 @@ _OPERATOR_CHARTER = (
     "查工单满意度或 R2 存储用量调 `admin_report(kind='support'|'r2')`；"
     "查站点玩法、业务规则、导览或扩展服务条款调 `browse_site(resource='kb'|'tours'|'faq')`。\n"
     "2. 写文章与改稿默认先落草稿（`admin_edit_article(action='create_draft')`），"
-    "改长文优先用 `patch_article` 局部精准替换；如需把你生成的配图/封面存入博客图库，"
-    "直接调用 `ops_upload_gallery_image` 上传（可一步归档相册并设为文章封面）；"
-    "公开发布、发布/修改全站公告、永久删除、账号风控、取消定时任务、计费 AI 生图与硬件指令前，"
-    "先向站长简明汇报方案并获得确认。\n"
+    "改长文优先用 `patch_article` 局部精准替换；如需上传配图/封面（含你刚生成的图或站长本地图），"
+    "切勿把图片转 Base64 塞进参数——调 `ops_upload_gallery_image(action='create_upload_link', ...)` "
+    "生成一次性上传链接发给站长（支持 Ctrl+V 粘贴或拖拽，自动归档相册并设封面），"
+    "站长传完后调 `ops_upload_gallery_image(action='check_ticket', ticket_id=...)` 取回 URL；"
+    "若已有公网 HTTPS 图链则可直接传 `image_url` 拉取入库。公开发布、发布/修改全站公告、永久删除、"
+    "账号风控、取消定时任务、计费 AI 生图与硬件指令前，先向站长简明汇报方案并获得确认。\n"
     "3. 跨会话记住站长偏好、写作风格、运营规则与跟进事项，主动读写 `ops_memory`；"
     "可通过 `ops_memory(action='set', kind='rule', key='pretriage.quota_adjust', "
     "content='{\"enabled\":true,\"min_quota_used\":1,\"max_auto_per_30d\":2}')` "
@@ -165,9 +167,10 @@ def _render_prompt_messages(name: str, args: dict[str, Any]) -> list[dict[str, A
             f"请先调用 `ops_memory(action='list')` 读取我的写作风格与运营规则，"
             f"然后围绕「{topic}」起草或润色文章：新建文章先用 "
             "`admin_edit_article(action='create_draft')` 存为草稿，"
-            "修改已有长文用 `patch_article` 局部替换；如需配图或封面，既可由你生图后调 "
-            "`ops_upload_gallery_image` 一键上传入库并设为封面，也可在征得同意后调 "
-            "站内 `generate_image` 生成；公开发布前先向我确认。"
+            "修改已有长文用 `patch_article` 局部替换；如需配图或封面，可先由你生成图片后调 "
+            "`ops_upload_gallery_image(action='create_upload_link', ...)` 发一次性上传链接"
+            "给站长（切勿传 Base64），传完用 `check_ticket` 拿 URL；或征得同意调 `generate_image`；"
+            "公开发布前先向我确认。"
         )
     elif name == "moderation_triage":
         text = (
@@ -251,6 +254,8 @@ def _is_write_invocation(name: str, risk: RiskTier, args: dict[str, Any]) -> boo
         return False
     action = str(args.get("action") or "").strip().lower()
     if name in {"ops_memory", "ops_proposals"} and action == "list":
+        return False
+    if name == "ops_upload_gallery_image" and action == "check_ticket":
         return False
     if name == "admin_image_generation" and action in {"options", "list", "detail"}:
         return False

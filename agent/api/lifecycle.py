@@ -31,6 +31,10 @@ from mcp_servers.blog.oauth import (
     setup_oauth_revocation_table,
 )
 from mcp_servers.blog.server import BlogMcpServer
+from mcp_servers.blog.upload_tickets import (
+    configure_upload_ticket_pool,
+    setup_upload_ticket_table,
+)
 from utils.logging import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -184,6 +188,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if pool is not None:
                 configure_oauth_revocation_pool(pool)
                 await setup_oauth_revocation_table()
+                configure_upload_ticket_pool(pool)
+                await setup_upload_ticket_table()
                 loop = asyncio.get_running_loop()
                 rag_worker = IncrementalRagWorker(pool)
                 register_chunk_search_runtime(rag_worker._store, loop)
@@ -201,6 +207,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 yield
             finally:
                 configure_oauth_revocation_pool(None)
+                configure_upload_ticket_pool(None)
                 clear_chunk_search_runtime()
                 clear_rag_worker()
                 for task in bg_tasks:
