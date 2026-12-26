@@ -143,7 +143,19 @@ async def test_tail_receipt_injection_and_atomic_consume(monkeypatch: pytest.Mon
     marked_calls: list[dict[str, Any]] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers.get("authorization") == "Bearer internal-secret-for-test-123456"
+        from agent.v2.runs.settler import sign_internal_request_headers
+
+        assert "authorization" not in request.headers
+        ts = int(request.headers["x-internal-timestamp"])
+        path_and_query = request.url.raw_path.decode("ascii")
+        expected = sign_internal_request_headers(
+            request.method,
+            path_and_query,
+            request.content,
+            secret="internal-secret-for-test-123456",
+            timestamp=ts,
+        )
+        assert request.headers["x-internal-signature"] == expected["X-Internal-Signature"]
         if request.url.path == "/api/v1/internal/escalations/pending-injection":
             return httpx.Response(
                 200,

@@ -26,6 +26,10 @@ from agent.v2.steward.digest import run_weekly_proposal_sweep
 from agent.v2.steward.store import InMemoryStewardStore, PostgresStewardStore, StewardStore
 from agent.v2.watchdog import HealthWatchdog, WatchdogConfig
 from config.settings import settings
+from mcp_servers.blog.oauth import (
+    configure_oauth_revocation_pool,
+    setup_oauth_revocation_table,
+)
 from mcp_servers.blog.server import BlogMcpServer
 from utils.logging import setup_logging
 
@@ -175,6 +179,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     )
                 )
             if pool is not None:
+                configure_oauth_revocation_pool(pool)
+                await setup_oauth_revocation_table()
                 loop = asyncio.get_running_loop()
                 rag_worker = IncrementalRagWorker(pool)
                 register_chunk_search_runtime(rag_worker._store, loop)
@@ -191,6 +197,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             try:
                 yield
             finally:
+                configure_oauth_revocation_pool(None)
                 clear_chunk_search_runtime()
                 clear_rag_worker()
                 for task in bg_tasks:

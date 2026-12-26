@@ -39,6 +39,27 @@ def sign_internal_body(
     return f"sha256={digest}"
 
 
+def sign_internal_request_headers(
+    method: str,
+    path_and_query: str,
+    body: bytes = b"",
+    *,
+    secret: str,
+    timestamp: int | None = None,
+) -> dict[str, str]:
+    """Compute endpoint-scoped, timestamped HMAC-SHA256 headers for internal Rust calls.
+
+    Canonical message: `<timestamp>\\n<METHOD>\\n<path_and_query>\\n<body>`.
+    """
+    ts = str(int(time.time()) if timestamp is None else int(timestamp))
+    prefix = f"{ts}\n{method.upper()}\n{path_and_query}\n".encode()
+    digest = hmac.new(secret.encode(), prefix + body, hashlib.sha256).hexdigest()
+    return {
+        "X-Internal-Timestamp": ts,
+        "X-Internal-Signature": f"sha256={digest}",
+    }
+
+
 def _extract_conversation_id(thread_id: str) -> int:
     try:
         _, cid = parse_thread_id(thread_id)

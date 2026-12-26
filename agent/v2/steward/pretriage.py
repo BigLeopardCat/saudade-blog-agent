@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from agent.v2.runs.settler import sign_internal_request_headers
 from agent.v2.steward.models import LedgerEntry, MemoryItem
 from agent.v2.steward.store import StewardStore
 from config.settings import settings
@@ -156,16 +157,30 @@ def evaluate_pretriage_case(
     return True, "whitelist_rule_matched"
 
 
-def _internal_headers() -> dict[str, str]:
-    secret = settings.internal_message_secret.strip()
-    return {"Authorization": f"Bearer {secret}"} if secret else {}
+def _internal_secret() -> str:
+    return settings.internal_message_secret.strip()
 
 
-def _expire_stale(client: httpx.Client, base: str, headers: dict[str, str]) -> list[int]:
+def _signed_headers(
+    secret: str,
+    method: str,
+    path_and_query: str,
+    body: bytes = b"",
+    *,
+    content_type: str | None = None,
+) -> dict[str, str]:
+    headers = sign_internal_request_headers(method, path_and_query, body, secret=secret)
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
+
+def _expire_stale(client: httpx.Client, base: str, secret: str) -> list[int]:
+    path = "/api/v1/internal/escalations/expire-stale"
     try:
         resp = client.post(
-            f"{base}/api/v1/internal/escalations/expire-stale",
-            headers=headers,
+            f"{base}{path}",
+            headers=_signed_headers(secret, "POST", path),
             timeout=10.0,
         )
         if resp.status_code != 200:
@@ -184,12 +199,13 @@ def _expire_stale(client: httpx.Client, base: str, headers: dict[str, str]) -> l
 def _fetch_pending(
     client: httpx.Client,
     base: str,
-    headers: dict[str, str],
+    secret: str,
 ) -> list[dict[str, Any]]:
+    path = "/api/v1/internal/escalations/pending-pretriage"
     try:
         resp = client.get(
-            f"{base}/api/v1/internal/escalations/pending-pretriage",
-            headers=headers,
+            f"{base}{path}",
+            headers=_signed_headers(secret, "GET", path),
             timeout=10.0,
         )
         if resp.status_code != 200:
@@ -207,17 +223,23 @@ def _fetch_pending(
 def _call_auto_approve(
     client: httpx.Client,
     base: str,
-    headers: dict[str, str],
+    secret: str,
     *,
     case_id: int,
     version: int,
     note: str,
 ) -> bool:
+    path = f"/api/v1/internal/escalations/{case_id}/auto-approve"
+    body = json.dumps(
+        {"version": version, "note": note}, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
     try:
         resp = client.post(
-            f"{base}/api/v1/internal/escalations/{case_id}/auto-approve",
-            headers=headers,
-            json={"version": version, "note": note},
+            f"{base}{path}",
+            content=body,
+            headers=_signed_headers(
+                secret, "POST", path, body, content_type="application/json"
+            ),
             timeout=10.0,
         )
         if resp.status_code == 200:
@@ -254,8 +276,8 @@ def run_escalation_maintenance_sweep(
 ) -> PretriageSweepResult:
     """Run one deterministic TTL expiry sweep + opt-in whitelist pre-triage pass."""
     result = PretriageSweepResult()
-    headers = _internal_headers()
-    if not headers:
+    secret = _internal_secret()
+    if not secret:
         logger.debug("[pretriage] INTERNAL_MESSAGE_SECRET not configured; skipping sweep")
         return result
 
@@ -265,7 +287,7 @@ def run_escalation_maintenance_sweep(
     ledger_entries: list[LedgerEntry] = []
 
     try:
-        expired_ids = _expire_stale(client, base, headers)
+        expired_ids = _expire_stale(client, base, secret)
         result.expired_count = len(expired_ids)
         if expired_ids:
             ledger_entries.append(
@@ -280,7 +302,7 @@ def run_escalation_maintenance_sweep(
                 )
             )
 
-        pending = _fetch_pending(client, base, headers)
+        pending = _fetch_pending(client, base, secret)
         result.evaluated_count = len(pending)
         if pending:
             rules = asyncio.run(_load_rules_and_record(store, owner_uid)) if store else []
@@ -293,7 +315,7 @@ def run_escalation_maintenance_sweep(
                 if approved:
                     note = "命中低风险白名单规则（账号状态正常且近期无驳回），已自动重置对话额度。"
                     if _call_auto_approve(
-                        client, base, headers, case_id=case_id, version=version, note=note
+                        client, base, secret, case_id=case_id, version=version, note=note
                     ):
                         result.auto_approved_ids.append(case_id)
                         ledger_entries.append(

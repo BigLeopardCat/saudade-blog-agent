@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -26,6 +27,7 @@ from agent.v2.graph import build_graph, resolve_recursion_limit
 from agent.v2.persistence import default_semantic_search
 from agent.v2.redaction import redact_secrets
 from agent.v2.runs.manager import RunManager, RunSettler
+from agent.v2.runs.settler import sign_internal_request_headers
 from agent.v2.runs.store import InMemoryRunStore, RunStore
 from agent.v2.state import CallerIdentity, Role, RunContext
 from agent.v2.steward.store import StewardStore
@@ -296,6 +298,10 @@ class V2Runtime:
         if uid <= 0 or conversation_id <= 0 or not secret:
             return (), ()
         base = _host_base_url().rstrip("/")
+        path_and_query = (
+            f"/api/v1/internal/escalations/pending-injection"
+            f"?user_id={uid}&conversation_id={conversation_id}"
+        )
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(2.0),
@@ -303,9 +309,10 @@ class V2Runtime:
                 trust_env=False,
             ) as http:
                 resp = await http.get(
-                    f"{base}/api/v1/internal/escalations/pending-injection",
-                    params={"user_id": uid, "conversation_id": conversation_id},
-                    headers={"Authorization": f"Bearer {secret}"},
+                    f"{base}{path_and_query}",
+                    headers=sign_internal_request_headers(
+                        "GET", path_and_query, secret=secret
+                    ),
                 )
             if not resp.is_success:
                 return (), ()
@@ -344,6 +351,16 @@ class V2Runtime:
         if uid <= 0 or conversation_id <= 0 or not ids or not secret:
             return
         base = _host_base_url().rstrip("/")
+        path = "/api/v1/internal/escalations/mark-injected"
+        body = json.dumps(
+            {
+                "user_id": uid,
+                "conversation_id": conversation_id,
+                "case_ids": ids,
+            },
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(2.0),
@@ -351,13 +368,12 @@ class V2Runtime:
                 trust_env=False,
             ) as http:
                 await http.post(
-                    f"{base}/api/v1/internal/escalations/mark-injected",
-                    json={
-                        "user_id": uid,
-                        "conversation_id": conversation_id,
-                        "case_ids": ids,
+                    f"{base}{path}",
+                    content=body,
+                    headers={
+                        **sign_internal_request_headers("POST", path, body, secret=secret),
+                        "Content-Type": "application/json",
                     },
-                    headers={"Authorization": f"Bearer {secret}"},
                 )
         except Exception:  # noqa: BLE001
             logger.debug("[v2.runtime] failed to mark escalation receipts injected", exc_info=True)

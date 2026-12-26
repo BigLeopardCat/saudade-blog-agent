@@ -109,7 +109,19 @@ def test_escalation_maintenance_sweep_expires_approves_and_audits(
     approved_calls: list[tuple[str, dict[str, Any]]] = []
 
     def _handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers.get("authorization") == "Bearer internal-pretriage-secret-12345"
+        from agent.v2.runs.settler import sign_internal_request_headers
+
+        assert "authorization" not in request.headers
+        ts = int(request.headers["x-internal-timestamp"])
+        path_and_query = request.url.raw_path.decode("ascii")
+        expected = sign_internal_request_headers(
+            request.method,
+            path_and_query,
+            request.content,
+            secret="internal-pretriage-secret-12345",
+            timestamp=ts,
+        )
+        assert request.headers["x-internal-signature"] == expected["X-Internal-Signature"]
         path = request.url.path
         if request.method == "POST" and path == "/api/v1/internal/escalations/expire-stale":
             return httpx.Response(200, json={"data": {"expiredCount": 1, "caseIds": [42]}})

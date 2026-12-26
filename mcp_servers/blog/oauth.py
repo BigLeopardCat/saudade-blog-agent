@@ -15,6 +15,7 @@ import hmac
 import html
 import ipaddress
 import json
+import logging
 import secrets
 import time
 from dataclasses import dataclass
@@ -26,10 +27,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from config.settings import settings
 
+logger = logging.getLogger(__name__)
 mcp_oauth_router = APIRouter(tags=["mcp-oauth"])
 
 _ACCESS_TTL_S = 3600
-_REFRESH_TTL_S = 30 * 86400
+_REFRESH_TTL_S = 14 * 86400
 _CODE_TTL_S = 180
 _CSRF_TTL_S = 600
 _MAX_PENDING_CODES = 128
@@ -64,6 +66,42 @@ _REVOKED_REFRESH_JTIS: dict[str, float] = {}
 _PASSKEY_FAILURES: dict[str, list[float]] = {}
 _DCR_ATTEMPTS: dict[str, list[float]] = {}
 _TOKEN_FAILURES: dict[str, list[float]] = {}
+_REVOCATION_POOL: Any | None = None
+_REVOCATION_TABLE_READY = False
+_REVOCATION_OP_COUNT = 0
+
+_PG_REVOCATION_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS mcp_oauth_revoked_jti (
+        jti         TEXT PRIMARY KEY,
+        expires_at  TIMESTAMPTZ NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS mcp_oauth_revoked_jti_exp_idx
+        ON mcp_oauth_revoked_jti (expires_at)
+    """,
+)
+
+
+def configure_oauth_revocation_pool(pool: Any | None) -> None:
+    """Attach (or detach) the shared PostgreSQL async pool for durable JTI revocation."""
+    global _REVOCATION_POOL, _REVOCATION_TABLE_READY, _REVOCATION_OP_COUNT
+    _REVOCATION_POOL = pool
+    _REVOCATION_TABLE_READY = False
+    _REVOCATION_OP_COUNT = 0
+
+
+async def setup_oauth_revocation_table() -> None:
+    """Ensure the `mcp_oauth_revoked_jti` table exists when PostgreSQL is configured."""
+    global _REVOCATION_TABLE_READY
+    pool = _REVOCATION_POOL
+    if pool is None or _REVOCATION_TABLE_READY:
+        return
+    async with pool.connection() as conn:
+        for stmt in _PG_REVOCATION_SCHEMA:
+            await conn.execute(stmt.strip())
+    _REVOCATION_TABLE_READY = True
 
 
 def reset_oauth_state() -> None:
@@ -76,6 +114,7 @@ def reset_oauth_state() -> None:
     _PASSKEY_FAILURES.clear()
     _DCR_ATTEMPTS.clear()
     _TOKEN_FAILURES.clear()
+    configure_oauth_revocation_pool(None)
 
 
 def _passkey_secret() -> str:
@@ -317,6 +356,49 @@ def _prune_revoked_jtis() -> None:
         _REVOKED_REFRESH_JTIS.pop(k, None)
     while len(_REVOKED_REFRESH_JTIS) >= _MAX_REVOKED_JTIS:
         _REVOKED_REFRESH_JTIS.pop(next(iter(_REVOKED_REFRESH_JTIS)), None)
+
+
+async def _claim_refresh_jti(jti: str, exp_epoch: float) -> str:
+    """Atomically mark a refresh token JTI as consumed.
+
+    Returns:
+      - `"claimed"` when this JTI is fresh and has been recorded as revoked;
+      - `"replayed"` when this JTI was already revoked (replay detected);
+      - `"unavailable"` when durable PostgreSQL revocation is configured but unreachable
+        (fail-closed so a DB outage can never revive rotated refresh tokens).
+    """
+    global _REVOCATION_OP_COUNT
+    pool = _REVOCATION_POOL
+    if pool is not None:
+        try:
+            if not _REVOCATION_TABLE_READY:
+                await setup_oauth_revocation_table()
+            async with pool.connection() as conn:
+                cur = await conn.execute(
+                    """
+                    INSERT INTO mcp_oauth_revoked_jti (jti, expires_at)
+                    VALUES (%s, to_timestamp(%s))
+                    ON CONFLICT (jti) DO NOTHING
+                    RETURNING jti
+                    """,
+                    (jti, exp_epoch),
+                )
+                row = await cur.fetchone()
+                _REVOCATION_OP_COUNT += 1
+                if _REVOCATION_OP_COUNT % 64 == 0:
+                    await conn.execute(
+                        "DELETE FROM mcp_oauth_revoked_jti WHERE expires_at <= now()"
+                    )
+            return "claimed" if row is not None else "replayed"
+        except Exception:  # noqa: BLE001
+            logger.warning("[mcp.oauth] durable JTI revocation store unavailable", exc_info=True)
+            return "unavailable"
+
+    _prune_revoked_jtis()
+    if jti in _REVOKED_REFRESH_JTIS:
+        return "replayed"
+    _REVOKED_REFRESH_JTIS[jti] = exp_epoch
+    return "claimed"
 
 
 def _issue_token_pair(client_id: str, scope: str, secret: str) -> dict[str, Any]:
@@ -673,16 +755,15 @@ def _handle_code_grant(request: Request, params: dict[str, str], signing: str) -
     )
 
 
-def _handle_refresh_grant(request: Request, params: dict[str, str], signing: str) -> JSONResponse:
+async def _handle_refresh_grant(
+    request: Request, params: dict[str, str], signing: str
+) -> JSONResponse:
     rt = params.get("refresh_token", "").strip()
     claims = _verify_signed_token(rt, prefix="saudade_or_", secret=signing)
     if claims is None or claims.get("typ") != "refresh":
         return JSONResponse(status_code=400, content={"error": "invalid_grant"})
     jti = str(claims.get("jti") or "").strip()
     if not jti:
-        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
-    _prune_revoked_jtis()
-    if jti in _REVOKED_REFRESH_JTIS:
         return JSONResponse(status_code=400, content={"error": "invalid_grant"})
     cid = str(claims.get("cid") or "").strip()
     req_cid = params.get("client_id", "").strip() or _extract_basic_client_id(request)
@@ -691,7 +772,12 @@ def _handle_refresh_grant(request: Request, params: dict[str, str], signing: str
     scope = str(claims.get("scp") or "").strip()
     if scope not in _SUPPORTED_SCOPES:
         return JSONResponse(status_code=400, content={"error": "invalid_scope"})
-    _REVOKED_REFRESH_JTIS[jti] = float(claims.get("exp") or (time.time() + _REFRESH_TTL_S))
+    exp_epoch = float(claims.get("exp") or (time.time() + _REFRESH_TTL_S))
+    status = await _claim_refresh_jti(jti, exp_epoch)
+    if status == "unavailable":
+        return JSONResponse(status_code=503, content={"error": "server_error"})
+    if status != "claimed":
+        return JSONResponse(status_code=400, content={"error": "invalid_grant"})
     return JSONResponse(
         content=_issue_token_pair(cid or "mcp-client", scope, signing),
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
@@ -714,7 +800,7 @@ async def oauth_token(request: Request) -> JSONResponse:
     if grant_type == "authorization_code":
         resp = _handle_code_grant(request, params, signing)
     elif grant_type == "refresh_token":
-        resp = _handle_refresh_grant(request, params, signing)
+        resp = await _handle_refresh_grant(request, params, signing)
     else:
         resp = JSONResponse(status_code=400, content={"error": "unsupported_grant_type"})
     if resp.status_code >= 400:

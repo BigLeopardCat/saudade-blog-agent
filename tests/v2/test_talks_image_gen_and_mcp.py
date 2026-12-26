@@ -1107,3 +1107,120 @@ async def test_mcp_http_rejects_oversized_batch_and_rate_limits_bad_bearer(
         )
         assert r_limited.status_code == 429
     mcp_http.reset_mcp_http_state()
+
+
+@pytest.mark.anyio
+async def test_mcp_oauth_refresh_revocation_persists_in_pg_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+    import time as _time
+
+    from fastapi import FastAPI
+
+    from mcp_servers.blog import oauth as oauth_mod
+
+    class _FakeCursor:
+        def __init__(self, row: tuple[str] | None) -> None:
+            self._row = row
+
+        async def fetchone(self) -> tuple[str] | None:
+            return self._row
+
+    class _FakeConn:
+        def __init__(self, revoked: set[str], fail_next: list[bool]) -> None:
+            self._revoked = revoked
+            self._fail_next = fail_next
+
+        async def execute(self, sql: str, params: tuple[Any, ...] | None = None) -> _FakeCursor:
+            if self._fail_next and self._fail_next[0]:
+                raise RuntimeError("pg connection dropped")
+            norm = " ".join(sql.split()).upper()
+            if norm.startswith("INSERT INTO MCP_OAUTH_REVOKED_JTI"):
+                assert params is not None
+                jti = str(params[0])
+                if jti in self._revoked:
+                    return _FakeCursor(None)
+                self._revoked.add(jti)
+                return _FakeCursor((jti,))
+            return _FakeCursor(None)
+
+    class _FakePool:
+        def __init__(self, revoked: set[str]) -> None:
+            self.revoked = revoked
+            self.fail_next = [False]
+
+        @contextlib.asynccontextmanager
+        async def connection(self) -> Any:
+            yield _FakeConn(self.revoked, self.fail_next)
+
+    oauth_mod.reset_oauth_state()
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "owner_master_secret_123")
+    monkeypatch.setattr(
+        settings, "mcp_oauth_signing_secret", "dedicated_oauth_signing_key_32bytes!"
+    )
+    assert oauth_mod._REFRESH_TTL_S == 14 * 86400
+
+    durable_store: set[str] = set()
+    pool = _FakePool(durable_store)
+    oauth_mod.configure_oauth_revocation_pool(pool)
+    await oauth_mod.setup_oauth_revocation_table()
+
+    app = FastAPI()
+    app.include_router(oauth_mod.mcp_oauth_router)
+
+    pair = oauth_mod._issue_token_pair(
+        "mcp_test_client", "blog:admin", "dedicated_oauth_signing_key_32bytes!"
+    )
+    rt1 = pair["refresh_token"]
+    rt1_claims = oauth_mod._verify_signed_token(
+        rt1, prefix="saudade_or_", secret="dedicated_oauth_signing_key_32bytes!"
+    )
+    assert rt1_claims is not None
+    assert rt1_claims["exp"] - int(_time.time()) <= 14 * 86400 + 5
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://saudade.site",
+    ) as client:
+        # First rotation succeeds and persists jti in durable store.
+        r1 = await client.post(
+            "/mcp/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": rt1,
+                "client_id": "mcp_test_client",
+            },
+        )
+        assert r1.status_code == 200
+        rt2 = r1.json()["refresh_token"]
+        assert rt1_claims["jti"] in durable_store
+
+        # Simulate process restart: wipe all in-memory dicts, re-attach durable pool.
+        oauth_mod._REVOKED_REFRESH_JTIS.clear()
+        oauth_mod.configure_oauth_revocation_pool(pool)
+
+        # Replay of rt1 after restart MUST still be rejected.
+        r_replay = await client.post(
+            "/mcp/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": rt1,
+                "client_id": "mcp_test_client",
+            },
+        )
+        assert r_replay.status_code == 400
+        assert r_replay.json()["error"] == "invalid_grant"
+
+        # DB outage MUST fail closed (503) instead of issuing a fresh token.
+        pool.fail_next[0] = True
+        r_outage = await client.post(
+            "/mcp/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": rt2,
+                "client_id": "mcp_test_client",
+            },
+        )
+        assert r_outage.status_code == 503
+    oauth_mod.reset_oauth_state()
