@@ -1,7 +1,7 @@
 # Saudade Agent v2 产品需求与非目标文档（PRD）
 
-- **版本**：v2.0-draft
-- **状态**：待审阅确认
+- **版本**：v1.0.0（历史需求基线归档）
+- **状态**：已全量交付上线（后续架构演进以 `docs/adr/` 为准）
 - **覆盖仓库**：`saudade-blog-agent`（Python Agent + Live2D 前端组件）与 `Saudade-Blog`（Rust 博客宿主）
 - **线上基线模型**：`deepseek-v4.1-flash`（兼顾响应速度、成本与编码/工具调用能力；架构保持 OpenAI 兼容可切换）
 

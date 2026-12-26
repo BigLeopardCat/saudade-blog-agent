@@ -32,10 +32,15 @@
 - **单轨 PostgreSQL `article_chunk` RAG 彻底收敛**：将检索读路径切换至标题加权 `tsvector` + `pgvector` 单 SQL RRF（`agent/v2/rag/store.py`），帕累托校准门控 `(0.60 / 0.60 / 0.50)` 达成 **100.0% 负样本拒答率、92.3% Recall@5**；彻底卸载旧 `rag/`（13 文件）、`tools/`（4 文件）与 `langchain-classic` 依赖。
 - **核心模块解耦重构**：将千行 `router.py` 拆分为 `runtime.py` + `streaming.py` + 精简 `router.py`，将 `tools/admin.py` 拆分为 `admin_read.py` + `admin_content.py` + `admin_ops.py` + 门面。
 
+### 第五阶段：安全纵深、ADR-0043/0044 业务自省与 MCP 生态完善（已完成）
+- **ADR-0043 异步运营协作与 0-Token 预审**：落地用户侧非阻塞 `request_operator_decision`、站长侧 `ops_list_escalations` / `ops_resolve_escalation`、`ops_memory` 共享运营规则记忆及 `saudade-scheduler` 确定性白名单预审线程（默认 Fail-Closed）。
+- **ADR-0044 结构化业务 Playbook 与微聚光灯引导**：沉淀 19 条业务自省与玩法知识（`deploy/business-playbook.json`），联动宿主 `site-tours.json` 任务级微导览，扩充黄金评测至 **66 例** 并建立跨仓契约守卫。
+- **单轨静态风险边界与安全纵深加固**：将全部破坏性操作独立拆分为 Tier 2 工具；拆分独立 `RUN_SETTLE_SECRET`；OAuth 2.1 收敛为公开客户端 + PKCE `S256` + PostgreSQL 持久化撤销表与 DCR 客户端表；补齐 HITL `edited_action` 参数级重校验与 OAuth 凭据脱敏。
+- **外部 Blog MCP 完备化与规范工程文档**：注入动态 `extension_catalog`、补齐 `admin_report(support/r2)`、公告局部更新/置顶与 `escalation_triage` Prompt；建立 [docs/mcp-integration.md](docs/mcp-integration.md)、[THIRD-PARTY.md](THIRD-PARTY.md) 与 [docs/runbooks/](docs/runbooks/release-and-rollback.md)。
+
 ---
 
 ## 后续演进方向
 
-- **受控运营规则记忆（Operational Playbook）**：支持管理员在对话纠偏或 HITL 拒绝带反馈时，经确认沉淀可审计、带上限的运营偏好规则至尾部动态上下文。
 - **轻量 Reranker / 语义 Judge 探索**：在低内存预算下探索蒸馏型轻量重排器进一步提升复杂改写题召回，并扩展可选 LLM-as-a-Judge 质量抽检。
 - **开源社区 MCP 扩展示例**：补充更多轻量化 MCP 集成示例，方便自部署用户按需扩展个人工作流。

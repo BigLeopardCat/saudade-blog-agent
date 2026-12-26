@@ -6,7 +6,7 @@ Linux + systemd 的博客集成部署参考 Ubuntu 24.04、Python 3.12 和 Postg
 
 ## 正式发行
 
-维护者按 [v2 工程规范](v2/engineering-standards.md) 与 [上线切换清单](cutover-checklist.md) 准备发布。安装者选择下面的试装步骤或正式集成部署。
+维护者按 [v2 工程规范](v2/engineering-standards.md) 与 [发布与回滚手册](runbooks/release-and-rollback.md) 准备发布。安装者选择下面的试装步骤或正式集成部署。
 
 ## 发行附件安装
 

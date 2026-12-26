@@ -4,6 +4,11 @@
 
 ## 未发布
 
+- **安全加固与 OAuth 2.1 持久化**：拆分独立 `RUN_SETTLE_SECRET` 隔离身份断言与结算签名；MCP OAuth 2.1 收敛为公开客户端（`none` + PKCE `S256`）并强制 `scope` 校验、刷新令牌 14 天有效期与 PostgreSQL 原子撤销表（`mcp_oauth_revoked_jti`）；DCR 注册客户端持久化至 PostgreSQL（`mcp_oauth_clients`），默认白名单补齐 `oauth-redirect.googleusercontent.com` 并支持重启后无感自愈；HITL `edited_action` 补充工具/参数白名单与风险重分类校验；日志脱敏补齐 `saudade_(?:oa|or)_*` OAuth 凭据。
+- **ADR-0043 异步运营协作与 0-Token 预审守护（Phase 1–3）**：落地用户侧 `request_operator_decision` 异步升级工具、站长侧 `ops_list_escalations` / `ops_resolve_escalation` 审批工具及 `saudade-scheduler` 内的 0-Token 确定性白名单预审守护线程（默认 Fail-Closed，由 `ops_memory` `pretriage.quota_adjust` 显式开关）。
+- **ADR-0044 结构化业务 Playbook 与微聚光灯引导**：落地 `deploy/business-playbook.json`（现 19 条）与 `browse_site(resource='kb'|'tours')` 角色隔离检索，扩充黄金评测至 66 例并新增跨仓清单契约守卫。
+- **单轨静态风险边界与外部 Blog MCP 增强**：拆分所有高危动作为独立 Tier 2 工具（`admin_delete_records`、`admin_sanction_account`、`cancel_schedule`、`my_delete_notifications`、`admin_publish_announcement`）；扩展 `admin_report(kind='support'|'r2')` 与公告局部更新/置顶；外部 Blog MCP 注入动态 `extension_catalog` 并新增 `escalation_triage` 第 6 个内置 Prompt。
+
 ## [1.0.0](https://github.com/BigLeopardCat/saudade-blog-agent/releases/tag/v1.0.0)（2026-12-20）
 
 首个生产稳定正式版本（基于 LangGraph v2.1 架构全面重构）：

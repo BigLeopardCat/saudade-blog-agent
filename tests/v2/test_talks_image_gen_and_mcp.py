@@ -1338,3 +1338,72 @@ async def test_admin_reports_support_r2_announcement_patch_and_mcp_extensions() 
     esc_text = pesc["result"]["messages"][0]["content"]["text"]
     assert "ops_list_escalations" in esc_text and "pretriage.quota_adjust" in esc_text
     await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_mcp_oauth_allows_google_redirect_and_rehydrates_dcr_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_servers.blog import oauth as oauth_mod
+
+    oauth_mod.reset_oauth_state()
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "owner_master_secret_123")
+    monkeypatch.setattr(
+        settings, "mcp_oauth_signing_secret", "dedicated_oauth_signing_key_32bytes!"
+    )
+    assert "oauth-redirect.googleusercontent.com" in settings.mcp_oauth_allowed_redirect_hosts
+
+    app = FastAPI()
+    app.include_router(oauth_mod.mcp_oauth_router)
+
+    gemini_redirect = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-abc"
+    cached_cid = "mcp_a0d5e0ce5f0a22fbbe18e3db"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://saudade.site",
+    ) as client:
+        # Cached pre-restart DCR client_id with allowlisted Google redirect self-heals cleanly.
+        r_ok = await client.get(
+            "/mcp/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cached_cid,
+                "redirect_uri": gemini_redirect,
+                "scope": "blog:admin",
+                "code_challenge": "hc9p1fWdGesqqmrIQlwKvtgkZVx-1mA4Z9IpGerPLFA",
+                "code_challenge_method": "S256",
+                "state": "test-state",
+            },
+        )
+        assert r_ok.status_code == 200
+        assert cached_cid in oauth_mod._REGISTERED_CLIENTS
+
+        # Once bound, a different redirect URI on the same client_id MUST be rejected.
+        r_mismatch = await client.get(
+            "/mcp/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": cached_cid,
+                "redirect_uri": "https://gemini.google.com/other",
+                "scope": "blog:admin",
+                "code_challenge": "hc9p1fWdGesqqmrIQlwKvtgkZVx-1mA4Z9IpGerPLFA",
+                "code_challenge_method": "S256",
+            },
+        )
+        assert r_mismatch.status_code == 400
+
+        # Unlisted redirect host is always rejected even with well-formed client_id.
+        r_evil = await client.get(
+            "/mcp/oauth/authorize",
+            params={
+                "response_type": "code",
+                "client_id": "mcp_111111111111111111111111",
+                "redirect_uri": "https://evil.example.com/cb",
+                "scope": "blog:admin",
+                "code_challenge": "hc9p1fWdGesqqmrIQlwKvtgkZVx-1mA4Z9IpGerPLFA",
+                "code_challenge_method": "S256",
+            },
+        )
+        assert r_evil.status_code == 400
+    oauth_mod.reset_oauth_state()

@@ -169,7 +169,7 @@ class Settings(BaseSettings):
     mcp_oauth_signing_secret: str = ""
     mcp_oauth_allowed_redirect_hosts: str = (
         "gemini.google.com,aistudio.google.com,vertexaisearch.cloud.google.com,"
-        "claude.ai,chatgpt.com,localhost,127.0.0.1"
+        "oauth-redirect.googleusercontent.com,claude.ai,chatgpt.com,localhost,127.0.0.1"
     )
     mcp_blog_admin_uid: int = Field(default=1, ge=1)
     mcp_blog_allow_destructive: bool = False

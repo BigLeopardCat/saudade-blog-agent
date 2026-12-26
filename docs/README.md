@@ -26,7 +26,8 @@
 | [v2.1 评测与 SLO 对照报告](v2/eval-report-v2.md) | 黄金评测、live `pgvector` RAG 消融与线上 SLO 对照 |
 | [双端 /api/v1/ 契约（指针）](v2/api-v1-contract.md) | 指向宿主仓 `/api/v1/*` 单一事实源与跨仓 E2E 守卫入口 |
 | [v0.3 基准快照](v2/baseline-v0.3.md) | 历史基线对照数据（3,685 份 trace） |
-| [v1.0 发版验收清单](v2/v1-release-checklist.md) · [灰度切换清单](cutover-checklist.md) | 发版门禁、灰度上线与回滚流程 |
+| [外部 MCP 与 OAuth 2.1 接入](mcp-integration.md) | Streamable HTTP `/mcp`、OAuth 2.1 Discovery/PKCE、策略分层、内置 Prompts 与 `pretriage` 规则 |
+| [发布与回滚应急手册](runbooks/release-and-rollback.md) | 标准化发版门禁、灰度切换、密钥轮换协同与快速回滚 SOP |
 
 ## 开发、部署与运行契约
 
@@ -45,5 +46,5 @@
 
 ## 仓库根目录文档
 
-- [README](../README.md) · [中文说明](../README.zh-CN.md) · [协作规范](../AGENTS.md) · [贡献指南](../CONTRIBUTING.md) · [安全策略](../SECURITY.md)
+- [README](../README.md) · [中文说明](../README.zh-CN.md) · [协作规范](../AGENTS.md) · [贡献指南](../CONTRIBUTING.md) · [安全策略](../SECURITY.md) · [第三方声明](../THIRD-PARTY.md)
 - [看板娘组件](../frontend/README.md) · [交互契约](../frontend/CHAT-UI.md) · [演进路线图](../ROADMAP.md)

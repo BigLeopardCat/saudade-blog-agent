@@ -1,7 +1,7 @@
-# Saudade v2 工程与 AI 协作规范（草案）
+# Saudade v2 工程与 AI 协作规范
 
 > [!NOTE]
-> 本文档在确认后将作为双仓 `v2` 分支的新版 `AGENTS.md`、`CONTRIBUTING.md` 与 `pyproject.toml` / `Cargo.toml` 质量门禁的直接蓝本，确保后续人类开发者与所有 AI 编码助手在同一套清晰、克制的规范下工作。
+> 本规范已落地为双仓根目录 `AGENTS.md`、`CONTRIBUTING.md` 与 `pyproject.toml` / `Cargo.toml` 自动化质量门禁；日常协作优先遵循根目录 `AGENTS.md`，此处保留设计原则与红线细则。
 
 ---
 

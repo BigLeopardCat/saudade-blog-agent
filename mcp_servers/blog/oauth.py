@@ -16,6 +16,7 @@ import html
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ _TOKEN_FAIL_WINDOW_S = 300.0
 _TOKEN_FAIL_MAX = 20
 _CSRF_COOKIE_NAME = "mcp_oauth_csrf"
 _SUPPORTED_SCOPES: frozenset[str] = frozenset({"blog:admin"})
+_DCR_CLIENT_ID_RE = re.compile(r"^mcp_[0-9a-f]{24}$")
 
 
 @dataclass
@@ -81,11 +83,19 @@ _PG_REVOCATION_SCHEMA = (
     CREATE INDEX IF NOT EXISTS mcp_oauth_revoked_jti_exp_idx
         ON mcp_oauth_revoked_jti (expires_at)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+        client_id     TEXT PRIMARY KEY,
+        redirect_uris JSONB NOT NULL,
+        authorized    BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
 )
 
 
 def configure_oauth_revocation_pool(pool: Any | None) -> None:
-    """Attach (or detach) the shared PostgreSQL async pool for durable JTI revocation."""
+    """Attach (or detach) the shared PostgreSQL async pool for durable OAuth state."""
     global _REVOCATION_POOL, _REVOCATION_TABLE_READY, _REVOCATION_OP_COUNT
     _REVOCATION_POOL = pool
     _REVOCATION_TABLE_READY = False
@@ -93,7 +103,7 @@ def configure_oauth_revocation_pool(pool: Any | None) -> None:
 
 
 async def setup_oauth_revocation_table() -> None:
-    """Ensure the `mcp_oauth_revoked_jti` table exists when PostgreSQL is configured."""
+    """Ensure OAuth persistence tables exist and preload registered DCR clients."""
     global _REVOCATION_TABLE_READY
     pool = _REVOCATION_POOL
     if pool is None or _REVOCATION_TABLE_READY:
@@ -101,7 +111,86 @@ async def setup_oauth_revocation_table() -> None:
     async with pool.connection() as conn:
         for stmt in _PG_REVOCATION_SCHEMA:
             await conn.execute(stmt.strip())
+        try:
+            cur = await conn.execute(
+                "SELECT client_id, redirect_uris, authorized FROM mcp_oauth_clients"
+            )
+            rows = await cur.fetchall() if hasattr(cur, "fetchall") else []
+            for row in rows or ():
+                if len(row) < 3:
+                    continue
+                cid, raw_uris, is_auth = str(row[0]), row[1], bool(row[2])
+                if isinstance(raw_uris, str):
+                    try:
+                        raw_uris = json.loads(raw_uris)
+                    except ValueError:
+                        raw_uris = []
+                if isinstance(raw_uris, list):
+                    uris = tuple(str(u) for u in raw_uris if isinstance(u, str) and u.strip())
+                    if cid and uris:
+                        _REGISTERED_CLIENTS[cid] = uris
+                        if is_auth:
+                            _AUTHORIZED_CLIENTS.add(cid)
+        except Exception:  # noqa: BLE001
+            logger.debug("[mcp.oauth] skip preloading clients on minimal pool", exc_info=True)
     _REVOCATION_TABLE_READY = True
+
+
+async def _persist_client(
+    client_id: str,
+    redirect_uris: tuple[str, ...],
+    *,
+    authorized: bool = False,
+) -> None:
+    pool = _REVOCATION_POOL
+    if pool is None:
+        return
+    try:
+        if not _REVOCATION_TABLE_READY:
+            await setup_oauth_revocation_table()
+        async with pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO mcp_oauth_clients (client_id, redirect_uris, authorized)
+                VALUES (%s, %s::jsonb, %s)
+                ON CONFLICT (client_id) DO UPDATE
+                SET authorized = mcp_oauth_clients.authorized OR EXCLUDED.authorized
+                """,
+                (client_id, json.dumps(list(redirect_uris)), authorized),
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning("[mcp.oauth] failed to persist OAuth client %s", client_id, exc_info=True)
+
+
+async def _load_persisted_client(client_id: str) -> tuple[str, ...] | None:
+    pool = _REVOCATION_POOL
+    if pool is None:
+        return None
+    try:
+        if not _REVOCATION_TABLE_READY:
+            await setup_oauth_revocation_table()
+        async with pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT redirect_uris, authorized FROM mcp_oauth_clients WHERE client_id = %s",
+                (client_id,),
+            )
+            row = await cur.fetchone()
+        if not row or len(row) < 2:
+            return None
+        raw_uris, is_auth = row[0], bool(row[1])
+        if isinstance(raw_uris, str):
+            raw_uris = json.loads(raw_uris)
+        if not isinstance(raw_uris, list):
+            return None
+        uris = tuple(str(u) for u in raw_uris if isinstance(u, str) and u.strip())
+        if uris:
+            _REGISTERED_CLIENTS[client_id] = uris
+            if is_auth:
+                _AUTHORIZED_CLIENTS.add(client_id)
+            return uris
+    except Exception:  # noqa: BLE001
+        logger.warning("[mcp.oauth] failed to load OAuth client %s", client_id, exc_info=True)
+    return None
 
 
 def reset_oauth_state() -> None:
@@ -269,13 +358,30 @@ def _is_valid_redirect_uri(uri: str) -> bool:
     return parts.scheme == "http" and host in {"localhost", "127.0.0.1"}
 
 
-def _is_registered_redirect(client_id: str, redirect_uri: str) -> bool:
+async def _is_registered_redirect(
+    client_id: str,
+    redirect_uri: str,
+    *,
+    allow_rehydrate: bool = False,
+) -> bool:
     if not client_id or not _is_valid_redirect_uri(redirect_uri):
         return False
     registered = _REGISTERED_CLIENTS.get(client_id)
     if registered is None:
-        return False
-    return redirect_uri in registered
+        registered = await _load_persisted_client(client_id)
+    if registered is not None:
+        return redirect_uri in registered
+    # Self-heal pre-restart DCR clients (e.g. Gemini cached client_id after an upgrade)
+    # strictly when client_id matches our DCR format and redirect_uri passes the host allowlist.
+    if allow_rehydrate and _DCR_CLIENT_ID_RE.match(client_id):
+        if len(_REGISTERED_CLIENTS) >= _MAX_REGISTERED_CLIENTS and not _evict_unverified_client():
+            return False
+        uris = (redirect_uri,)
+        _REGISTERED_CLIENTS[client_id] = uris
+        await _persist_client(client_id, uris, authorized=False)
+        logger.info("[mcp.oauth] rehydrated DCR client %s for allowlisted redirect", client_id)
+        return True
+    return False
 
 
 def _prune_codes() -> None:
@@ -589,6 +695,7 @@ async def oauth_register(request: Request) -> JSONResponse:
         if not _evict_unverified_client():
             return JSONResponse(status_code=429, content={"error": "too_many_clients"})
     _REGISTERED_CLIENTS[client_id] = tuple(uris)
+    await _persist_client(client_id, tuple(uris), authorized=False)
     resp: dict[str, Any] = {
         "client_id": client_id,
         "client_id_issued_at": int(time.time()),
@@ -618,10 +725,19 @@ async def oauth_authorize_get(request: Request) -> HTMLResponse:
     if (
         response_type != "code"
         or scope not in _SUPPORTED_SCOPES
-        or not _is_registered_redirect(client_id, redirect_uri)
+        or not await _is_registered_redirect(client_id, redirect_uri, allow_rehydrate=True)
         or not code_challenge
         or code_challenge_method.upper() != "S256"
     ):
+        logger.warning(
+            "[mcp.oauth] authorize GET rejected: response_type=%r scope=%r client_id=%r "
+            "redirect_host=%r pkce_method=%r",
+            response_type,
+            scope,
+            client_id[:32],
+            urlsplit(redirect_uri).hostname or "",
+            code_challenge_method,
+        )
         return HTMLResponse("无效的 OAuth 授权参数。", status_code=400)
     csrf_token = _issue_csrf_token()
     page = _render_authorize_html(
@@ -659,7 +775,7 @@ async def oauth_authorize_post(request: Request) -> HTMLResponse | RedirectRespo
         return HTMLResponse("无效的授权请求来源或 CSRF 校验失败。", status_code=403)
     if (
         scope not in _SUPPORTED_SCOPES
-        or not _is_registered_redirect(client_id, redirect_uri)
+        or not await _is_registered_redirect(client_id, redirect_uri)
         or not code_challenge
         or code_challenge_method.upper() != "S256"
     ):
@@ -690,6 +806,8 @@ async def oauth_authorize_post(request: Request) -> HTMLResponse | RedirectRespo
     _CSRF_TOKENS.pop(csrf_token, None)
     _PASSKEY_FAILURES.pop(ip, None)
     _AUTHORIZED_CLIENTS.add(client_id)
+    if client_id in _REGISTERED_CLIENTS:
+        await _persist_client(client_id, _REGISTERED_CLIENTS[client_id], authorized=True)
     _prune_codes()
     code = secrets.token_urlsafe(32)
     _PENDING_CODES[code] = _AuthCode(

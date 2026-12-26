@@ -14,12 +14,12 @@ flowchart LR
     Web -->|"读写 workflow_schedules"| DB[("saudade_checkpoint\nschema: saudade_automations")]
     Web -.->|"原子落盘 0600"| Tok["data/delegations/owner_<uid>.token"]
     Worker["saudade-scheduler.service\n(python -m agent.scheduling.worker)"] <-->|"DBOS.launch() 轮询与步骤恢复"| DB
-    Worker -->|"读取 30 天 Scope::Background 令牌"| Tok
+    Worker -->|"读取 14 天 Scope::Background 令牌"| Tok
     Worker -->|"GET /api/v1/admin/{overview,diagnostics,todos}"| Blog["Saudade-Blog Rust BFF"]
     Worker -->|"POST /api/v1/admin/automation-results (run_id 幂等)"| Blog
 ```
 
-- **Web 进程（`saudade-agent.service`）**：仅持轻量 `DBOSClient` 连接池（`pool_size=2`），负责 `manage_schedule` / `cancel_schedule` 工具与 `/automations`、`/automations/control` 内部控制面路由；每次管理员与 Agent 交互时，自动将 Rust 宿主签发的 30 天 `background_delegation` 原子写入 `0600` 文件（绝不存入 DBOS 数据库）。
+- **Web 进程（`saudade-agent.service`）**：仅持轻量 `DBOSClient` 连接池（`pool_size=2`），负责 `manage_schedule` / `cancel_schedule` 工具与 `/automations`、`/automations/control` 内部控制面路由；每次管理员与 Agent 交互时，自动将 Rust 宿主签发的 14 天 `background_delegation` 原子写入 `0600` 文件（绝不存入 DBOS 数据库）。
 - **Worker 进程（`saudade-scheduler.service` → `scripts/serve_scheduler.sh`）**：运行 `python -m agent.scheduling.worker`，通过 `DBOS.launch()` 轮询持久化调度表并执行 `@DBOS.workflow(name="saudade_scheduled_job")`，同时运行 ADR-0043 0-Token 确定性白名单预审与超时归档守护线程（默认 Fail-Closed）。
 
 ---
@@ -44,7 +44,7 @@ flowchart LR
 
 ## 3. 配置与启用
 
-在 `/etc/saudade/agent-runtime.env`（或本地 `.env`）配置：
+在服务端运行环境文件（参考路径 `<runtime-env-file>`，如 `/etc/saudade/agent-runtime.env`，或本地 `.env`）配置：
 
 ```dotenv
 SCHEDULING_ENABLED=true

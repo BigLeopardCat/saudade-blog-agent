@@ -119,6 +119,6 @@ uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/c
 ## 文档与社区
 
 - **架构与评测**：[文档总索引](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [评测报告](docs/v2/eval-report-v2.md) · [RAG 设计](docs/rag-design.md)
-- **工程与运维**：[代码导读](docs/code-reading.md) · [身份与写入权限](docs/identity-and-permissions.md) · [后台计划](docs/scheduling.md) · [部署指南](docs/deployment.md) · [发版验收清单](docs/v2/v1-release-checklist.md)
+- **工程与运维**：[代码导读](docs/code-reading.md) · [身份与写入权限](docs/identity-and-permissions.md) · [外部 MCP 与 OAuth 2.1](docs/mcp-integration.md) · [后台计划](docs/scheduling.md) · [部署指南](docs/deployment.md) · [发布与回滚手册](docs/runbooks/release-and-rollback.md)
 - **挂件与宿主**：[Live2D 挂件源码](frontend/README.md)（代码 MIT，美术资源遵循 [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md)）· [Saudade-Blog 主站](https://github.com/BigLeopardCat/Saudade-Blog) · [IoT MCP Server](mcp_servers/iot/README.md)
 - **参与贡献**：[CONTRIBUTING.md](CONTRIBUTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)

@@ -119,6 +119,6 @@ uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/c
 ## Documentation
 
 - **Architecture & Evaluation**: [Docs Index](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [Eval Report](docs/v2/eval-report-v2.md) · [RAG Design](docs/rag-design.md)
-- **Engineering & Operations**: [Code Reading](docs/code-reading.md) · [Identity & Permissions](docs/identity-and-permissions.md) · [Scheduling](docs/scheduling.md) · [Deployment](docs/deployment.md) · [Release Checklist](docs/v2/v1-release-checklist.md)
+- **Engineering & Operations**: [Code Reading](docs/code-reading.md) · [Identity & Permissions](docs/identity-and-permissions.md) · [External MCP & OAuth 2.1](docs/mcp-integration.md) · [Scheduling](docs/scheduling.md) · [Deployment](docs/deployment.md) · [Runbooks](docs/runbooks/release-and-rollback.md)
 - **Widget & Companion Host**: [Live2D Widget](frontend/README.md) (MIT code; art under [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md)) · [Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog) · [IoT MCP Server](mcp_servers/iot/README.md)
 - **Community**: [CONTRIBUTING.md](CONTRIBUTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)
