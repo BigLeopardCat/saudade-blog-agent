@@ -131,7 +131,7 @@ async def _run_admin_moderate(
     client: BlogV1Client,
     *,
     resource: Literal["comment", "guestbook", "quota_request", "support_case"],
-    action: Literal["approve", "reject", "delete", "reply", "resolve", "reopen", "detail"],
+    action: Literal["approve", "reject", "reply", "resolve", "reopen", "detail"],
     ids: list[int],
     reason: str = "",
     reply_text: str = "",
@@ -145,8 +145,8 @@ async def _run_admin_moderate(
         return await _run_admin_moderate_support(
             client, action=action, ids=ids, reply_text=reply_text or reason, config=config
         )
-    if action not in {"approve", "reject", "delete"}:
-        return f"{resource} 仅支持 approve、reject 或 delete。"
+    if action not in {"approve", "reject"}:
+        return f"{resource} 常规审核仅支持 approve 或 reject（删除请用 admin_delete_records）。"
     body = {"resource": resource, "action": action, "ids": ids, "reason": reason or None}
     res = await client.post(
         "/api/v1/admin/moderation/actions",
@@ -164,7 +164,7 @@ async def _run_admin_taxonomy(
     client: BlogV1Client,
     *,
     resource: Literal["category", "tag"],
-    action: Literal["create", "delete"],
+    action: Literal["create"],
     name: str = "",
     target_id: int | None = None,
     parent_id: int | None = None,
@@ -182,31 +182,22 @@ async def _run_admin_taxonomy(
             "color": color,
         },
     )
-    if action == "create":
-        res = await client.post(
-            f"/api/v1/admin/taxonomy/{resource}",
-            json_body={"name": name, "parent_id": parent_id, "color": color or None},
-            config=config,
-            idempotency_key=idem,
-        )
-        if not res.ok:
-            return f"创建 {resource} 失败：{res.error_message}"
-        rid = res.data.get("id") if isinstance(res.data, dict) else None
-        return f"已创建 {resource}「{name}」（编号 #{rid}）。"
-    if not target_id:
-        return "删除分类或标签必须提供 target_id。"
-    res = await client.delete(
-        f"/api/v1/admin/taxonomy/{resource}/{target_id}", config=config, idempotency_key=idem
+    res = await client.post(
+        f"/api/v1/admin/taxonomy/{resource}",
+        json_body={"name": name, "parent_id": parent_id, "color": color or None},
+        config=config,
+        idempotency_key=idem,
     )
     if not res.ok:
-        return f"删除 {resource} 失败：{res.error_message}"
-    return f"已删除 {resource} #{target_id}。"
+        return f"创建 {resource} 失败：{res.error_message}"
+    rid = res.data.get("id") if isinstance(res.data, dict) else None
+    return f"已创建 {resource}「{name}」（编号 #{rid}）。"
 
 
 async def _run_admin_todo(
     client: BlogV1Client,
     *,
-    action: Literal["create", "complete", "reopen", "reschedule", "delete"],
+    action: Literal["create", "complete", "reopen", "reschedule"],
     text: str = "",
     todo_id: int | None = None,
     ids: list[int] | None = None,
@@ -229,18 +220,6 @@ async def _run_admin_todo(
             return f"新建待办失败：{res.error_message}"
         tid = res.data.get("id") if isinstance(res.data, dict) else None
         return f"已新建待办 #{tid}：{text}" + (f"（截止 {due_date}）" if due_date else "")
-    if action == "delete":
-        target_ids = ids or ([todo_id] if todo_id else [])
-        res = await client.delete(
-            "/api/v1/admin/todos",
-            json_body={"ids": target_ids},
-            config=config,
-            idempotency_key=idem,
-        )
-        if not res.ok:
-            return f"删除待办失败：{res.error_message}"
-        affected = res.data.get("affected", 0) if isinstance(res.data, dict) else 0
-        return f"已删除 {affected} 项待办。"
     if not todo_id:
         return "更新待办状态或日期必须提供 todo_id。"
     patch_body: dict[str, Any] = {}
@@ -265,7 +244,7 @@ async def _run_admin_account(
     client: BlogV1Client,
     *,
     user_id: int,
-    action: Literal["freeze", "unfreeze", "mute", "unmute", "set_role", "notify", "reset_quota"],
+    action: Literal["unfreeze", "unmute", "notify", "reset_quota"],
     role: str = "",
     duration_hours: int | None = None,
     title: str = "",

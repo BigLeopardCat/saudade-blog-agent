@@ -1,12 +1,13 @@
-"""Three-tier risk classification and HITL proposal formatting (ADR-0040).
+"""Three-tier static risk classification and HITL proposal formatting (ADR-0040 / ADR-0041).
 
-Routing inspects both static tool risk declarations and runtime arguments so that:
+Single-track static risk boundary (1 tool = 1 static risk tier):
 - Tier 0 (read / transient UI / feedback card) executes immediately and in parallel.
 - Tier 1 (routine reversible writes & admin ops) executes immediately with `Idempotency-Key`
   and a clear receipt.
 - Tier 2 (permanent deletions, site-wide public broadcasts, account sanctions/role changes,
-  quota-consuming image gen, hardware commands, and unknown external tools) pauses via native
-  LangGraph `interrupt()` for explicit user approval.
+  quota-consuming image gen, hardware commands, and unknown external tools) MUST be declared
+  as dedicated Tier 2 tools so `ToolRegistry.interrupt_map()` and LangChain's
+  `HumanInTheLoopMiddleware(interrupt_on=...)` pause natively with zero static/dynamic gap.
 """
 
 from __future__ import annotations
@@ -70,17 +71,38 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "iot_send_command": RiskTier.TIER_2_HIGH_WRITE,
 }
 
-# Only truly destructive, irreversible, or account-sanction actions escalate to HITL.
-_DESTRUCTIVE_ACTIONS = frozenset({
+# Destructive / sanction verbs FORBIDDEN in any non-Tier-2 tool's Pydantic schema.
+# Enforced as a fail-closed CI contract guard so no Tier 1 tool can silently expose a
+# high-impact action that `HumanInTheLoopMiddleware`'s static `interrupt_on` map would miss.
+FORBIDDEN_TIER1_ACTIONS: frozenset[str] = frozenset({
     "delete",
     "delete_notification",
     "delete_folder",
     "delete_images",
+    "remove",
+    "purge",
+    "wipe",
+    "destroy",
     "cancel",
+    "revoke",
+    "ban",
     "freeze",
     "mute",
     "set_role",
 })
+
+FORBIDDEN_TIER1_ACTION_PREFIXES: tuple[str, ...] = (
+    "delete_",
+    "remove_",
+    "purge_",
+    "wipe_",
+    "destroy_",
+    "cancel_",
+    "revoke_",
+    "ban_",
+    "freeze_",
+    "mute_",
+)
 
 _READ_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
     "manage_schedule": frozenset({"list"}),
@@ -98,7 +120,12 @@ def classify_risk(
     *,
     strict_mode: bool = False,
 ) -> RiskTier:
-    """Classify a concrete tool call into Tier 0, Tier 1, or Tier 2."""
+    """Classify a tool call into Tier 0, Tier 1, or Tier 2 on a single static risk track.
+
+    High-impact / destructive writes are split into dedicated Tier 2 tools so this function
+    matches `ToolRegistry.interrupt_map()` 1:1. `args` is inspected ONLY for read-only
+    sub-action recognition (e.g. `manage_schedule(action='list')`) used by read deduplication.
+    """
     base = TOOL_BASE_TIER.get(tool_name, RiskTier.TIER_2_HIGH_WRITE)
     if base is RiskTier.TIER_0_READ:
         return RiskTier.TIER_0_READ
@@ -108,10 +135,6 @@ def classify_risk(
         return RiskTier.TIER_0_READ
     if strict_mode or base is RiskTier.TIER_2_HIGH_WRITE:
         return RiskTier.TIER_2_HIGH_WRITE
-
-    if action in _DESTRUCTIVE_ACTIONS:
-        return RiskTier.TIER_2_HIGH_WRITE
-
     return RiskTier.TIER_1_LOW_WRITE
 
 

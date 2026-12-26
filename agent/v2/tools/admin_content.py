@@ -109,7 +109,7 @@ async def _run_admin_manage_talk(
 async def _run_admin_manage_article(
     client: BlogV1Client,
     *,
-    action: Literal["publish", "unpublish", "pin", "unpin", "set_tags", "delete"],
+    action: Literal["publish", "unpublish", "pin", "unpin", "set_tags"],
     article_ids: list[int],
     tags: list[str] | None = None,
     category_id: int | None = None,
