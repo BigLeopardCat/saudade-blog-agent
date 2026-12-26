@@ -102,7 +102,7 @@ async def test_admin_image_generation_lifecycle_and_tier2_gate() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         calls.append((request.method, request.url.path))
-        if request.url.path == "/api/protect/image-generation/options":
+        if request.url.path == "/api/v1/admin/image-generation/options":
             return httpx.Response(
                 200,
                 json={
@@ -115,7 +115,7 @@ async def test_admin_image_generation_lifecycle_and_tier2_gate() -> None:
                     },
                 },
             )
-        if request.method == "POST" and request.url.path == "/api/protect/image-generation/jobs":
+        if request.method == "POST" and request.url.path == "/api/v1/admin/image-generation/jobs":
             return httpx.Response(
                 200,
                 json={
@@ -134,7 +134,7 @@ async def test_admin_image_generation_lifecycle_and_tier2_gate() -> None:
                     },
                 },
             )
-        if request.url.path == f"/api/protect/image-generation/jobs/{_TEST_JOB_ID}/approve":
+        if request.url.path == f"/api/v1/admin/image-generation/jobs/{_TEST_JOB_ID}/approve":
             body = json.loads(request.content.decode("utf-8"))
             assert body == {"version": req_hash}
             return httpx.Response(
@@ -153,7 +153,7 @@ async def test_admin_image_generation_lifecycle_and_tier2_gate() -> None:
             )
         if (
             request.method == "GET"
-            and request.url.path == f"/api/protect/image-generation/jobs/{_TEST_JOB_ID}"
+            and request.url.path == f"/api/v1/admin/image-generation/jobs/{_TEST_JOB_ID}"
         ):
             return httpx.Response(
                 200,
@@ -169,7 +169,7 @@ async def test_admin_image_generation_lifecycle_and_tier2_gate() -> None:
                     },
                 },
             )
-        if request.url.path == f"/api/protect/image-generation/jobs/{_TEST_JOB_ID}/accept":
+        if request.url.path == f"/api/v1/admin/image-generation/jobs/{_TEST_JOB_ID}/accept":
             body = json.loads(request.content.decode("utf-8"))
             assert body == {"version": out_hash, "storage": "r2"}
             return httpx.Response(

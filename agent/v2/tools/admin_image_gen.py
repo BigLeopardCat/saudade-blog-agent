@@ -1,4 +1,4 @@
-"""Admin AI image generation tools backed by Rust `/api/protect/image-generation/*`."""
+"""Admin AI image generation tools backed by Rust `/api/v1/admin/image-generation/*`."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
 
-_BASE = "/api/protect/image-generation"
+_BASE = "/api/v1/admin/image-generation"
 _JOB_ID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 ImageSize = Literal["1024x1024", "1536x1024", "1024x1536"]

@@ -2,7 +2,7 @@
 
 Runs as ``saudade-scheduler.service`` via ``scripts/serve_scheduler.sh``.
 Executes read-only site digests & administrator reminders and delivers results
-idempotently to ``POST /api/protected/automation-results``.
+idempotently to ``POST /api/v1/admin/automation-results``.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ _MAX_NOTICE_CHARS = 960
 
 
 def build_run_id(workflow_id: str) -> str:
-    """Derive an ASCII-safe `run_id` accepted by `/api/protected/automation-results`."""
+    """Derive an ASCII-safe `run_id` accepted by `/api/v1/admin/automation-results`."""
     digest = hashlib.sha256(workflow_id.encode("utf-8")).hexdigest()[:32]
     return f"dbos_{digest}"
 
@@ -198,7 +198,7 @@ def deliver_scheduled_result(
     http_client: httpx.Client | None = None,
     token_override: str | None = None,
 ) -> dict[str, Any]:
-    """Idempotently deliver a scheduled task result via `/api/protected/automation-results`."""
+    """Idempotently deliver a scheduled task result via `/api/v1/admin/automation-results`."""
     token = token_override if token_override is not None else load_background_delegation(owner_id)
     if not token:
         raise RuntimeError(
@@ -219,7 +219,7 @@ def deliver_scheduled_result(
     client = http_client or httpx.Client(trust_env=False, timeout=15.0)
     try:
         resp = client.post(
-            f"{base}/api/protected/automation-results",
+            f"{base}/api/v1/admin/automation-results",
             headers={"Authorization": f"Bearer {token}"},
             json=payload,
             timeout=15.0,

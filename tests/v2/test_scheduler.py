@@ -264,13 +264,13 @@ def test_worker_collect_and_idempotent_delivery() -> None:
             )
         if req.url.path == "/api/v1/admin/todos":
             return httpx.Response(200, json={"data": [{"id": 3, "text": "写周报"}]})
-        if req.url.path == "/api/protected/automation-results":
+        if req.url.path == "/api/v1/admin/automation-results":
             import json as _json
 
             seen_posts.append(_json.loads(req.content.decode("utf-8")))
             return httpx.Response(
                 200,
-                json={"code": 200, "data": {"notificationId": 77, "replayed": False}},
+                json={"data": {"notificationId": 77, "replayed": False}},
             )
         return httpx.Response(404)
 
@@ -305,7 +305,7 @@ def test_worker_collect_and_idempotent_delivery() -> None:
         http_client=http_client,
         token_override="a.b.c",
     )
-    assert receipt["code"] == 200
+    assert receipt["data"]["notificationId"] == 77
     assert seen_posts[0]["runId"] == run_id
     assert seen_posts[0]["scheduleId"] == "sc_" + "a" * 32
     http_client.close()
