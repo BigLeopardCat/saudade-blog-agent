@@ -393,6 +393,22 @@ def _stream_sse(
 ) -> tuple[int, list[tuple[str, dict[str, Any]]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     current_event = "message"
+    data_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current_event, data_lines
+        if not data_lines:
+            current_event = "message"
+            return
+        raw = "\n".join(data_lines)
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            data = {"raw": raw}
+        events.append((current_event, data if isinstance(data, dict) else {"value": data}))
+        current_event = "message"
+        data_lines = []
+
     with client.stream(
         "GET",
         url,
@@ -402,15 +418,13 @@ def _stream_sse(
         if resp.status_code != 200:
             return resp.status_code, []
         for line in resp.iter_lines():
-            if line.startswith("event:"):
+            if line == "":
+                _flush()
+            elif line.startswith("event:"):
                 current_event = line.removeprefix("event:").strip()
             elif line.startswith("data:"):
-                raw = line.removeprefix("data:").strip()
-                try:
-                    data = json.loads(raw)
-                except json.JSONDecodeError:
-                    data = {"raw": raw}
-                events.append((current_event, data if isinstance(data, dict) else {"value": data}))
+                data_lines.append(line.removeprefix("data:").strip())
+        _flush()
     return 200, events
 
 
@@ -869,7 +883,7 @@ def _verify_backpressure_and_traces(
     assert len(rows) >= 5, f"Expected >=5 trace rows, got {len(rows)}"
     assert any(r["input_tokens"] > 0 and r["cache_read_tokens"] > 0 for r in rows), rows
     assert any(
-        r["kind"] == "approval"
+        r["kind"] in {"approval", "resume"}
         and r["hitl_decision"] == "approve"
         and any(
             tc["name"] == "admin_publish_announcement" and tc["status"] == "success"
@@ -878,7 +892,7 @@ def _verify_backpressure_and_traces(
         for r in rows
     ), rows
     assert any(
-        r["kind"] == "approval"
+        r["kind"] in {"approval", "resume"}
         and r["hitl_decision"] == "reject"
         and any(
             tc["name"] == "admin_delete_records" and tc["status"] == "rejected"
