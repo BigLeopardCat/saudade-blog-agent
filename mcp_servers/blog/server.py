@@ -79,7 +79,7 @@ _HIGH_IMPACT_TOOLS = _DESTRUCTIVE_TOOLS | frozenset({
     "iot_send_command",
 })
 
-_OPEN_WORLD_TOOLS = frozenset({"generate_image"})
+_OPEN_WORLD_TOOLS = frozenset({"generate_image", "ops_upload_gallery_image"})
 
 _UNTRUSTED_LIST_RESOURCES = frozenset({
     "comments",
@@ -96,8 +96,10 @@ _OPERATOR_CHARTER = (
     "查工单满意度或 R2 存储用量调 `admin_report(kind='support'|'r2')`；"
     "查站点玩法、业务规则、导览或扩展服务条款调 `browse_site(resource='kb'|'tours'|'faq')`。\n"
     "2. 写文章与改稿默认先落草稿（`admin_edit_article(action='create_draft')`），"
-    "改长文优先用 `patch_article` 局部精准替换；公开发布、发布/修改全站公告、永久删除、"
-    "账号风控、取消定时任务、计费 AI 生图与硬件指令前，先向站长简明汇报方案并获得确认。\n"
+    "改长文优先用 `patch_article` 局部精准替换；如需把你生成的配图/封面存入博客图库，"
+    "直接调用 `ops_upload_gallery_image` 上传（可一步归档相册并设为文章封面）；"
+    "公开发布、发布/修改全站公告、永久删除、账号风控、取消定时任务、计费 AI 生图与硬件指令前，"
+    "先向站长简明汇报方案并获得确认。\n"
     "3. 跨会话记住站长偏好、写作风格、运营规则与跟进事项，主动读写 `ops_memory`；"
     "可通过 `ops_memory(action='set', kind='rule', key='pretriage.quota_adjust', "
     "content='{\"enabled\":true,\"min_quota_used\":1,\"max_auto_per_30d\":2}')` "
@@ -163,8 +165,9 @@ def _render_prompt_messages(name: str, args: dict[str, Any]) -> list[dict[str, A
             f"请先调用 `ops_memory(action='list')` 读取我的写作风格与运营规则，"
             f"然后围绕「{topic}」起草或润色文章：新建文章先用 "
             "`admin_edit_article(action='create_draft')` 存为草稿，"
-            "修改已有长文用 `patch_article` 局部替换；如需封面先给我看提示词，等我同意再调 "
-            "`generate_image` 并入库设封面；公开发布前先向我确认。"
+            "修改已有长文用 `patch_article` 局部替换；如需配图或封面，既可由你生图后调 "
+            "`ops_upload_gallery_image` 一键上传入库并设为封面，也可在征得同意后调 "
+            "站内 `generate_image` 生成；公开发布前先向我确认。"
         )
     elif name == "moderation_triage":
         text = (

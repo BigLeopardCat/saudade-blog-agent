@@ -58,6 +58,7 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "ops_memory": RiskTier.TIER_1_LOW_WRITE,
     "ops_proposals": RiskTier.TIER_1_LOW_WRITE,
     "ops_resolve_escalation": RiskTier.TIER_1_LOW_WRITE,
+    "ops_upload_gallery_image": RiskTier.TIER_1_LOW_WRITE,
     "manage_schedule": RiskTier.TIER_1_LOW_WRITE,
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
     # Tier 2 always: destructive deletions / sanctions / site-wide broadcast / hardware-cmd
@@ -206,6 +207,7 @@ _TOOL_TITLES: dict[str, str] = {
     "admin_manage_todo": "待办事项管理",
     "admin_manage_account": "账号权限管理",
     "admin_manage_gallery": "图库相册管理",
+    "ops_upload_gallery_image": "上传图片到博客图库",
     "admin_image_generation": "AI 生图管理",
     "my_action": "个人操作",
     "my_delete_notifications": "删除本人通知",

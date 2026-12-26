@@ -28,6 +28,7 @@ from agent.v2.steward.models import (
 from agent.v2.steward.store import StewardStore
 from agent.v2.tools.me import make_idempotency_key
 from config.settings import settings
+from mcp_servers.blog.upload_tool import build_ops_upload_tool
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -934,4 +935,5 @@ def build_ops_tools(client: BlogV1Client, store: StewardStore) -> list[BaseTool]
             ),
             args_schema=OpsResolveEscalationArgs,
         ),
+        build_ops_upload_tool(client),
     ]

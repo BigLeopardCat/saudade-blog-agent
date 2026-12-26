@@ -51,7 +51,7 @@ MCP_BLOG_ALLOW_DESTRUCTIVE=false
 | `MCP_BLOG_POLICY` | 开放范围 | 适用场景 |
 | :--- | :--- | :--- |
 | `read_only`（默认） | 全部只读查询、日报（`ops_daily_brief`）、内容审计（`ops_content_audit`）、统计报表（`admin_report` 含 `support` / `r2`） | 只读监控、周报生成 |
-| `standard` | 在 `read_only` 基础上开放低风险可逆写（起草/润色文章、说说、审核、待办、图库整理、`ops_memory`、异步升级审批） | 日常内容与运营助手 |
+| `standard` | 在 `read_only` 基础上开放低风险可逆写（起草/润色文章、说说、审核、待办、图库整理、**图片上传入库并设封面 `ops_upload_gallery_image`**、`ops_memory`、异步升级审批） | 日常内容与运营助手 |
 | `full` + `ALLOW_DESTRUCTIVE=true` | 额外开放高影响工具（永久删除、账号风控、发布/修改公告、公开回复评论、付费 AI 生图、取消定时任务） | 站长全权运营工作台 |
 
 ---

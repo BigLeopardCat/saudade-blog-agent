@@ -200,6 +200,41 @@ class BlogV1Client:
             idempotency_key=idempotency_key,
         )
 
+    async def post_multipart(
+        self,
+        path: str,
+        *,
+        files: Mapping[str, Any],
+        data: Mapping[str, Any] | None = None,
+        config: RunnableConfig | None = None,
+    ) -> ApiResult:
+        url = f"{self._base_url}{path}"
+        headers = _auth_headers(config)
+        form_data = {k: str(v) for k, v in data.items() if v is not None} if data else None
+        try:
+            client = self._get_client()
+            resp = await client.post(
+                url,
+                files=dict(files),
+                data=form_data,
+                headers=headers,
+            )
+        except httpx.TimeoutException:
+            return ApiResult(
+                ok=False,
+                status=504,
+                error_code="timeout",
+                error_message="图片上传超时，请稍后重试。",
+            )
+        except httpx.HTTPError as exc:
+            return ApiResult(
+                ok=False,
+                status=503,
+                error_code="network_error",
+                error_message=f"后端服务连接失败：{type(exc).__name__}",
+            )
+        return _parse_response(resp)
+
     async def patch(
         self,
         path: str,

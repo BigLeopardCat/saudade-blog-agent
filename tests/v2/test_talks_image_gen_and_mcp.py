@@ -1407,3 +1407,132 @@ async def test_mcp_oauth_allows_google_redirect_and_rehydrates_dcr_client(
         )
         assert r_evil.status_code == 400
     oauth_mod.reset_oauth_state()
+
+
+@pytest.mark.anyio
+async def test_mcp_ops_upload_gallery_image_chaining_policy_and_security() -> None:
+    import base64
+
+    from mcp_servers.blog.upload_tool import _run_ops_upload_gallery_image, sniff_image_format
+
+    # Minimal valid PNG header + IHDR bytes (enough for magic-byte sniffing)
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"\x00" * 16
+    b64_data_uri = "data:image/png;base64," + base64.b64encode(fake_png).decode("ascii")
+
+    assert sniff_image_format(fake_png) == ("png", "image/png")
+    assert sniff_image_format(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>") is None
+
+    seen_uploads: list[tuple[str, bytes]] = []
+    seen_actions: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/api/v1/admin/uploads":
+            ctype = request.headers.get("content-type", "")
+            assert "multipart/form-data" in ctype
+            seen_uploads.append((ctype, request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "data": "https://img.example.com/blog/abc123.png",
+                    "meta": {"image_id": 77, "storage": "r2"},
+                },
+            )
+        if request.method == "POST" and request.url.path == "/api/v1/admin/gallery/actions":
+            assert request.headers.get("idempotency-key")
+            body = json.loads(request.content.decode("utf-8"))
+            seen_actions.append(body)
+            return httpx.Response(200, json={"data": {"changed_ids": [77]}})
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": "not found"}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(_handler))
+    provider = DelegationTokenProvider(static_token="tok_admin")
+
+    # Policy check: hidden in readonly, available in standard & full.
+    ro_mcp = BlogMcpServer(
+        client=client, token_provider=provider, policy="readonly", semantic_search=lambda _q, _k: []
+    )
+    assert "ops_upload_gallery_image" not in ro_mcp.tool_names
+
+    std_mcp = BlogMcpServer(
+        client=client, token_provider=provider, policy="standard", semantic_search=lambda _q, _k: []
+    )
+    assert "ops_upload_gallery_image" in std_mcp.tool_names
+
+    # Full end-to-end MCP tools/call with folder + metadata + favorite + cover chaining.
+    resp = await std_mcp.handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "ops_upload_gallery_image",
+                "arguments": {
+                    "image_base64": b64_data_uri,
+                    "filename": "gemini-cover.png",
+                    "storage": "r2",
+                    "folder_id": 3,
+                    "display_name": "Rust 异步封面",
+                    "description": "Gemini 生成的文章头图",
+                    "favorite": True,
+                    "article_id": 42,
+                    "cover_fit": "contain",
+                },
+            },
+        }
+    )
+    assert resp is not None and resp["result"]["isError"] is False
+    text = resp["result"]["content"][0]["text"]
+    assert "#77" in text
+    assert "https://img.example.com/blog/abc123.png" in text
+    assert "归入目录 #3" in text and "设为文章 #42 封面（contain）" in text
+    assert len(seen_uploads) == 1
+    assert b"name=\"target\"" in seen_uploads[0][1] and b"r2" in seen_uploads[0][1]
+    assert [a["action"] for a in seen_actions] == [
+        "move",
+        "update_metadata",
+        "favorite",
+        "set_article_cover",
+    ]
+    assert seen_actions[-1]["article_id"] == 42 and seen_actions[-1]["fit"] == "contain"
+
+    # Security checks: reject SVG payload & SSRF URLs before calling Rust backend.
+    svg_b64 = base64.b64encode(b"<svg><script>alert(1)</script></svg>").decode("ascii")
+    svg_out = await _run_ops_upload_gallery_image(
+        client,
+        image_base64=svg_b64,
+        image_url="",
+        filename="bad.svg",
+        storage="local",
+        folder_id=None,
+        display_name="",
+        description="",
+        favorite=False,
+        article_id=None,
+        cover_fit="cover",
+        config=None,
+    )
+    assert "拒绝" in svg_out
+
+    for bad_url in (
+        "http://example.com/a.png",
+        "https://127.0.0.1/secret.png",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://localhost/a.png",
+    ):
+        ssrf_out = await _run_ops_upload_gallery_image(
+            client,
+            image_base64="",
+            image_url=bad_url,
+            filename="",
+            storage="local",
+            folder_id=None,
+            display_name="",
+            description="",
+            favorite=False,
+            article_id=None,
+            cover_fit="cover",
+            config=None,
+        )
+        assert "拒绝" in ssrf_out or "仅允许" in ssrf_out
+    assert len(seen_uploads) == 1
+    await client.aclose()
