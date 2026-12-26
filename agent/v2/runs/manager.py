@@ -174,8 +174,7 @@ def _new_message_id() -> str:
     return f"msg_{uuid.uuid4().hex[:16]}"
 
 
-def _build_run_config(thread_id: str, *, with_media_handler: bool = False) -> RunnableConfig:
-    _ = with_media_handler
+def _build_run_config(thread_id: str) -> RunnableConfig:
     return {
         "configurable": {"thread_id": thread_id},
         "recursion_limit": resolve_recursion_limit(),
@@ -512,7 +511,6 @@ class RunManager:
         cancel_flag: asyncio.Event,
         page_context: dict[str, Any] | None = None,
         chat_quota: dict[str, Any] | None = None,
-        has_images: bool = False,
     ) -> None:
         trace = TurnTrace(
             thread_id=run.thread_id,
@@ -542,7 +540,7 @@ class RunManager:
                 {"run_id": run.run_id, "thread_id": run.thread_id, "trace_id": trace.trace_id},
             )
             graph = self._graph_builder(caller)
-            config = _build_run_config(run.thread_id, with_media_handler=has_images)
+            config = _build_run_config(run.thread_id)
             effective_input = await _heal_dangling_if_needed(graph, config, graph_input)
             run_context = RunContext.from_caller(
                 caller,
@@ -619,7 +617,6 @@ class RunManager:
         slot_lease: Any = None,
         page_context: dict[str, Any] | None = None,
         chat_quota: dict[str, Any] | None = None,
-        has_images: bool = False,
     ) -> None:
         cancel_flag = asyncio.Event()
         self._cancel_flags[run.run_id] = cancel_flag
@@ -634,7 +631,6 @@ class RunManager:
                 cancel_flag=cancel_flag,
                 page_context=page_context,
                 chat_quota=chat_quota,
-                has_images=has_images,
             ),
             name=f"agent-run-{run.run_id}",
         )
@@ -699,7 +695,6 @@ class RunManager:
             slot_lease=slot_lease,
             page_context=req.page_context,
             chat_quota=req.chat_quota,
-            has_images=bool(validated_images),
         )
         return stored, True
 

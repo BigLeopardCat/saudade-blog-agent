@@ -100,10 +100,6 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return dot / (na * nb)
 
 
-def _format_pg_vector(vec: Sequence[float]) -> str:
-    return "[" + ",".join(f"{float(v):.6f}" for v in vec) + "]"
-
-
 def _build_pg_or_tsquery(terms: Sequence[str]) -> str:
     cleaned = [
         "".join(ch for ch in t if ch.isalnum() or ord(ch) > 127)

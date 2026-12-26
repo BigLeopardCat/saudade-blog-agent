@@ -9,7 +9,6 @@ from langchain_core.messages import AIMessage
 from langchain_deepseek import ChatDeepSeek
 
 from models.cancellable import CancellableModel
-from models.request_trace import record_layout
 
 
 class DeepSeekChat(CancellableModel, ChatDeepSeek):
@@ -20,5 +19,4 @@ class DeepSeekChat(CancellableModel, ChatDeepSeek):
             if isinstance(message, AIMessage):
                 outgoing.setdefault("reasoning_content",
                                     message.additional_kwargs.get("reasoning_content") or "")
-        record_layout(payload, endpoint=self.openai_api_base)
         return payload

@@ -21,8 +21,6 @@ from mcp.client.stdio import stdio_client
 from mcp.types import Tool as McpSdkTool
 from pydantic import BaseModel, Field, create_model
 
-MCP_PROTOCOL_VERSION = "2024-11-05"
-
 _JSON_TYPE_MAP: dict[str, type[Any]] = {
     "string": str,
     "integer": int,

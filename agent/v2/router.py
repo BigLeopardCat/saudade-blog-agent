@@ -30,9 +30,6 @@ from agent.v2.runtime import (
     V2Runtime as V2Runtime,
 )
 from agent.v2.runtime import (
-    _acquire_chat_slot as _acquire_chat_slot,
-)
-from agent.v2.runtime import (
     _authenticate,
 )
 from agent.v2.runtime import (

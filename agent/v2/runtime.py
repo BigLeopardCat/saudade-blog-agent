@@ -430,16 +430,6 @@ def get_runtime(request: Request) -> V2Runtime:
     return rt if isinstance(rt, V2Runtime) else _DEFAULT_RUNTIME
 
 
-def _acquire_chat_slot(request: Request) -> SlotLease | None:
-    pool = getattr(request.app.state, "chat_slots", None)
-    if not isinstance(pool, ChatSlotPool):
-        return None
-    lease = pool.try_acquire()
-    if lease is None:
-        raise HTTPException(status_code=429, detail="当前并发对话已满，请稍后再试。")
-    return lease
-
-
 def _authenticate(request: Request, conversation_id: int) -> CallerIdentity:
     token = (request.headers.get("X-Agent-Assertion") or "").strip()
     claims = verify_assertion_claims(token) if token else None
@@ -499,17 +489,12 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
     return compiled
 
 
-def _build_run_config(
-    caller: CallerIdentity,
-    *,
-    with_media_handler: bool = False,
-) -> RunnableConfig:
+def _build_run_config(caller: CallerIdentity) -> RunnableConfig:
     """Build LangGraph RunnableConfig with zero credentials in `configurable`.
 
     LangGraph copies `configurable` scalars into persisted checkpoint metadata;
     credentials and caller claims therefore travel exclusively via `RunContext`.
     """
-    _ = with_media_handler
     return {
         "configurable": {
             "thread_id": caller.thread_id,

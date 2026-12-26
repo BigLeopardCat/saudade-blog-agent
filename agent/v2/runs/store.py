@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from agent.v2.runs.models import (
@@ -690,17 +690,3 @@ class PostgresRunStore:
         async with self._pool.connection() as conn:
             await conn.execute("DELETE FROM thread_message WHERE thread_id = %s", (thread_id,))
             await conn.execute("DELETE FROM agent_run WHERE thread_id = %s", (thread_id,))
-
-    async def prune_old_events(self, *, retention_days: int = 7) -> int:
-        cutoff = datetime.now(UTC) - timedelta(days=max(1, retention_days))
-        sql = """
-            DELETE FROM agent_run_event
-            WHERE created_at < %s
-              AND run_id IN (
-                  SELECT run_id FROM agent_run
-                  WHERE status NOT IN ('queued', 'running')
-              )
-        """
-        async with self._pool.connection() as conn:
-            cur = await conn.execute(sql, (cutoff,))
-            return int(cur.rowcount or 0)

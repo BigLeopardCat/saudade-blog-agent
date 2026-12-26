@@ -10,8 +10,6 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import HTTPException, Request
-from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, StreamMode
@@ -28,7 +26,6 @@ from agent.v2.runtime import (
     SlotLease,
     ThreadLease,
     V2Runtime,
-    _acquire_chat_slot,
     _build_run_config,
     _build_turn_graph,
     _provider_session_key,
@@ -311,10 +308,9 @@ async def _stream_graph(
     thread_lease: ThreadLease | None = None,
     page_context: dict[str, Any] | None = None,
     chat_quota: dict[str, Any] | None = None,
-    has_images: bool = False,
 ) -> AsyncIterator[str]:
     graph = _build_turn_graph(runtime, caller)
-    config = _build_run_config(caller, with_media_handler=has_images)
+    config = _build_run_config(caller)
     trace = _build_turn_trace(
         caller, kind=kind, message_preview=message_preview, hitl_decision=hitl_decision
     )
@@ -384,64 +380,3 @@ async def _stream_graph(
     if not interrupted:
         await runtime.on_run_succeeded(caller, run_context)
         yield _sse("done", {"reply": "".join(reply_chunks)})
-
-
-async def _prepend_frame(first: str, rest: AsyncIterator[str]) -> AsyncIterator[str]:
-    try:
-        yield first
-        async for frame in rest:
-            yield frame
-    finally:
-        await _close_stream_iterator(rest)
-
-
-async def _start_sse_response(
-    request: Request,
-    runtime: V2Runtime,
-    caller: CallerIdentity,
-    graph_input: Any,
-    *,
-    kind: str,
-    message_preview: str,
-    hitl_decision: str | None = None,
-    page_context: dict[str, Any] | None = None,
-    chat_quota: dict[str, Any] | None = None,
-    has_images: bool = False,
-) -> StreamingResponse:
-    thread_lease = runtime.thread_guard.try_acquire(caller.thread_id)
-    if thread_lease is None:
-        raise HTTPException(
-            status_code=409,
-            detail="当前会话正在处理上一轮请求，请稍候完成后再发送。",
-        )
-    try:
-        lease = _acquire_chat_slot(request)
-    except BaseException:
-        thread_lease.release()
-        raise
-    gen = _stream_graph(
-        runtime,
-        caller,
-        graph_input,
-        kind=kind,
-        message_preview=message_preview,
-        hitl_decision=hitl_decision,
-        slot_lease=lease,
-        thread_lease=thread_lease,
-        page_context=page_context,
-        chat_quota=chat_quota,
-        has_images=has_images,
-    )
-    try:
-        first_frame = await anext(gen)
-    except BaseException:
-        thread_lease.release()
-        if lease is not None:
-            lease.release()
-        await _close_stream_iterator(gen)
-        raise
-    return StreamingResponse(
-        _prepend_frame(first_frame, gen),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )

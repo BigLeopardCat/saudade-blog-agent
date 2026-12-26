@@ -107,13 +107,6 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
         "max_retries": kwargs.pop("max_retries", 2),
         **kwargs,
     }
-    from langchain_core.callbacks import BaseCallbackHandler
-    from langchain_core.callbacks.manager import CallbackManager
-
-    from models.media import ModelMediaHandler
-
-    handlers: list[BaseCallbackHandler] = [ModelMediaHandler()]
-    params["callbacks"] = CallbackManager.configure(params.get("callbacks"), handlers)
     # Provider-specific thinking fields belong in extra_body. Preserve caller fields:
     # strict providers require consistent reasoning metadata when replaying tool calls.
     _extra = dict(params.get("extra_body") or {})

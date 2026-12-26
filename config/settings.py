@@ -35,9 +35,6 @@ PROVIDER_DEFAULTS = {
 KNOWN_LLM_PROVIDERS = frozenset(PROVIDER_DEFAULTS)
 
 
-SUMMARY_MAX_CHARS = 12000
-
-
 def check_retired_runtime(value, key):
     """Reject retired runtime selectors instead of silently accepting old labels."""
     if value is not None:

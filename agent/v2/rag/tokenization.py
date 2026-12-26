@@ -12,7 +12,6 @@ from typing import Any
 import regex
 from bm25s.stopwords import STOPWORDS_CHINESE, STOPWORDS_EN_PLUS
 
-POLICY_VERSION = "bilingual-search-v1"
 _START = r"[\p{L}\p{N}--\p{Script=Han}]"
 _CONTINUE = r"[\p{L}\p{M}\p{N}\p{Pc}--\p{Script=Han}]"
 _UNITS = regex.compile(

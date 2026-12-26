@@ -16,10 +16,6 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from agent.version import get_version
-
-PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "saudade-mcp-iot", "version": get_version()}
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 

@@ -17,10 +17,6 @@ def set_trace_id(trace_id: str) -> None:
     _trace_id.set(trace_id)
 
 
-def get_trace_id() -> str:
-    return _trace_id.get()
-
-
 def reset_trace_id() -> None:
     _trace_id.set("-")
 
