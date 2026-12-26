@@ -117,6 +117,7 @@ class Settings(BaseSettings):
 
     # ── IoT 设备服务（ESP32 OLED 显示等）─────────────────────────────
     agent_assertion_secret: str = ""
+    run_settle_secret: str = ""
     delegation_dir: str = "data/delegations"
 
     device_service_url: str = "http://127.0.0.1:3000/api/device-gateway"

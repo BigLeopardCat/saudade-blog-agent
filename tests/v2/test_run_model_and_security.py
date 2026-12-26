@@ -684,3 +684,75 @@ async def test_s1_http_settler_signs_hmac_and_retries_5xx() -> None:
     assert sig == sign_internal_body(raw_body, secret=_TEST_SECRET, timestamp=ts)
     assert b'"outcome":"refund"' in raw_body
     assert b'"conversation_id":42' in raw_body
+
+
+def test_h2_settler_uses_dedicated_run_settle_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent.v2.runs.settler import _settlement_secret
+
+    monkeypatch.setattr(settings, "agent_assertion_secret", "assertion-only-secret")
+    monkeypatch.setattr(settings, "run_settle_secret", "dedicated-run-settle-secret")
+    assert _settlement_secret() == "dedicated-run-settle-secret"
+
+    monkeypatch.setattr(settings, "run_settle_secret", "")
+    assert _settlement_secret() == ""
+
+
+def test_m3_validate_edited_action_blocks_tool_swap_and_target_tampering() -> None:
+    from agent.v2.runs.manager import validate_edited_action
+    from agent.v2.runs.models import InvalidEditActionError
+
+    pending_interrupt = {
+        "action_requests": [
+            {
+                "name": "admin_reply_comment",
+                "args": {"comment_id": 42, "content": "原定回复内容"},
+            }
+        ]
+    }
+    # Editing non-locked text content while preserving target ID succeeds.
+    ok = validate_edited_action(
+        pending_interrupt,
+        {"name": "admin_reply_comment", "args": {"comment_id": 42, "content": "润色后的回复"}},
+    )
+    assert ok == {
+        "name": "admin_reply_comment",
+        "args": {"comment_id": 42, "content": "润色后的回复"},
+    }
+
+    # Swapping tool name is rejected.
+    with pytest.raises(InvalidEditActionError):
+        validate_edited_action(
+            pending_interrupt,
+            {"name": "admin_delete_records", "args": {"resource": "article", "ids": [1]}},
+        )
+
+    # Mutating locked target ID is rejected.
+    with pytest.raises(InvalidEditActionError):
+        validate_edited_action(
+            pending_interrupt,
+            {"name": "admin_reply_comment", "args": {"comment_id": 99, "content": "改目标"}},
+        )
+
+    # Injecting a new locked authority field is rejected.
+    with pytest.raises(InvalidEditActionError):
+        validate_edited_action(
+            pending_interrupt,
+            {
+                "name": "admin_reply_comment",
+                "args": {"comment_id": 42, "content": "注入角色", "role": "admin"},
+            },
+        )
+
+
+def test_l5_redaction_strips_saudade_oauth_tokens() -> None:
+    from agent.v2.redaction import redact_with_report
+
+    sample = (
+        "leaked access saudade_oa_eyJ0eXAiOiJhY2Nlc3MifQ.abcdef1234567890 "
+        "and refresh saudade_or_eyJ0eXAiOiJyZWZyZXNoIn0.fedcba0987654321"
+    )
+    report = redact_with_report(sample)
+    assert "saudade_oa_" not in report.text
+    assert "saudade_or_" not in report.text
+    assert report.count >= 2
+    assert "saudade_oauth" in report.rules

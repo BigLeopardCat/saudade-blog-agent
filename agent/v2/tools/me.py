@@ -223,7 +223,7 @@ async def _grant_fishing_bait(
     uid = ctx.uid if ctx and ctx.uid else 0
     if uid <= 0:
         return "只有已登录账号才能领取鱼饵哦（访客模式鱼饵仅在本地生效）。", {}
-    secret = settings.agent_assertion_secret.strip()
+    secret = settings.run_settle_secret.strip()
     if not secret:
         return "鱼饵发放通道尚未配置内部签名密钥，暂时无法发放。", {}
 

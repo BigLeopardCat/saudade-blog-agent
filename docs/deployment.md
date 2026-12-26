@@ -108,7 +108,7 @@ sudoedit /etc/saudade/agent-runtime.env
 必须填写当前供应商凭据、数据库密码、自己的公开来源及两个签名密钥。用 `openssl rand -hex 32` 分别生成独立随机密钥：
 
 - `AGENT_ASSERTION_SECRET`：Rust 与 Agent 一致，用于宿主身份断言。
-- `AGENT_CONFIRM_SECRET`：仅 Agent 持有，用于人工确认。
+- `RUN_SETTLE_SECRET`：双端共享的独立随机密钥，专用于 Agent → Rust 的 `/api/v1/internal/runs/{id}/settle` 与 `/fishing/grant-bait` HMAC 签名，禁止复用 `AGENT_ASSERTION_SECRET`。
 - Rust 的登录 `JWT_SECRET`、工具委托 `BLOG_DELEGATION_SECRET` 不放进 Agent。
 
 正式版的 DeepSeek 配置使用 `AGENT_REASONING_EFFORT=low`，兼顾工具选择、规则读取和确认阶段的准确性；`none` 显式关闭推理。替换为不支持推理档位的端点时使用 `none`，并重新验证任务质量与时延。

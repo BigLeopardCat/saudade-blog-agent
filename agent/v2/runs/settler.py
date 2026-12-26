@@ -23,7 +23,7 @@ _RETRY_DELAYS_S = (0.2, 0.5, 1.0)
 
 
 def _settlement_secret() -> str:
-    return settings.agent_assertion_secret.strip()
+    return settings.run_settle_secret.strip()
 
 
 def sign_internal_body(

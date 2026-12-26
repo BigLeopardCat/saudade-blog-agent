@@ -116,6 +116,11 @@ _SECRET_RULES: tuple[_RuleSpec, ...] = (
         _token("jwt"),
     ),
     (
+        "saudade_oauth",
+        re.compile(r"\bsaudade_(?:oa|or)_[A-Za-z0-9._-]{16,}\b"),
+        _token("bearer"),
+    ),
+    (
         "provider_key",
         re.compile(
             r"\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|"
@@ -282,6 +287,7 @@ _STRUCTURED_SECRET_FIELDS = frozenset(
         "secret_key",
         "jwt_secret",
         "agent_assertion_secret",
+        "run_settle_secret",
         "agent_confirm_secret",
         "blog_delegation_secret",
     }

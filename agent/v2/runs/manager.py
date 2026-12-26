@@ -30,6 +30,7 @@ from agent.v2.runs.models import (
     ActiveRunConflictError,
     ActorKind,
     CreateRunRequest,
+    InvalidEditActionError,
     MessagePart,
     MultitaskStrategy,
     ResumeRunRequest,
@@ -53,6 +54,82 @@ logger = logging.getLogger(__name__)
 _TOKEN_FLUSH_CHARS = 24
 _TOKEN_FLUSH_INTERVAL_S = 0.08
 _SUBSCRIBER_QUEUE_MAX = 2048
+
+# Target/authority fields locked against tampering during HITL `edit` resume decisions.
+_LOCKED_EDIT_FIELDS: frozenset[str] = frozenset({
+    "ids",
+    "id",
+    "user_id",
+    "article_id",
+    "article_ids",
+    "comment_id",
+    "target_id",
+    "todo_id",
+    "folder_id",
+    "image_id",
+    "image_ids",
+    "schedule_id",
+    "device_id",
+    "resource",
+    "action",
+    "role",
+    "command_type",
+    "pin",
+    "state",
+    "storage",
+    "duration_hours",
+})
+
+
+def _extract_first_pending_action(raw_interrupt: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_interrupt, dict):
+        return None
+    for key in ("action_requests", "items"):
+        seq = raw_interrupt.get(key)
+        if isinstance(seq, list) and seq and isinstance(seq[0], dict):
+            item = seq[0]
+            name = str(item.get("name") or item.get("tool") or "").strip()
+            args = item.get("args")
+            if name and isinstance(args, dict):
+                return {"name": name, "args": args}
+    return None
+
+
+def validate_edited_action(raw_interrupt: Any, edited_action: Any) -> dict[str, Any]:
+    """Ensure HITL `edit` preserves the pending tool name and all locked target/authority args."""
+    if not isinstance(edited_action, dict):
+        raise InvalidEditActionError("edit 决策必须提供合法的 edited_action 对象。")
+    pending = _extract_first_pending_action(raw_interrupt)
+    if pending is None:
+        raise InvalidEditActionError("当前挂起中断缺少可校验的原始待审批动作，拒绝 edit。")
+    new_name = str(edited_action.get("name") or "").strip()
+    if new_name != pending["name"]:
+        raise InvalidEditActionError("edit 决策不允许更改待审批工具名称。")
+    new_args = edited_action.get("args")
+    if not isinstance(new_args, dict):
+        raise InvalidEditActionError("edit 决策的 args 必须为对象。")
+    orig_args: dict[str, Any] = pending["args"]
+    for key in _LOCKED_EDIT_FIELDS:
+        if key in orig_args and new_args.get(key) != orig_args[key]:
+            raise InvalidEditActionError(f"edit 决策不允许修改锁定目标字段 `{key}`。")
+        if key not in orig_args and key in new_args:
+            raise InvalidEditActionError(f"edit 决策不允许注入锁定字段 `{key}`。")
+    return {"name": new_name, "args": dict(new_args)}
+
+
+async def _load_pending_interrupt(graph: Any, thread_id: str) -> Any:
+    aget_state = getattr(graph, "aget_state", None)
+    if not callable(aget_state):
+        return None
+    try:
+        snapshot = await aget_state(_build_run_config(thread_id))
+        for task in getattr(snapshot, "tasks", None) or ():
+            interrupts = getattr(task, "interrupts", None) or ()
+            if interrupts:
+                return getattr(interrupts[0], "value", None)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 class RunSettler(Protocol):
@@ -638,6 +715,13 @@ class RunManager:
         active = await self.store.get_active_run(parent.thread_id)
         if active is not None:
             raise ActiveRunConflictError(parent.thread_id, active.run_id)
+        graph = self._graph_builder(caller)
+        raw_interrupt = await _load_pending_interrupt(graph, parent.thread_id)
+        validated_edit: dict[str, Any] | None = None
+        if req.decision == "edit":
+            validated_edit = validate_edited_action(raw_interrupt, req.edited_action)
+        action_count = count_interrupt_actions(raw_interrupt) if raw_interrupt is not None else 1
+
         slot_lease = self._acquire_slot()
         claimed = False
         try:
@@ -658,26 +742,11 @@ class RunManager:
             if slot_lease is not None:
                 slot_lease.release()
             raise
-        action_count = 1
-        graph = self._graph_builder(caller)
-        aget_state = getattr(graph, "aget_state", None)
-        if callable(aget_state):
-            try:
-                snapshot = await aget_state(_build_run_config(parent.thread_id))
-                tasks = getattr(snapshot, "tasks", None) or ()
-                for task in tasks:
-                    interrupts = getattr(task, "interrupts", None) or ()
-                    if interrupts:
-                        raw_val = getattr(interrupts[0], "value", None)
-                        action_count = count_interrupt_actions(raw_val)
-                        break
-            except Exception:  # noqa: BLE001
-                action_count = 1
         resume_cmd = build_hitl_resume_command(
             req.decision,
             count=action_count,
             feedback=req.feedback or "",
-            edited_action=req.edited_action,
+            edited_action=validated_edit,
         )
         self._spawn_run_task(
             stored,

@@ -400,6 +400,7 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
     assert prm["resource"] == "http://testserver/mcp"
     asm = tc.get("/.well-known/oauth-authorization-server").json()
     assert asm["authorization_endpoint"] == "http://testserver/mcp/oauth/authorize"
+    assert asm["token_endpoint_auth_methods_supported"] == ["none"]
 
     # Dynamic Client Registration with allowlisted host.
     redirect_uri = "https://vertexaisearch.cloud.google.com/oauth-redirect"
@@ -412,6 +413,7 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
         },
     )
     assert reg.status_code == 201
+    assert "client_secret" not in reg.json()
     client_id = reg.json()["client_id"]
 
     verifier = "test-pkce-verifier-string-0123456789abcdef"
@@ -512,6 +514,56 @@ def test_mcp_oauth21_discovery_pkce_and_revocation(monkeypatch: pytest.MonkeyPat
         ).status_code
         == 401
     )
+
+
+def test_h1_l5_mcp_oauth21_public_client_and_scope_enforcement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_servers.blog.oauth import reset_oauth_state, verify_oauth_access_token
+
+    reset_oauth_state()
+    app = FastAPI()
+    app.include_router(mcp_oauth_router)
+    tc = TestClient(app)
+    monkeypatch.setattr(settings, "mcp_blog_api_token", "owner_master_secret_123")
+    monkeypatch.setattr(settings, "mcp_oauth_signing_secret", "oauth_signing_secret_32_bytes_ok!")
+    redirect_uri = "https://vertexaisearch.cloud.google.com/oauth-redirect"
+
+    # Confidential client auth methods are rejected (no unverified deterministic client_secret).
+    bad_auth = tc.post(
+        "/mcp/oauth/register",
+        json={
+            "client_name": "BadClient",
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "client_secret_post",
+        },
+    )
+    assert bad_auth.status_code == 400 and "client_secret" not in bad_auth.json()
+
+    # Unsupported scopes are rejected on /authorize and verify_oauth_access_token.
+    reg = tc.post(
+        "/mcp/oauth/register",
+        json={
+            "client_name": "Gemini",
+            "redirect_uris": [redirect_uri],
+            "token_endpoint_auth_method": "none",
+        },
+    )
+    cid = reg.json()["client_id"]
+    bad_scope = tc.get(
+        "/mcp/oauth/authorize",
+        params={
+            "response_type": "code",
+            "client_id": cid,
+            "redirect_uri": redirect_uri,
+            "state": "st_bad",
+            "scope": "blog:superadmin",
+            "code_challenge": "abc123",
+            "code_challenge_method": "S256",
+        },
+    )
+    assert bad_scope.status_code == 400
+    assert not verify_oauth_access_token("saudade_oa_bad", required_scope="blog:admin")
 
 
 def test_mcp_oauth21_rejects_bad_redirect_pkce_csrf_and_brute_force(

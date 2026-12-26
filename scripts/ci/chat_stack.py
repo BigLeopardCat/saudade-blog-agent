@@ -946,6 +946,7 @@ def run(args: argparse.Namespace) -> None:
             if k in os.environ
         }
         assertion_secret = secrets.token_urlsafe(32)
+        run_settle_secret = secrets.token_urlsafe(32)
         rag_webhook_secret = secrets.token_urlsafe(32)
         mcp_mint_secret = secrets.token_urlsafe(32)
         internal_message_secret = secrets.token_urlsafe(32)
@@ -959,6 +960,7 @@ def run(args: argparse.Namespace) -> None:
             "BLOG_PORT": str(RUST_PORT),
             "JWT_SECRET": jwt_secret,
             "AGENT_ASSERTION_SECRET": assertion_secret,
+            "RUN_SETTLE_SECRET": run_settle_secret,
             "RAG_WEBHOOK_SECRET": rag_webhook_secret,
             "MCP_MINT_SECRET": mcp_mint_secret,
             "INTERNAL_MESSAGE_SECRET": internal_message_secret,
@@ -980,6 +982,7 @@ def run(args: argparse.Namespace) -> None:
             "OPENAI_BASE_URL": f"http://127.0.0.1:{provider.server_port}/v1",
             "LLM_ENABLE_THINKING": "false",
             "AGENT_ASSERTION_SECRET": assertion_secret,
+            "RUN_SETTLE_SECRET": run_settle_secret,
             "RAG_WEBHOOK_SECRET": rag_webhook_secret,
             "MCP_MINT_SECRET": mcp_mint_secret,
             "INTERNAL_MESSAGE_SECRET": internal_message_secret,

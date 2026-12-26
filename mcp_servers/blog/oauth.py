@@ -43,6 +43,7 @@ _DCR_MAX_PER_IP = 10
 _TOKEN_FAIL_WINDOW_S = 300.0
 _TOKEN_FAIL_MAX = 20
 _CSRF_COOKIE_NAME = "mcp_oauth_csrf"
+_SUPPORTED_SCOPES: frozenset[str] = frozenset({"blog:admin"})
 
 
 @dataclass
@@ -194,11 +195,19 @@ def _verify_signed_token(token: str, *, prefix: str, secret: str) -> dict[str, A
     return claims
 
 
-def verify_oauth_access_token(token: str, *, secret: str | None = None) -> bool:
-    """Return True if `token` is a valid, unexpired OAuth access token for the Blog MCP API."""
+def verify_oauth_access_token(
+    token: str,
+    *,
+    secret: str | None = None,
+    required_scope: str = "blog:admin",
+) -> bool:
+    """Return True if `token` is a valid, unexpired OAuth access token with required scope."""
     key = (secret if secret is not None else _signing_secret()).strip()
     claims = _verify_signed_token(token, prefix="saudade_oa_", secret=key)
-    return claims is not None and claims.get("typ") == "access"
+    if claims is None or claims.get("typ") != "access":
+        return False
+    scope = str(claims.get("scp") or "").strip()
+    return scope == required_scope and scope in _SUPPORTED_SCOPES
 
 
 def _allowed_redirect_hosts() -> set[str]:
@@ -457,12 +466,8 @@ async def oauth_authorization_server(request: Request) -> JSONResponse:
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
-            "token_endpoint_auth_methods_supported": [
-                "none",
-                "client_secret_post",
-                "client_secret_basic",
-            ],
-            "scopes_supported": ["blog:admin"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": sorted(_SUPPORTED_SCOPES),
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -471,7 +476,6 @@ async def oauth_authorization_server(request: Request) -> JSONResponse:
 @mcp_oauth_router.post("/mcp/oauth/register")
 async def oauth_register(request: Request) -> JSONResponse:
     """RFC 7591 Dynamic Client Registration for MCP OAuth clients."""
-    signing = _signing_secret()
     if not _oauth_enabled():
         return JSONResponse(status_code=503, content={"error": "server_error"})
     ip = _client_ip(request)
@@ -495,7 +499,9 @@ async def oauth_register(request: Request) -> JSONResponse:
         return JSONResponse(status_code=400, content={"error": "invalid_redirect_uri"})
 
     client_name = str(body.get("client_name") or "mcp-client")[:80]
-    auth_method = str(body.get("token_endpoint_auth_method") or "none")
+    auth_method = str(body.get("token_endpoint_auth_method") or "none").strip()
+    if auth_method != "none":
+        return JSONResponse(status_code=400, content={"error": "invalid_client_metadata"})
     client_id = f"mcp_{secrets.token_hex(12)}"
     while len(_REGISTERED_CLIENTS) >= _MAX_REGISTERED_CLIENTS:
         if not _evict_unverified_client():
@@ -508,13 +514,8 @@ async def oauth_register(request: Request) -> JSONResponse:
         "redirect_uris": uris,
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
-        "token_endpoint_auth_method": auth_method,
+        "token_endpoint_auth_method": "none",
     }
-    if auth_method != "none":
-        resp["client_secret"] = _b64u_encode(
-            hmac.new(signing.encode("utf-8"), client_id.encode("ascii"), hashlib.sha256).digest()
-        )
-        resp["client_secret_expires_at"] = 0
     return JSONResponse(status_code=201, content=resp, headers={"Cache-Control": "no-store"})
 
 
@@ -534,6 +535,7 @@ async def oauth_authorize_get(request: Request) -> HTMLResponse:
 
     if (
         response_type != "code"
+        or scope not in _SUPPORTED_SCOPES
         or not _is_registered_redirect(client_id, redirect_uri)
         or not code_challenge
         or code_challenge_method.upper() != "S256"
@@ -574,7 +576,8 @@ async def oauth_authorize_post(request: Request) -> HTMLResponse | RedirectRespo
     if not _verify_csrf_and_origin(request, csrf_token):
         return HTMLResponse("无效的授权请求来源或 CSRF 校验失败。", status_code=403)
     if (
-        not _is_registered_redirect(client_id, redirect_uri)
+        scope not in _SUPPORTED_SCOPES
+        or not _is_registered_redirect(client_id, redirect_uri)
         or not code_challenge
         or code_challenge_method.upper() != "S256"
     ):
@@ -685,8 +688,10 @@ def _handle_refresh_grant(request: Request, params: dict[str, str], signing: str
     req_cid = params.get("client_id", "").strip() or _extract_basic_client_id(request)
     if req_cid and cid and req_cid != cid:
         return JSONResponse(status_code=400, content={"error": "invalid_client"})
+    scope = str(claims.get("scp") or "").strip()
+    if scope not in _SUPPORTED_SCOPES:
+        return JSONResponse(status_code=400, content={"error": "invalid_scope"})
     _REVOKED_REFRESH_JTIS[jti] = float(claims.get("exp") or (time.time() + _REFRESH_TTL_S))
-    scope = str(claims.get("scp") or "blog:admin")
     return JSONResponse(
         content=_issue_token_pair(cid or "mcp-client", scope, signing),
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},

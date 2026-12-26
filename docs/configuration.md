@@ -16,7 +16,7 @@
 | 参数组 | 关键字段 | 条件与详细入口 |
 | --- | --- | --- |
 | 模型 | `LLM_PROVIDER`、对应前缀的 `*_API_KEY/MODEL/BASE_URL` | 只使用选定供应商，端点须匹配密钥；支持值见 Settings |
-| 身份与确认 | `AGENT_ASSERTION_SECRET`、`AGENT_CONFIRM_SECRET` | 前者与宿主一致，后者只由 Agent 持有；[身份与写入](identity-and-permissions.md) |
+| 身份与结算 | `AGENT_ASSERTION_SECRET`、`RUN_SETTLE_SECRET` | 分别用于服务间身份断言与 Run 结算/内网回调 HMAC 验签，必须独立生成随机密钥；[身份与写入](identity-and-permissions.md) |
 | 业务地址 | `BLOG_API_BASE`、`BLOG_INTERNAL_API_BASE`、`AGENT_ADMIN_BASE` | 公开导航来源与私网传输分开 |
 | 持久状态 | `CHECKPOINT_DSN`、`CHECKPOINT_FORBID_DB` | 专用 Agent PostgreSQL；[安装](deployment.md#2-建立独立-agent-数据库) |
 | 输入与任务 | `AGENT_CONTEXT_TOKENS`、`AGENT_INPUT_TOKENS`、`AGENT_TASK_*`、`AGENT_MODEL_CALLS`、`AGENT_TOOL_CALLS` | 窗口与任务边界见 [ADR-0040](adr/adr-0040-v2-architecture.md) |

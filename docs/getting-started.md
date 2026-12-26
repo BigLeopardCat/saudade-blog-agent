@@ -28,7 +28,7 @@ cp .env.example .env
 
 1. 选择 `LLM_PROVIDER` 并填写对应前缀的密钥、端点和模型；端点须匹配密钥套餐。
 2. 设置本站 `BLOG_API_BASE` 和 Agent 可访问的 `AGENT_ADMIN_BASE`。容器私网覆盖使用 `BLOG_INTERNAL_API_BASE`，公开来源仍保留给导航。
-3. Rust 与 Agent 配置相同 `AGENT_ASSERTION_SECRET`；Agent 另配独立 `AGENT_CONFIRM_SECRET`。不复制宿主登录或工具委托签名密钥。
+3. Rust 与 Agent 配置相同 `AGENT_ASSERTION_SECRET`（身份断言）与独立 `RUN_SETTLE_SECRET`（运行结算与内网鱼饵回调 HMAC）。不复制宿主登录或工具委托签名密钥。
 4. 持久会话、确认及暂停恢复需要专用 Agent PostgreSQL 的 `CHECKPOINT_DSN`，不能使用博客业务库。数据库权限见[部署](deployment.md#2-建立独立-agent-数据库)。
 5. 核对实际模型窗口与任务预算；embedding、设备和调度先保持关闭，再按需接入。
 

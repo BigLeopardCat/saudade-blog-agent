@@ -174,3 +174,7 @@ class RunNotFoundError(RunStoreError):
 
 class StaleProposalError(RunStoreError):
     """Raised when HITL resume targets an expired, resolved, or mismatched proposal."""
+
+
+class InvalidEditActionError(RunStoreError):
+    """Raised when an HITL `edit` payload tries to swap tools or tamper with locked targets."""

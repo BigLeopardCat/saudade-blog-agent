@@ -16,6 +16,7 @@ from agent.v2.runs.manager import RunManager
 from agent.v2.runs.models import (
     ActiveRunConflictError,
     CreateRunRequest,
+    InvalidEditActionError,
     ResumeRunRequest,
     RewindThreadRequest,
     RunEventRecord,
@@ -186,6 +187,8 @@ async def resume_run(
         resumed = await manager.resume_run(run_id, scoped_caller, body)
     except RunNotFoundError:
         raise HTTPException(status_code=404, detail="未找到对应的 run") from None
+    except InvalidEditActionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     except StaleProposalError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except ActiveRunConflictError as exc:
