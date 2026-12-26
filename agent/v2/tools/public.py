@@ -328,12 +328,12 @@ def _describe_available_routes(*, is_admin: bool, iot_enabled: bool) -> str:
             "/dashboard/notes/newnote（新建文章）",
             "/dashboard/notes/allcategorize（分类管理）",
             "/dashboard/notes/alltags（标签管理）",
-            "/dashboard/comments（评论审核）",
+            "/dashboard/comments（说说管理）",
             "/dashboard/albums（相册管理）",
-            "/dashboard/users（用户与额度管理）",
+            "/dashboard/users（用户、评论审核与额度管理）",
             "/dashboard/support（客服工单工作台）",
             "/dashboard/announcement（公告管理）",
-            "/dashboard/usercontrol（账号权限）",
+            "/dashboard/usercontrol（站点设置与 R2 存储）",
         ])
     return "、".join(routes)
 
@@ -600,15 +600,15 @@ def _format_faq_topics(rows: list[dict[str, Any]]) -> str:
 
 
 _DEFAULT_TOUR_MANIFEST: dict[str, Any] = {
-    "manifestVersion": "2026.12.25",
+    "manifestVersion": "2026.12.26",
     "whatsNew": {
-        "version": "2026.12.25-tour-fishing",
+        "version": "2026.12.26-dredge-tour",
         "tourId": "whats-new-latest",
         "audience": ["visitor", "user", "admin"],
-        "title": "泠月喵互动导览 & 钓鱼抢鱼上线啦！",
+        "title": "泠月喵互动导览 & 同心环钓鱼升级啦！",
         "summary": (
-            "新增交互式聚光灯导览、钓鱼抢鱼小游戏（方向键 QTE + 螃蟹复仇 + 全站排行）"
-            "与帮助中心私密通知。"
+            "新增交互式聚光灯导览、渔帆暗涌式 3–5 环同心圆盘钓鱼"
+            "（螃蟹复仇 + 可点开鱼篓/猫顺走面板 + 全站三榜）与帮助中心私密通知。"
         ),
     },
     "tours": [
@@ -616,25 +616,31 @@ _DEFAULT_TOUR_MANIFEST: dict[str, Any] = {
             "id": "onboarding-visitor",
             "audience": ["visitor", "user", "admin"],
             "title": "30 秒逛遍博客",
-            "summary": "认识导航栏、全站搜索、昼夜主题、泠月喵助手、钓鱼小游戏与帮助中心。",
+            "summary": "认识导航栏、全站搜索、昼夜主题、泠月喵助手、同心环钓鱼与帮助中心。",
         },
         {
             "id": "onboarding-user",
             "audience": ["user", "admin"],
-            "title": "登录用户与助手进阶",
-            "summary": "个人中心未读红点、私密通知、助手交互能力、钓鱼全站排行与工单中心。",
+            "title": "登录用户与个人中心",
+            "summary": (
+                "介绍个人中心六大面板（设置/收藏/私密通知/站内信/对话额度）、"
+                "管理员双击头像进后台、助手进阶与工单中心。"
+            ),
         },
         {
             "id": "onboarding-admin",
             "audience": ["admin"],
-            "title": "管理后台与运营速览",
-            "summary": "二级自适应后台侧栏、数据报表、客服工单审批台与站长级泠月喵能力。",
+            "title": "管理后台全功能速览",
+            "summary": (
+                "覆盖后台自适应侧栏、文章/图库/AI生图、数据报表、客服工单审批、"
+                "用户审核、双击头像快捷入口与站长级泠月喵。"
+            ),
         },
         {
             "id": "whats-new-latest",
             "audience": ["visitor", "user", "admin"],
             "title": "最新功能巡览",
-            "summary": "高亮展示本次上新的钓鱼抢鱼、交互式导览与帮助中心私密通知升级。",
+            "summary": "高亮展示升级后的同心环钓鱼抢鱼、交互式导览与帮助中心私密通知升级。",
         },
         {
             "id": "task-uc-notices",

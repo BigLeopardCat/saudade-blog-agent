@@ -848,7 +848,7 @@ async def test_article_patch_ops_suite_policy_prompts_and_injection_guard() -> N
 
     # 6. Built-in MCP Prompts.
     plist = await mcp.handle_rpc({"jsonrpc": "2.0", "id": 7, "method": "prompts/list"})
-    assert plist is not None and len(plist["result"]["prompts"]) == 5
+    assert plist is not None and len(plist["result"]["prompts"]) == 6
     pget = await mcp.handle_rpc(
         {
             "jsonrpc": "2.0",
@@ -1224,3 +1224,117 @@ async def test_mcp_oauth_refresh_revocation_persists_in_pg_and_fails_closed(
         )
         assert r_outage.status_code == 503
     oauth_mod.reset_oauth_state()
+
+
+@pytest.mark.anyio
+async def test_admin_reports_support_r2_announcement_patch_and_mcp_extensions() -> None:
+    from agent.v2.policy import build_proposal
+
+    seen: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        seen.append((request.method, request.url.path, body))
+        if request.method == "GET" and request.url.path == "/api/v1/admin/stats/support":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "total_cases": 14,
+                        "waiting_staff": 3,
+                        "waiting_user": 1,
+                        "resolved": 10,
+                        "cases_7d": 5,
+                        "cases_30d": 14,
+                        "avg_rating": 4.8,
+                    }
+                },
+            )
+        if request.method == "GET" and request.url.path == "/api/v1/admin/images/r2":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "enabled": True,
+                        "configured": True,
+                        "credentials": True,
+                        "bucket": "blog-assets",
+                        "usedBytes": 1073741824,
+                        "limitBytes": 10737418240,
+                    }
+                },
+            )
+        if request.method == "PATCH" and request.url.path == "/api/v1/admin/announcements/7":
+            assert request.headers.get("idempotency-key")
+            return httpx.Response(
+                200,
+                json={"data": {"id": 7, "title": "维护更新", "pinned": True}},
+            )
+        return httpx.Response(200, json={"data": {}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(_handler))
+    tools = {t.name: t for t in tools_for_role(Role.ADMIN, client=client)}
+    cfg: RunnableConfig = {"configurable": {"delegation_token": "tok_admin", "uid": 1}}
+
+    sup_out = await tools["admin_report"].ainvoke({"kind": "support"}, config=cfg)
+    assert "14" in sup_out and "待客服 3" in sup_out and "4.8" in sup_out
+
+    r2_out = await tools["admin_report"].ainvoke({"kind": "r2"}, config=cfg)
+    assert "blog-assets" in r2_out and "1.00 GiB / 10.00 GiB" in r2_out
+
+    patch_out = await tools["admin_publish_announcement"].ainvoke(
+        {
+            "announcement_id": 7,
+            "title": "维护更新",
+            "content": "今晚升级完成",
+            "pinned": True,
+        },
+        config=cfg,
+    )
+    assert "已更新全站公告 #7" in patch_out
+    assert any(
+        m == "PATCH"
+        and p == "/api/v1/admin/announcements/7"
+        and b == {"title": "维护更新", "content": "今晚升级完成", "pinned": True}
+        for m, p, b in seen
+    )
+
+    proposal = build_proposal(
+        [
+            {
+                "id": "call_1",
+                "name": "admin_publish_announcement",
+                "args": {"announcement_id": 7, "title": "维护更新", "content": "今晚升级完成"},
+            }
+        ]
+    )
+    assert proposal.title == "请确认：更新全站公告"
+    assert any(
+        f["label"] == "公告编号" and f["value"] == "公告 #7" for f in proposal.items[0].fields
+    )
+
+    # BlogMcpServer should surface dynamic extension_catalog text in tool descriptions.
+    mcp = BlogMcpServer(
+        client=client,
+        token_provider=DelegationTokenProvider(static_token="tok_admin"),
+        policy="full",
+        allow_destructive=True,
+        semantic_search=lambda _q, _k: [],
+        extension_catalog="custom_ops_topic(运维专项)",
+    )
+    listed = await mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert listed is not None
+    by_name = {t["name"]: t for t in listed["result"]["tools"]}
+    assert "custom_ops_topic(运维专项)" in by_name["browse_site"]["description"]
+    pesc = await mcp.handle_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "prompts/get",
+            "params": {"name": "escalation_triage", "arguments": {}},
+        }
+    )
+    assert pesc is not None
+    esc_text = pesc["result"]["messages"][0]["content"]["text"]
+    assert "ops_list_escalations" in esc_text and "pretriage.quota_adjust" in esc_text
+    await client.aclose()

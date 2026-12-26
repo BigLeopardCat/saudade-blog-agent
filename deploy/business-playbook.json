@@ -1,6 +1,17 @@
 {
-  "version": "2026.12.25",
+  "version": "2026.12.26",
   "entries": [
+    {
+      "id": "self-capabilities",
+      "domain": "general",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["你能做什么", "你会什么", "你有什么功能", "能力", "自我介绍", "你能帮我做什么", "泠月喵能干嘛"],
+      "summary": "泠月喵是博客站内 AI 助手，按访客/登录用户/管理员角色提供分级检索、导览、业务代办与运营能力。",
+      "answer": "访客：搜文章、精读章节、查站点动态/FAQ、切昼夜主题/特效、跳页面、玩同心环钓鱼、开聚光灯导览；登录用户额外支持：查收藏/站内信/通知、申请重置额度、讨鱼饵、办客服工单与异步发起站长协作审批；管理员额外支持：写改文章、相册与 AI 生图、审核评论/额度/工单、看流量/工单/R2 报表、定时任务、IoT 硬件与跨会话运营记忆。",
+      "agent_sop": "按当前对话者角色如实分点介绍对应权限范围内的能力（勿向访客泄露管理员专属后台细节），并顺带询问对方想先体验哪一项或开启新手导览。",
+      "tour_id": "onboarding-visitor",
+      "related_route": "/"
+    },
     {
       "id": "site-navigation",
       "domain": "general",
@@ -71,12 +82,45 @@
       "id": "fishing-game",
       "domain": "fun",
       "audience": ["visitor", "user", "admin"],
-      "triggers": ["钓鱼", "鱼饵", "螃蟹", "排行榜", "鱼篓", "小游戏", "抢鱼", "空军"],
-      "summary": "看板娘侧栏鱼钩可启动「陪泠月喵钓鱼抢鱼」，含 QTE、螃蟹复仇、图鉴与三榜。",
-      "answer": "点看板娘侧栏鱼钩图标（或让泠月喵直接打开）即可垂钓：咬钩后按方向键+空格提竿，泠月喵会飞扑抢鱼（10% 失手进你鱼篓），钓到大螃蟹会夹哭她甩回 0–3 条私房鱼；登录玩家每日刷新 20 鱼饵（上限 25）并参与全站三榜。",
+      "triggers": ["钓鱼", "鱼饵", "螃蟹", "排行榜", "鱼篓", "小游戏", "抢鱼", "空军", "圆环", "同心圆", "猫顺走"],
+      "summary": "看板娘侧栏鱼钩可启动《渔帆暗涌》式 3–5 环同心圆盘钓鱼抢鱼，含螃蟹复仇、鱼篓/猫顺走面板与三榜。",
+      "answer": "点看板娘侧栏鱼钩图标（或让泠月喵打开）即可垂钓：咬钩后进入 3–5 环同心圆盘，点击或按空格在指针落入绿色/金色区时停下逐环向内收竿（失误会退环）；上钩后泠月喵会飞扑抢鱼（10% 失手进你鱼篓），钓到大螃蟹会夹哭她甩回 0–3 条私房鱼。顶部「我的鱼篓」「猫顺走」均可点击展开详情；登录玩家每日刷新 20 鱼饵（上限 25）并参与全站三榜。",
       "agent_sop": "用户想玩时调 page_action(action='fishing', target='open')；查战绩调 my_activity(kind='fishing')；向你撒娇讨鱼饵时可自主决定是否调 my_action(action='grant_fishing_bait', ids=[1~25]) 赏赐。",
       "tour_id": "whats-new-latest",
       "related_route": "/"
+    },
+    {
+      "id": "async-escalation",
+      "domain": "support",
+      "audience": ["user", "admin"],
+      "triggers": ["转站长", "找站长", "站长审批", "异步协作", "人工审批", "申请特批", "升级运营", "协作申请"],
+      "summary": "需站长/运营官审批的请求可非阻塞异步发起协作申请，审批结果将自动推送通知并回写下轮对话。",
+      "answer": "遇到超出助手自助范围、需要站长或运营官拍板的请求（如额度特批、账号解禁申诉、文章纠错等），登录用户可直接让泠月喵发起异步运营协作申请；申请不阻塞当前聊天，符合低风险白名单的额度请求可由 0-Token 预审守护自动核准，其余待站长审批后自动发站内通知并在下一轮对话回执。",
+      "agent_sop": "已登录常规用户提出需站长审批的事项时调 request_operator_decision(category=..., subject=..., body=...)；仅咨询 FAQ 或常规故障排查优先用 browse_site(resource='faq') 与 my_support。",
+      "tour_id": "task-submit-ticket",
+      "related_route": "/support"
+    },
+    {
+      "id": "talks-and-guestbook",
+      "domain": "community",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["说说", "碎碎念", "留言板", "河灯", "放河灯", "留言审核", "发言限流"],
+      "summary": "站点提供博主「说说」（/talk）与互动「河灯留言板」（/guestbook），留言受内容审核与频次风控保护。",
+      "answer": "「说说」（/talk）展示博主的日常动态；「河灯留言板」（/guestbook）支持访客/登录用户许愿放河灯，新留言按站点审核策略进入公开展示或待审队列，高频连续发言会触发防刷限流或短时禁言。",
+      "agent_sop": "查近期说说/留言调 browse_site(resource='talks'|'guestbook')；带用户前往调 page_action(action='navigate', target='/talk'|'/guestbook')；登录用户查自己的留言状态调 my_activity(kind='guestbook')。",
+      "tour_id": "onboarding-visitor",
+      "related_route": "/guestbook"
+    },
+    {
+      "id": "iot-console",
+      "domain": "iot",
+      "audience": ["visitor", "user", "admin"],
+      "triggers": ["物联网", "IoT", "ESP32", "设备控制台", "OLED", "硬件", "传感器", "遥测"],
+      "summary": "站点集成可选物联网控制台（/device-console/），管理员可通过助手查询设备遥测、刷新 OLED 或下发硬件指令。",
+      "answer": "物联网控制台位于 /device-console/，用于查看在线硬件与传感器遥测数据；管理员在对话中可直接查询设备列表、读遥测、推送 OLED 屏显文本，硬件控制指令会弹出人工确认卡后下发。",
+      "agent_sop": "带用户打开控制台调 page_action(action='navigate', target='/device-console/')；管理员查设备或操控分别调 iot_list_devices / iot_device_telemetry / iot_oled_display / iot_send_command（硬件指令必弹确认卡）。",
+      "tour_id": "onboarding-visitor",
+      "related_route": "/device-console/"
     },
     {
       "id": "guided-tours",
@@ -126,10 +170,43 @@
       "id": "admin-moderation",
       "domain": "admin",
       "audience": ["admin"],
-      "triggers": ["评论审核", "审核评论", "额度审批", "用户管理", "冻结", "禁言", "数据板"],
-      "summary": "后台「用户管理」统一审核评论、处理额度申请与账号风控；「数据板」查看统计报表。",
+      "triggers": ["评论审核", "审核评论", "额度审批", "用户管理", "冻结", "禁言", "数据板", "工单报表"],
+      "summary": "后台「用户管理」统一审核评论、处理额度申请与账号风控；「数据板」查看流量与工单统计报表。",
       "answer": "在 /dashboard「用户管理」可审核待审评论、批复对话额度重置申请及调整账号状态；「数据板」汇总阅读趋势、互动与工单报表。",
-      "agent_sop": "常规评论审核/额度审批可调 admin_moderate；冻结/禁言/删记录等高危操作必须通过对应 Tier 2 工具弹人工确认卡，勿擅自绕过。需要熟悉后台可提供 onboarding-admin。",
+      "agent_sop": "常规评论审核/额度审批调 admin_moderate；查流量/工单/R2 报表调 admin_report(kind='notes'|'daily'|'users'|'support'|'r2')；冻结/禁言/删记录/发改公告必须通过对应 Tier 2 工具弹人工确认卡。需要熟悉后台可提供 onboarding-admin。",
+      "tour_id": "onboarding-admin",
+      "related_route": "/dashboard"
+    },
+    {
+      "id": "admin-gallery-imagegen",
+      "domain": "admin",
+      "audience": ["admin"],
+      "triggers": ["图库", "相册", "AI生图", "生成封面", "配图", "R2", "图床", "存储用量"],
+      "summary": "管理后台「相册」管理本地/R2 图库目录，并支持 AI 生图、预览入库与一键设文章封面。",
+      "answer": "在 /dashboard/albums 可管理相册文件夹、移动/收藏图片、查看 R2 图床用量，以及调用 AI 生图并预览后入库（local/r2）或设为文章封面。",
+      "agent_sop": "查图库调 admin_list(resource='gallery')，查 R2 空间调 admin_report(kind='r2')；AI 生图先用 admin_image_generation(action='options') 查可用模型，提示词明确后调 generate_image 弹确认卡，生成后用 admin_image_generation(action='accept') 入库并用 admin_manage_gallery(action='set_article_cover') 设封面。",
+      "tour_id": "onboarding-admin",
+      "related_route": "/dashboard/albums"
+    },
+    {
+      "id": "admin-schedules",
+      "domain": "admin",
+      "audience": ["admin"],
+      "triggers": ["定时任务", "日程", "cron", "自动巡检", "每周简报", "取消定时", "调度"],
+      "summary": "管理员可通过助手创建、暂停、恢复、试跑或取消持久化 Cron 定时任务（基于 DBOS 调度器）。",
+      "answer": "站点启用了持久化调度器，管理员可直接在对话中用自然语言创建每日/每周只读巡检、提醒或简报任务，结果会推送至站内通知。",
+      "agent_sop": "查看/新建/暂停/恢复/试跑定时任务调 manage_schedule；永久取消调 cancel_schedule（弹确认卡）。",
+      "tour_id": "onboarding-admin",
+      "related_route": "/dashboard"
+    },
+    {
+      "id": "admin-ops-memory-mcp",
+      "domain": "admin",
+      "audience": ["admin"],
+      "triggers": ["运营记忆", "备忘", "MCP", "Gemini", "白名单预审", "自动预审", "记住规则", "写作偏好"],
+      "summary": "站内管理员会话与外部接入的 Gemini MCP 共享 ops_memory 长期运营记忆与白名单预审规则。",
+      "answer": "站长可在站内对话或外部 Gemini MCP 中读写长期运营记忆（写作风格、跟进清单、站点事实、规则），并可通过写入 `kind='rule', key='pretriage.quota_adjust'` 的 JSON 规则启用或关闭 0-Token 额度申请自动预审。",
+      "agent_sop": "读写长期偏好/规则/备忘调 ops_memory(action='list'|'set'|'delete')；配置自动预审时提醒使用合法 JSON 如 `{\"enabled\":true,\"min_quota_used\":1,\"max_auto_per_30d\":2}`。",
       "tour_id": "onboarding-admin",
       "related_route": "/dashboard"
     }

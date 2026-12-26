@@ -27,35 +27,29 @@ DeleteResource = Literal[
 
 
 class AdminDeleteRecordsArgs(BaseModel):
-    resource: DeleteResource = Field(
-        ...,
-        description=(
-            "要永久删除的资源类型：article/talk/comment/guestbook/category/tag/"
-            "todo/announcement/gallery_folder/gallery_image。"
-        ),
-    )
-    ids: list[int] = Field(..., min_length=1, description="要删除的目标编号列表。")
+    resource: DeleteResource = Field(..., description="资源类型。")
+    ids: list[int] = Field(..., min_length=1, description="目标编号列表。")
 
 
 class AdminSanctionAccountArgs(BaseModel):
-    user_id: int = Field(..., gt=0, description="目标用户编号。")
-    action: Literal["freeze", "mute", "set_role"] = Field(
-        ..., description="高危风控与权限变更动作：freeze（冻结）/mute（禁言）/set_role（改角色）。"
-    )
-    role: str = Field(default="", description="set_role 时的目标角色（user/zako/admin）。")
-    duration_hours: int | None = Field(default=None, ge=1, description="mute 时的禁言小时数。")
+    user_id: int = Field(..., gt=0, description="用户编号。")
+    action: Literal["freeze", "mute", "set_role"] = Field(..., description="freeze/mute/set_role。")
+    role: str = Field(default="", description="目标角色（user/zako/admin）。")
+    duration_hours: int | None = Field(default=None, ge=1, description="禁言小时数。")
 
 
 class AdminPublishAnnouncementArgs(BaseModel):
-    title: str = Field(..., min_length=1, description="公告标题。")
-    content: str = Field(..., min_length=1, description="公告正文。")
+    title: str = Field(default="", description="标题（新建必填）。")
+    content: str = Field(default="", description="正文（新建必填）。")
+    announcement_id: int | None = Field(
+        default=None, gt=0, description="已有公告编号（传则更新）。"
+    )
+    pinned: bool | None = Field(default=None, description="是否置顶。")
 
 
 class AdminReplyCommentArgs(BaseModel):
-    comment_id: int = Field(..., gt=0, description="要公开回复的目标评论编号。")
-    content: str = Field(
-        ..., min_length=1, max_length=300, description="以站长身份公开发布的回复正文（≤300 字）。"
-    )
+    comment_id: int = Field(..., gt=0, description="评论编号。")
+    content: str = Field(..., min_length=1, max_length=300, description="回复正文（≤300字）。")
 
 
 async def _delete_single_id_resources(
@@ -172,11 +166,38 @@ async def _run_admin_sanction_account(
 async def _run_admin_publish_announcement(
     client: BlogV1Client,
     *,
-    title: str,
-    content: str,
+    title: str = "",
+    content: str = "",
+    announcement_id: int | None = None,
+    pinned: bool | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
-    body = {"title": title.strip(), "content": content.strip()}
+    clean_title = title.strip()
+    clean_content = content.strip()
+    if announcement_id is not None:
+        patch: dict[str, object] = {}
+        if clean_title:
+            patch["title"] = clean_title
+        if clean_content:
+            patch["content"] = clean_content
+        if pinned is not None:
+            patch["pinned"] = pinned
+        if not patch:
+            return "修改公告需至少提供 title、content 或 pinned 之一。"
+        res = await client.patch(
+            f"/api/v1/admin/announcements/{announcement_id}",
+            json_body=patch,
+            config=config,
+            idempotency_key=make_idempotency_key(
+                config, f"announcement-patch-{announcement_id}", payload=patch
+            ),
+        )
+        if not res.ok:
+            return f"修改公告 #{announcement_id} 失败：{res.error_message}"
+        return f"已更新全站公告 #{announcement_id}。"
+    if not clean_title or not clean_content:
+        return "发布新公告必须同时提供 title 和 content。"
+    body = {"title": clean_title, "content": clean_content}
     res = await client.post(
         "/api/v1/admin/announcements",
         json_body=body,
@@ -185,7 +206,7 @@ async def _run_admin_publish_announcement(
     )
     if not res.ok:
         return f"发布公告失败：{res.error_message}"
-    return f"已发布全站公告：《{title.strip()}》。"
+    return f"已发布全站公告：《{clean_title}》。"
 
 
 async def _run_admin_reply_comment(
@@ -238,12 +259,19 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
         )
 
     async def admin_publish_announcement(
-        title: str,
-        content: str,
         config: RunnableConfig,
+        title: str = "",
+        content: str = "",
+        announcement_id: int | None = None,
+        pinned: bool | None = None,
     ) -> str:
         return await _run_admin_publish_announcement(
-            client, title=title, content=content, config=config
+            client,
+            title=title,
+            content=content,
+            announcement_id=announcement_id,
+            pinned=pinned,
+            config=config,
         )
 
     async def admin_reply_comment(
@@ -274,7 +302,7 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_publish_announcement,
             name="admin_publish_announcement",
-            description="向全站公开发布站点公告（高影响，弹确认卡）。",
+            description="发布新公告，或传 announcement_id 更新已有公告/置顶（弹确认卡）。",
             args_schema=AdminPublishAnnouncementArgs,
         ),
         StructuredTool.from_function(

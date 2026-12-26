@@ -17,20 +17,15 @@ class AdminDiagnosticsArgs(BaseModel):
     """No arguments required; inspects live blog host metrics and service readiness."""
 
 
+ReportKind = Literal["users", "notes", "daily", "week", "month", "year", "support", "r2"]
+
+
 class AdminReportArgs(BaseModel):
-    kind: Literal["users", "notes", "daily", "week", "month", "year"] = Field(
+    kind: ReportKind = Field(
         default="notes",
-        description=(
-            "报表类型：users=用户活跃明细，notes=文章累计合计与排行，daily=近30天日访问趋势，"
-            "week/month/year=自然周/月/年分期报表。"
-        ),
+        description="users/notes/daily/week/month/year/support/r2。",
     )
-    limit: int = Field(
-        default=12,
-        ge=1,
-        le=26,
-        description="分期报表期数（week/month/year 时有效，默认 12）。",
-    )
+    limit: int = Field(default=12, ge=1, le=26, description="分期期数（默认 12）。")
 
 
 def _gib(raw: Any) -> float:
@@ -162,11 +157,63 @@ def _format_period_report(kind: str, data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_support_report(data: dict[str, Any]) -> str:
+    total = int(data.get("total_cases", data.get("totalCases", 0)) or 0)
+    waiting_staff = int(data.get("waiting_staff", data.get("waitingStaff", 0)) or 0)
+    waiting_user = int(data.get("waiting_user", data.get("waitingUser", 0)) or 0)
+    resolved = int(data.get("resolved_cases", data.get("resolvedCases", 0)) or 0)
+    cases_7d = int(data.get("cases_7d", data.get("cases7d", 0)) or 0)
+    cases_30d = int(data.get("cases_30d", data.get("cases30d", 0)) or 0)
+    rated = int(data.get("rated_count", data.get("ratedCount", 0)) or 0)
+    avg = data.get("avg_rating", data.get("avgRating"))
+    avg_text = f"{float(avg):.2f}★（{rated} 评）" if isinstance(avg, (int, float)) else "暂无评分"
+    lines = [
+        "**客服工单与满意度统计**",
+        f"- 总工单：{total}（待客服 {waiting_staff} / 待用户 {waiting_user} / 已解决 {resolved}）",
+        f"- 近期新增：近 7 天 {cases_7d} 单 / 近 30 天 {cases_30d} 单；平均满意度：{avg_text}",
+    ]
+    cats = data.get("category_counts", data.get("categoryCounts")) or []
+    if isinstance(cats, list) and cats:
+        cat_parts = [
+            f"{c.get('category', 'general')}={c.get('count', 0)}"
+            for c in cats[:8]
+            if isinstance(c, dict)
+        ]
+        if cat_parts:
+            lines.append("- 分类分布：" + "、".join(cat_parts))
+    return "\n".join(lines)
+
+
+def _format_r2_report(data: dict[str, Any]) -> str:
+    enabled = bool(data.get("enabled"))
+    configured = bool(data.get("configured"))
+    creds = bool(data.get("credentials"))
+    bucket = str(data.get("bucket") or "未配置")
+    prefix = str(data.get("prefix") or "")
+    used = int(data.get("usedBytes", data.get("used_bytes", 0)) or 0)
+    limit = int(data.get("limitBytes", data.get("limit_bytes", 0)) or 0)
+    err = str(data.get("listError", data.get("list_error")) or "").strip()
+    pct = (used / limit * 100.0) if limit > 0 else 0.0
+    lines = [
+        "**R2 图床存储状态与容量**",
+        f"- 状态：enabled={enabled} / configured={configured} / credentials={creds}",
+        f"- Bucket：`{bucket}`" + (f"（前缀 `{prefix}`）" if prefix else ""),
+        f"- 用量：{_gib(used):.2f} GiB / {_gib(limit):.2f} GiB（{pct:.1f}%）",
+    ]
+    if err:
+        lines.append(f"- 提示：{err}")
+    return "\n".join(lines)
+
+
 def _format_report(kind: str, data: dict[str, Any]) -> str:
     if kind == "users":
         return _format_user_report(data)
     if kind in {"notes", "daily"}:
         return _format_notes_report(data, daily_only=(kind == "daily"))
+    if kind == "support":
+        return _format_support_report(data)
+    if kind == "r2":
+        return _format_r2_report(data)
     return _format_period_report(kind, data)
 
 
@@ -181,14 +228,19 @@ def build_admin_report_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_report(
         config: RunnableConfig,
-        kind: Literal["users", "notes", "daily", "week", "month", "year"] = "notes",
+        kind: ReportKind = "notes",
         limit: int = 12,
     ) -> str:
-        res = await client.get(
-            "/api/v1/admin/reports",
-            params={"kind": kind, "limit": limit},
-            config=config,
-        )
+        if kind == "support":
+            res = await client.get("/api/v1/admin/stats/support", config=config)
+        elif kind == "r2":
+            res = await client.get("/api/v1/admin/images/r2", config=config)
+        else:
+            res = await client.get(
+                "/api/v1/admin/reports",
+                params={"kind": kind, "limit": limit},
+                config=config,
+            )
         if not res.ok:
             return f"获取后台报表失败：{res.error_message}"
         return _format_report(kind, res.data if isinstance(res.data, dict) else {})
@@ -197,19 +249,13 @@ def build_admin_report_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_diagnostics,
             name="admin_diagnostics",
-            description=(
-                "查看博客宿主服务器实时状态（CPU、负载、内存、磁盘、运行时长）与 "
-                "blog/database/agent 核心服务健康状况（只读，无需确认）。"
-            ),
+            description="查看服务器 CPU/负载/内存/磁盘与核心服务健康（只读）。",
             args_schema=AdminDiagnosticsArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_report,
             name="admin_report",
-            description=(
-                "查询博客详细运营报表：用户活跃统计与明细(users)、文章累计排行(notes)、"
-                "近30天日趋势(daily)及周/月/年分期排行(week/month/year)（只读，无需确认）。"
-            ),
+            description="查询运营报表：users/notes/daily/week/month/year/support/r2（只读）。",
             args_schema=AdminReportArgs,
         ),
     ]

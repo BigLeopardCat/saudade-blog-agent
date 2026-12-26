@@ -353,6 +353,7 @@ _TARGET_ID_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("schedule_id", "任务编号", "", ""),
     ("notification_id", "通知编号", "通知 #", ""),
     ("comment_id", "评论编号", "评论 #", ""),
+    ("announcement_id", "公告编号", "公告 #", ""),
     ("job_id", "任务编号", "任务 #", ""),
 )
 
@@ -435,6 +436,8 @@ def _build_item_presentation(
     op_label = _ACTION_LABELS.get((tool_name, action)) or (
         _TOOL_TITLES.get(tool_name) or f"外部工具（{tool_name}）"
     )
+    if tool_name == "admin_publish_announcement" and args.get("announcement_id") is not None:
+        op_label = "更新全站公告"
     if resource and tool_name in {
         "admin_moderate",
         "admin_manage_taxonomy",

@@ -175,3 +175,27 @@ def test_playbook_schema_and_tour_manifest_contract() -> None:
             assert aud == host_tours[tid], (
                 f"audience mismatch for tour {tid!r}: agent={aud}, host={host_tours[tid]}"
             )
+
+
+def test_playbook_covers_self_capabilities_dredge_fishing_and_admin_ops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "business_playbook_file", "")
+    monkeypatch.setattr(playbook_mod, "_playbook_cache", None)
+
+    cap_out = playbook_mod.search_business_playbook("你能做什么 权限边界", role=Role.VISITOR)
+    assert "self-capabilities" in cap_out
+
+    fish_out = playbook_mod.search_business_playbook("钓鱼怎么玩 轮盘 鱼篓", role=Role.VISITOR)
+    assert "fishing-game" in fish_out
+    assert "同心圆盘" in fish_out
+
+    esc_out = playbook_mod.search_business_playbook("帮我问站长 审批 异议", role=Role.USER)
+    assert "async-escalation" in esc_out
+
+    # Admin-only ops-memory & schedules entries are visible to admin and hidden from regular users.
+    user_ops = playbook_mod.search_business_playbook("ops_memory 预审白名单", role=Role.USER)
+    assert "admin-ops-memory-mcp" not in user_ops
+    admin_ops = playbook_mod.search_business_playbook("ops_memory 预审白名单", role=Role.ADMIN)
+    assert "admin-ops-memory-mcp" in admin_ops
+

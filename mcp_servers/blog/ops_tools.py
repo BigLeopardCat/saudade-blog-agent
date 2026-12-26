@@ -809,8 +809,10 @@ def build_ops_memory_tool(store: StewardStore) -> BaseTool:
         coroutine=ops_memory,
         name="ops_memory",
         description=(
-            "读写博客运营长期备忘（写作风格偏好、运营规则、跨会话跟进清单），"
-            "站内管理员与外部 MCP 共享。"
+            "读写博客运营长期备忘（写作风格偏好、运营规则、跟进清单、站点事实），"
+            "站内管理员与外部 MCP 共享；"
+            "写入 kind='rule', key='pretriage.quota_adjust' 的 JSON 可开关 0-Token 额度申请自动预审"
+            "（如 {\"enabled\":true,\"min_quota_used\":1,\"max_auto_per_30d\":2}）。"
         ),
         args_schema=OpsMemoryArgs,
     )

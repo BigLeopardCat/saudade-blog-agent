@@ -148,7 +148,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             mcp_client = BlogV1Client(timeout=30.0)
             mcp_extra = extensions.tools_for(Role.ADMIN, mcp_client)
             mcp_server = BlogMcpServer(
-                client=mcp_client, store=steward_store, extra_tools=mcp_extra
+                client=mcp_client,
+                store=steward_store,
+                extra_tools=mcp_extra,
+                extension_catalog=runtime.support_extension_catalog,
             )
             app.state.mcp_blog_server = mcp_server
             bg_tasks: list[asyncio.Task[None]] = []
