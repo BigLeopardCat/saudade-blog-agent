@@ -26,9 +26,19 @@ DeleteResource = Literal[
 ]
 
 
+_HIGH_BLAST_DELETE_CAP = 20
+_QUEUE_DELETE_CAP = 50
+_HIGH_BLAST_RESOURCES = frozenset({"article", "category", "gallery_folder"})
+
+
 class AdminDeleteRecordsArgs(BaseModel):
     resource: DeleteResource = Field(..., description="资源类型。")
-    ids: list[int] = Field(..., min_length=1, description="目标编号列表。")
+    ids: list[int] = Field(
+        ...,
+        min_length=1,
+        max_length=_QUEUE_DELETE_CAP,
+        description="目标编号列表（article/category/gallery_folder ≤20，其余 ≤50）。",
+    )
 
 
 class AdminSanctionAccountArgs(BaseModel):
@@ -89,6 +99,11 @@ async def _run_admin_delete_records(
     ids: list[int],
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource in _HIGH_BLAST_RESOURCES and len(ids) > _HIGH_BLAST_DELETE_CAP:
+        return (
+            f"永久删除 {resource} 属于高影响操作，单次最多支持 {_HIGH_BLAST_DELETE_CAP} 条，"
+            f"当前传入 {len(ids)} 条，请分批确认。"
+        )
     if resource == "article":
         body = {"action": "delete", "article_ids": ids}
         res = await client.post(

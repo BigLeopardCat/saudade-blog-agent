@@ -27,26 +27,20 @@ AdminListResource = Literal[
 
 
 class AdminOverviewArgs(BaseModel):
-    days: int = Field(default=7, ge=1, le=90, description="统计近 N 天访问趋势，默认 7 天。")
+    days: int = Field(default=7, ge=1, le=90, description="统计天数。")
 
 
 class AdminListArgs(BaseModel):
-    resource: AdminListResource = Field(
-        ...,
-        description=(
-            "要查看的后台资源列表类型（含说说 talks、额度申请 quota_requests、"
-            "客服工单 support_cases、图库 gallery）。"
-        ),
-    )
-    query: str = Field(default="", description="可选关键词过滤（适用于文章、账号、图库）。")
+    resource: AdminListResource = Field(..., description="后台资源类型。")
+    query: str = Field(default="", description="关键词。")
     status: str = Field(
         default="",
         description=(
-            "可选过滤条件（文章：public/private/draft；评论/留言/额度申请：pending/approved/rejected/all；"
-            "客服工单：waiting_staff/waiting_user/resolved；图库：local/r2/favorite/uncategorized/folder:<目录ID>）。"
+            "状态过滤：文章 public/private/draft；审核 pending/approved/rejected/all；"
+            "工单 waiting_staff/waiting_user/resolved；图库 local/r2/favorite/folder:<ID>。"
         ),
     )
-    limit: int = Field(default=20, ge=1, le=50, description="返回条数。")
+    limit: int = Field(default=20, ge=1, le=50, description="条数。")
 
 
 def _format_quota_requests(rows: list[dict[str, Any]]) -> str:

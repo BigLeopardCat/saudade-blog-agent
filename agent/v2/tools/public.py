@@ -134,60 +134,38 @@ _ADMIN_DYNAMIC_PATTERNS = (re.compile(r"^/dashboard/notes/newnote/\d+$"),)
 
 
 class SearchArticlesArgs(BaseModel):
-    query: str = Field(default="", description="搜索关键词或主题，留空表示浏览文章列表。")
-    category_id: int | None = Field(default=None, description="可选分类 ID。")
-    tag: str = Field(default="", description="可选标签名过滤。")
+    query: str = Field(default="", description="关键词。")
+    category_id: int | None = Field(default=None, description="分类ID。")
+    tag: str = Field(default="", description="标签名。")
     sort_by: Literal["latest", "views", "likes"] = Field(
-        default="latest",
-        description="排序方式：latest（最新）、views（浏览量最高）、likes（点赞最多）。",
+        default="latest", description="latest/views/likes。"
     )
-    limit: int = Field(default=5, ge=1, le=20, description="返回条数，默认 5。")
+    limit: int = Field(default=5, ge=1, le=20, description="条数。")
 
 
 class ReadArticleArgs(BaseModel):
-    article_id: int = Field(..., gt=0, description="公开文章编号。")
+    article_id: int = Field(..., gt=0, description="文章编号。")
     mode: Literal["auto", "outline", "full"] = Field(
-        default="auto",
-        description="auto（短文直接给全文，长文给目录大纲）、outline（仅目录）、full（完整或截断正文）。",
+        default="auto", description="auto/outline/full。"
     )
-    section_title: str = Field(
-        default="",
-        description="按标题读取长文的特定章节（填写目录中的章节标题或关键词）。",
-    )
+    section_title: str = Field(default="", description="按章节标题精读。")
+    char_offset: int = Field(default=0, ge=0, description="无标题长文分段偏移量(每次≤8000字)。")
 
 
 class BrowseSiteArgs(BaseModel):
     resource: Literal[
         "all", "about", "taxonomy", "announcements", "talks", "guestbook", "faq", "tours", "kb"
-    ] = Field(
-        default="all",
-        description=(
-            "站点信息：all/about/taxonomy/announcements/talks/guestbook、"
-            "faq（常见问题）、tours（新功能与导览）、kb（业务规则/SOP/微导览）。"
-        ),
-    )
-    query: str = Field(
-        default="",
-        description="resource='kb' 时的业务检索关键词（如：额度、私密通知、工单、进后台）。",
-    )
-    limit: int = Field(default=8, ge=1, le=20, description="每种动态返回的条数。")
+    ] = Field(default="all", description="站点资源类型。")
+    query: str = Field(default="", description="kb关键词。")
+    limit: int = Field(default=8, ge=1, le=20, description="条数。")
 
 
 class PageActionArgs(BaseModel):
     action: Literal["navigate", "theme", "effect", "scroll", "fishing", "tour"] = Field(
-        ...,
-        description=(
-            "前端动作：navigate（跳转）、theme（主题）、effect（特效）、"
-            "scroll（滚动）、fishing（钓鱼游戏）、tour（交互式聚光灯导览）。"
-        ),
+        ..., description="navigate/theme/effect/scroll/fishing/tour。"
     )
     target: str = Field(
-        ...,
-        description=(
-            "动作目标：navigate 传站内路径；theme 传 dark/light/toggle；"
-            "effect 传 sakura/rain/snow/off；scroll 传 top/bottom；"
-            "fishing 传 open；tour 传 auto、whats-new-latest 或导览 ID。"
-        ),
+        ..., description="路径、dark/light/toggle、sakura/rain/snow/off、top/bottom、open或导览ID。"
     )
 
 
@@ -510,6 +488,7 @@ async def _run_read_article(
     article_id: int,
     mode: Literal["auto", "outline", "full"] = "auto",
     section_title: str = "",
+    char_offset: int = 0,
     is_admin: bool = False,
     config: RunnableConfig | None = None,
 ) -> str:
@@ -550,21 +529,28 @@ async def _run_read_article(
             + _format_outline(headings)
         )
 
-    if mode == "outline" or (mode == "auto" and len(content) > AUTO_FULL_TEXT_CHARS):
-        intro = content[:1200].strip()
-        return (
-            f"{header}\n\n文章全文共 {len(content)} 字，已为你返回目录与开头概览。"
-            f"如需精读某一部分，请再次调用 `read_article` 并传入 `section_title`：\n\n"
-            f"### 目录\n{_format_outline(headings)}\n\n### 开头摘录\n{intro}"
-        )
+    if char_offset > 0 or mode == "full" or len(content) <= AUTO_FULL_TEXT_CHARS:
+        start = min(char_offset, len(content))
+        end = min(len(content), start + MAX_SECTION_CHARS)
+        clipped = content[start:end]
+        if end < len(content):
+            suffix = (
+                f"\n\n（已展示第 {start}–{end} 字 / 共 {len(content)} 字；"
+                f"可传 section_title 或 char_offset={end} 继续向后阅读）"
+            )
+        elif start > 0:
+            suffix = f"\n\n（已展示第 {start}–{end} 字 / 共 {len(content)} 字，已至文末）"
+        else:
+            suffix = ""
+        return f"{header}\n\n---\n{clipped}{suffix}"
 
-    clipped = content[:MAX_SECTION_CHARS]
-    suffix = (
-        "\n\n（全文较长已截断，可传 section_title 读取后续章节）"
-        if len(content) > MAX_SECTION_CHARS
-        else ""
+    intro = content[:1200].strip()
+    return (
+        f"{header}\n\n文章全文共 {len(content)} 字，已为你返回目录与开头概览。"
+        "如需精读某一部分，请再次调用 `read_article` 并传入 `section_title`"
+        "（或 `mode='full'` + `char_offset`）：\n\n"
+        f"### 目录\n{_format_outline(headings)}\n\n### 开头摘录\n{intro}"
     )
-    return f"{header}\n\n---\n{clipped}{suffix}"
 
 
 def format_extension_catalog(topics: Sequence[Mapping[str, Any]]) -> str:
@@ -996,12 +982,14 @@ def build_public_tools(
         config: RunnableConfig,
         mode: Literal["auto", "outline", "full"] = "auto",
         section_title: str = "",
+        char_offset: int = 0,
     ) -> str:
         return await _run_read_article(
             client,
             article_id=article_id,
             mode=mode,
             section_title=section_title,
+            char_offset=char_offset,
             is_admin=is_admin,
             config=config,
         )

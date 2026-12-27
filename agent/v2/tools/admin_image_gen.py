@@ -32,44 +32,25 @@ _STATUS_LABELS: dict[str, str] = {
 
 class AdminImageGenManageArgs(BaseModel):
     action: Literal["options", "list", "detail", "create", "accept", "reject", "retry"] = Field(
-        ...,
-        description=(
-            "生图管理动作：options(查模型)/list(任务列表)/detail(查状态与预览)/"
-            "create(创建草稿)/accept(保留入库)/reject(放弃)/retry(失败重试)。"
-        ),
+        ..., description="options/list/detail/create/accept/reject/retry。"
     )
-    job_id: str = Field(default="", description="detail/accept/reject/retry 时的任务 UUID。")
-    prompt: str = Field(default="", description="create 时的画面描述提示词。")
-    model: str = Field(default="", description="模型名（留空用站点默认模型）。")
-    size: ImageSize = Field(
-        default="1024x1024", description="尺寸：1024x1024/1536x1024/1024x1536。"
-    )
-    quality: ImageQuality = Field(default="auto", description="质量：low/medium/high/auto。")
-    reference_ids: list[int] | None = Field(
-        default=None, description="可选参考图库图片 ID 列表（最多 4 张）。"
-    )
-    storage: StorageKind = Field(default="local", description="accept 时的存储位置：local 或 r2。")
+    job_id: str = Field(default="", description="任务UUID。")
+    prompt: str = Field(default="", description="画面提示词。")
+    model: str = Field(default="", description="模型名。")
+    size: ImageSize = Field(default="1024x1024", description="尺寸。")
+    quality: ImageQuality = Field(default="auto", description="质量。")
+    reference_ids: list[int] | None = Field(default=None, description="参考图ID(≤4)。")
+    storage: StorageKind = Field(default="local", description="local/r2。")
 
 
 class GenerateImageArgs(BaseModel):
-    prompt: str = Field(default="", description="画面描述提示词（新建并直接生成时必填）。")
-    job_id: str = Field(
-        default="", description="已有 pending 任务 UUID（若提供则直接批准该任务）。"
-    )
-    model: str = Field(default="", description="可选模型名，留空自动使用站点默认生图模型。")
-    size: ImageSize = Field(
-        default="1024x1024", description="尺寸：1024x1024/1536x1024/1024x1536。"
-    )
-    quality: ImageQuality = Field(default="auto", description="质量：low/medium/high/auto。")
-    reference_ids: list[int] | None = Field(
-        default=None, description="可选参考图库图片 ID 列表（最多 4 张）。"
-    )
-    wait_seconds: int = Field(
-        default=25,
-        ge=0,
-        le=60,
-        description="批准后最多等待几秒轮询结果（默认 25 秒，0 表示立即返回）。",
-    )
+    prompt: str = Field(default="", description="画面提示词。")
+    job_id: str = Field(default="", description="已有pending任务UUID。")
+    model: str = Field(default="", description="模型名。")
+    size: ImageSize = Field(default="1024x1024", description="尺寸。")
+    quality: ImageQuality = Field(default="auto", description="质量。")
+    reference_ids: list[int] | None = Field(default=None, description="参考图ID(≤4)。")
+    wait_seconds: int = Field(default=25, ge=0, le=60, description="轮询秒数。")
 
 
 def _valid_job_id(raw: str) -> str:

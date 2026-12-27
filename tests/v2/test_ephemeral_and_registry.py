@@ -221,6 +221,7 @@ def test_builtin_schema_token_budget_and_static_risk_separation() -> None:
     hitl = admin_reg.interrupt_map(Role.ADMIN)
     assert set(hitl) == {
         "my_delete_notifications",
+        "my_delete_messages",
         "admin_delete_records",
         "admin_sanction_account",
         "admin_publish_announcement",

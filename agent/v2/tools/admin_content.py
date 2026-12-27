@@ -16,34 +16,26 @@ class AdminManageArticleArgs(BaseModel):
     action: Literal["publish", "unpublish", "pin", "unpin", "set_tags"] = Field(
         ..., description="文章状态动作（删除请用 admin_delete_records）。"
     )
-    article_ids: list[int] = Field(..., min_length=1, description="目标文章编号列表。")
+    article_ids: list[int] = Field(
+        ..., min_length=1, max_length=20, description="目标文章编号列表（单次最多 20 篇）。"
+    )
     tags: list[str] | None = Field(default=None, description="set_tags 时的标签名称列表。")
     category_id: int | None = Field(default=None, description="可选分类 ID。")
 
 
 class AdminEditArticleArgs(BaseModel):
     action: Literal["create_draft", "update_article", "patch_article"] = Field(
-        ...,
-        description=(
-            "create_draft（新建草稿）、update_article（整篇更新）或 "
-            "patch_article（局部精确替换/文末追加，适合长文微调或插图）。"
-        ),
+        ..., description="create_draft/update_article/patch_article(局部替换或追加)。"
     )
-    article_id: int | None = Field(
-        default=None, gt=0, description="update_article / patch_article 必填文章编号。"
-    )
-    title: str = Field(default="", description="文章标题。")
-    description: str = Field(default="", description="文章摘要（可选）。")
-    content: str = Field(
-        default="", description="整篇 Markdown 正文（create_draft/update_article）。"
-    )
-    find_text: str = Field(default="", description="patch_article 时要精确匹配并替换的原文片段。")
-    replace_text: str = Field(default="", description="patch_article 时替换后的新内容。")
-    append_content: str = Field(
-        default="", description="patch_article 时追加到文章末尾的 Markdown。"
-    )
-    category_id: int | None = Field(default=None, gt=0, description="可选分类 ID。")
-    tags: list[str] | None = Field(default=None, description="可选已有标签名称列表。")
+    article_id: int | None = Field(default=None, gt=0, description="文章ID。")
+    title: str = Field(default="", description="标题。")
+    description: str = Field(default="", description="摘要。")
+    content: str = Field(default="", description="全文Markdown。")
+    find_text: str = Field(default="", description="待替换原文。")
+    replace_text: str = Field(default="", description="替换文本。")
+    append_content: str = Field(default="", description="文末追加Markdown。")
+    category_id: int | None = Field(default=None, gt=0, description="分类ID。")
+    tags: list[str] | None = Field(default=None, description="标签列表。")
 
 
 class AdminManageTalkArgs(BaseModel):

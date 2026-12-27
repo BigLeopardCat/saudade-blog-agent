@@ -63,6 +63,7 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "page_action": AutonomyLevel.NEVER,
     "my_action": AutonomyLevel.NEVER,
     "my_delete_notifications": AutonomyLevel.NEVER,
+    "my_delete_messages": AutonomyLevel.NEVER,
     "my_support": AutonomyLevel.NEVER,
     "request_operator_decision": AutonomyLevel.NEVER,
     "admin_delete_records": AutonomyLevel.NEVER,

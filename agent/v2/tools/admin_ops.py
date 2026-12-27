@@ -14,47 +14,40 @@ from agent.v2.tools.me import make_idempotency_key
 
 class AdminModerateArgs(BaseModel):
     resource: Literal["comment", "guestbook", "quota_request", "support_case"] = Field(
-        ..., description="处理对象：comment/guestbook/quota_request/support_case。"
+        ..., description="comment/guestbook/quota_request/support_case。"
     )
     action: Literal["approve", "reject", "reply", "resolve", "reopen", "detail"] = Field(
-        ...,
-        description=(
-            "动作：评论/留言/额度用 approve/reject；"
-            "工单用 detail/reply/resolve/approve/reject/reopen。"
-        ),
+        ..., description="approve/reject/detail/reply/resolve/reopen。"
     )
-    ids: list[int] = Field(..., min_length=1, description="记录编号列表。")
-    reason: str = Field(default="", description="驳回理由或工单回复正文。")
-    reply_text: str = Field(default="", description="support_case 回复正文。")
+    ids: list[int] = Field(..., min_length=1, max_length=50, description="ID列表(工单/额度≤10)。")
+    reason: str = Field(default="", description="驳回理由。")
+    reply_text: str = Field(default="", description="工单回复。")
 
 
 class AdminManageTaxonomyArgs(BaseModel):
-    resource: Literal["category", "tag"] = Field(..., description="分类或标签。")
-    name: str = Field(..., min_length=1, description="新建的分类或标签名称。")
-    parent_id: int | None = Field(default=None, description="二级标签可选父标签 ID。")
-    color: str = Field(default="", description="可选显示颜色。")
+    resource: Literal["category", "tag"] = Field(..., description="category/tag。")
+    name: str = Field(..., min_length=1, description="名称。")
+    parent_id: int | None = Field(default=None, description="父标签ID。")
+    color: str = Field(default="", description="颜色。")
 
 
 class AdminManageTodoArgs(BaseModel):
     action: Literal["create", "complete", "reopen", "reschedule"] = Field(
-        ..., description="待办常规操作（删除请用 admin_delete_records）。"
+        ..., description="create/complete/reopen/reschedule。"
     )
-    text: str = Field(default="", description="create 时的待办内容。")
-    todo_id: int | None = Field(default=None, description="单条操作时的待办编号。")
-    due_date: str = Field(default="", description="截止日期 YYYY-MM-DD（空串清除）。")
+    text: str = Field(default="", description="待办内容。")
+    todo_id: int | None = Field(default=None, gt=0, description="单条ID。")
+    ids: list[int] | None = Field(default=None, max_length=20, description="批量ID(≤20)。")
+    due_date: str = Field(default="", description="YYYY-MM-DD。")
 
 
 class AdminManageAccountArgs(BaseModel):
-    user_id: int = Field(..., gt=0, description="目标用户编号。")
+    user_id: int = Field(..., gt=0, description="用户ID。")
     action: Literal["unfreeze", "unmute", "notify", "reset_quota"] = Field(
-        ...,
-        description=(
-            "账号常规操作：unfreeze/unmute/notify/reset_quota"
-            "（冻结、禁言与修改角色请用 admin_sanction_account）。"
-        ),
+        ..., description="unfreeze/unmute/notify/reset_quota。"
     )
-    title: str = Field(default="", description="notify 时的通知标题。")
-    content: str = Field(default="", description="notify 时的通知正文。")
+    title: str = Field(default="", description="通知标题。")
+    content: str = Field(default="", description="通知正文。")
 
 
 async def _run_admin_moderate_quota(
@@ -137,6 +130,8 @@ async def _run_admin_moderate(
     reply_text: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource in {"quota_request", "support_case"} and len(ids) > 10:
+        return f"单次批量处理 {resource} 最多支持 10 条（当前 {len(ids)} 条），请分批核验后处理。"
     if resource == "quota_request":
         return await _run_admin_moderate_quota(
             client, action=action, ids=ids, reason=reason, config=config
@@ -194,6 +189,45 @@ async def _run_admin_taxonomy(
     return f"已创建 {resource}「{name}」（编号 #{rid}）。"
 
 
+async def _patch_admin_todos(
+    client: BlogV1Client,
+    *,
+    action: Literal["complete", "reopen", "reschedule"],
+    target_ids: list[int],
+    patch_body: dict[str, Any],
+    idem: str,
+    config: RunnableConfig | None,
+) -> str:
+    if len(target_ids) == 1:
+        tid = target_ids[0]
+        res = await client.patch(
+            f"/api/v1/admin/todos/{tid}",
+            json_body=patch_body,
+            config=config,
+            idempotency_key=idem,
+        )
+        if not res.ok:
+            return f"更新待办失败：{res.error_message}"
+        return f"已更新待办 #{tid}（{action}）。"
+    ok_ids: list[int] = []
+    failures: list[str] = []
+    for tid in target_ids:
+        res = await client.patch(
+            f"/api/v1/admin/todos/{tid}",
+            json_body=patch_body,
+            config=config,
+            idempotency_key=make_idempotency_key(
+                config, f"todo-{action}-{tid}", payload=patch_body
+            ),
+        )
+        if res.ok:
+            ok_ids.append(tid)
+        else:
+            failures.append(f"#{tid}: {res.error_message}")
+    summary = f"已批量更新 {len(ok_ids)}/{len(target_ids)} 条待办（{action}，成功：{ok_ids}）。"
+    return f"{summary}\n失败：{'；'.join(failures)}" if failures else summary
+
+
 async def _run_admin_todo(
     client: BlogV1Client,
     *,
@@ -220,24 +254,24 @@ async def _run_admin_todo(
             return f"新建待办失败：{res.error_message}"
         tid = res.data.get("id") if isinstance(res.data, dict) else None
         return f"已新建待办 #{tid}：{text}" + (f"（截止 {due_date}）" if due_date else "")
-    if not todo_id:
-        return "更新待办状态或日期必须提供 todo_id。"
-    patch_body: dict[str, Any] = {}
-    if action == "complete":
-        patch_body["done"] = True
-    elif action == "reopen":
-        patch_body["done"] = False
-    elif action == "reschedule":
-        patch_body["due_date"] = due_date
-    res = await client.patch(
-        f"/api/v1/admin/todos/{todo_id}",
-        json_body=patch_body,
-        config=config,
-        idempotency_key=idem,
+    target_ids = list(dict.fromkeys(i for i in [*(ids or []), todo_id or 0] if i > 0))
+    if not target_ids:
+        return "更新待办状态或日期必须提供 todo_id 或 ids。"
+    if len(target_ids) > 20:
+        return "单次批量更新待办最多支持 20 条，请分批处理。"
+    patch_body: dict[str, Any] = (
+        {"done": action == "complete"}
+        if action in {"complete", "reopen"}
+        else {"due_date": due_date}
     )
-    if not res.ok:
-        return f"更新待办失败：{res.error_message}"
-    return f"已更新待办 #{todo_id}（{action}）。"
+    return await _patch_admin_todos(
+        client,
+        action=action,
+        target_ids=target_ids,
+        patch_body=patch_body,
+        idem=idem,
+        config=config,
+    )
 
 
 async def _run_admin_account(
@@ -317,6 +351,7 @@ def build_admin_ops_tools(client: BlogV1Client) -> list[BaseTool]:
         config: RunnableConfig,
         text: str = "",
         todo_id: int | None = None,
+        ids: list[int] | None = None,
         due_date: str = "",
     ) -> str:
         return await _run_admin_todo(
@@ -324,7 +359,7 @@ def build_admin_ops_tools(client: BlogV1Client) -> list[BaseTool]:
             action=action,
             text=text,
             todo_id=todo_id,
-            ids=None,
+            ids=ids,
             due_date=due_date,
             config=config,
         )

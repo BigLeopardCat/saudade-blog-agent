@@ -19,27 +19,17 @@ class AdminManageGalleryArgs(BaseModel):
         "favorite",
         "update_metadata",
         "set_article_cover",
-    ] = Field(
-        ...,
-        description=(
-            "图库常规整理：create_folder（建目录）、move（移图片，folder_id=0 为未分类）、"
-            "favorite（收藏）、update_metadata（改名/简介）、set_article_cover（设封面）。"
-        ),
-    )
-    image_ids: list[int] = Field(
-        default_factory=list, description="批量图片编号（move/favorite）。"
-    )
-    image_id: int | None = Field(default=None, gt=0, description="单张图片编号。")
-    folder_id: int | None = Field(default=None, ge=0, description="目标目录 ID（0=未分类）。")
-    parent_id: int = Field(default=0, ge=0, description="父目录 ID（0=顶层）。")
-    name: str = Field(default="", description="新建目录名称。")
-    display_name: str = Field(default="", description="图片显示名称。")
-    description: str | None = Field(default=None, description="图片简介（空串清空）。")
-    is_favorite: bool | None = Field(default=None, description="是否收藏。")
-    article_id: int | None = Field(
-        default=None, gt=0, description="文章编号（set_article_cover）。"
-    )
-    fit: Literal["cover", "contain"] = Field(default="cover", description="封面裁切模式。")
+    ] = Field(..., description="create_folder/move/favorite/update_metadata/set_article_cover。")
+    image_ids: list[int] = Field(default_factory=list, description="图片ID列表。")
+    image_id: int | None = Field(default=None, gt=0, description="单图ID。")
+    folder_id: int | None = Field(default=None, ge=0, description="目录ID(0=未分类)。")
+    parent_id: int = Field(default=0, ge=0, description="父目录ID。")
+    name: str = Field(default="", description="目录名。")
+    display_name: str = Field(default="", description="显示名。")
+    description: str | None = Field(default=None, description="简介。")
+    is_favorite: bool | None = Field(default=None, description="收藏。")
+    article_id: int | None = Field(default=None, gt=0, description="文章ID。")
+    fit: Literal["cover", "contain"] = Field(default="cover", description="裁切模式。")
 
 
 def _parse_gallery_status(status: str) -> dict[str, Any]:

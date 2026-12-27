@@ -63,6 +63,7 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "iot_oled_display": RiskTier.TIER_1_LOW_WRITE,
     # Tier 2 always: destructive deletions / sanctions / site-wide broadcast / hardware-cmd
     "my_delete_notifications": RiskTier.TIER_2_HIGH_WRITE,
+    "my_delete_messages": RiskTier.TIER_2_HIGH_WRITE,
     "admin_delete_records": RiskTier.TIER_2_HIGH_WRITE,
     "admin_sanction_account": RiskTier.TIER_2_HIGH_WRITE,
     "admin_publish_announcement": RiskTier.TIER_2_HIGH_WRITE,
@@ -211,6 +212,7 @@ _TOOL_TITLES: dict[str, str] = {
     "admin_image_generation": "AI 生图管理",
     "my_action": "个人操作",
     "my_delete_notifications": "删除本人通知",
+    "my_delete_messages": "删除本人站内信",
     "my_support": "客服与工单",
     "manage_schedule": "定时任务",
     "cancel_schedule": "永久取消定时任务",
@@ -261,6 +263,7 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("admin_reply_comment", ""): "公开回复读者评论",
     ("admin_delete_records", ""): "永久删除",
     ("my_delete_notifications", ""): "删除本人通知",
+    ("my_delete_messages", ""): "删除本人站内信",
     ("cancel_schedule", ""): "永久取消定时任务",
     ("my_action", "delete_notification"): "删除通知",
     ("manage_schedule", "create"): "新建定时任务",
@@ -317,7 +320,10 @@ _RISK_HINTS: dict[tuple[str, str], str] = {
     ("admin_sanction_account", "freeze"): "冻结后该账号无法登录与交互",
     ("admin_sanction_account", "mute"): "禁言期间无法发表评论或留言",
     ("admin_sanction_account", "set_role"): "将即时变更该账号的后台访问权限",
-    ("my_delete_notifications", ""): "将永久删除所选本人通知副本",
+    ("my_delete_notifications", ""): "将永久删除所选本人通知副本（默认保护已标重要条目）",
+    ("my_delete_messages", ""): (
+        "将永久删除所选本人站内信副本（对方副本保留，默认保护已标重要信件）"
+    ),
     ("cancel_schedule", ""): "取消后该定时任务将被永久移除，不再触发",
     ("generate_image", ""): "将消耗绘图配额生成图片",
     ("manage_schedule", "create"): "将按 Cron 周期持久化执行，并通过站内通知推送提醒或只读简报",

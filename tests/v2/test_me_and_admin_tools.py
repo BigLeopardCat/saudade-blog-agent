@@ -16,9 +16,9 @@ from agent.v2.tools.me import build_me_tools
 def test_static_tool_counts_per_role() -> None:
     assert len(tools_for_role(Role.ZAKO)) == 0
     assert len(tools_for_role(Role.VISITOR)) == 4
-    assert len(tools_for_role(Role.USER)) == 10
-    assert len(tools_for_role(Role.ADMIN)) == 28
-    assert len(tools_for_role(Role.SUPERADMIN)) == 28
+    assert len(tools_for_role(Role.USER)) == 11
+    assert len(tools_for_role(Role.ADMIN)) == 29
+    assert len(tools_for_role(Role.SUPERADMIN)) == 29
     # Verify zero dynamic `load_*` fake tools exist in any role.
     for role in (Role.VISITOR, Role.USER, Role.ADMIN):
         names = [t.name for t in tools_for_role(role)]
@@ -667,4 +667,124 @@ async def test_quota_and_support_tools_end_to_end() -> None:
         config=cfg,
     )
     assert "工单 #12" in srep
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_inbox_pagination_detail_batch_state_and_protected_delete() -> None:
+    import json
+
+    recorded: list[tuple[str, str, dict[str, object]]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body: dict[str, object] = {}
+        if req.content:
+            body = json.loads(req.content.decode("utf-8"))
+        recorded.append((req.method, str(req.url), body))
+        if req.url.path == "/api/v1/me/inbox":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "unread_notifications": 35,
+                        "unread_messages": 2,
+                        "page": 2,
+                        "limit": 15,
+                        "notifications_total": 35,
+                        "notifications_has_more": True,
+                        "notifications": [
+                            {
+                                "id": 18,
+                                "kind": "notice",
+                                "title": "磁盘告警",
+                                "content": "磁盘 88%",
+                                "is_read": False,
+                                "is_important": True,
+                            }
+                        ],
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/me/notifications/18":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": 18,
+                        "kind": "notice",
+                        "title": "磁盘告警",
+                        "content": "完整告警正文" * 40,
+                        "is_read": False,
+                        "is_important": True,
+                        "created_at": "2026-12-27T08:23:00",
+                    }
+                },
+            )
+        if req.url.path == "/api/v1/me/notifications/state":
+            return httpx.Response(200, json={"data": {"affected": 2, "unread_count": 37}})
+        if req.url.path == "/api/v1/me/messages":
+            return httpx.Response(
+                200, json={"data": {"affected": 1, "skipped_important": 1, "unread": {}}}
+            )
+        return httpx.Response(200, json={"data": {"affected": 1}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(handler))
+    tools = {t.name: t for t in build_me_tools(client)}
+    cfg = {"configurable": {"thread_id": "u3:c12", "delegation_token": "tok-xyz"}}
+
+    page2 = await tools["my_inbox"].ainvoke(
+        {"kind": "notifications", "page": 2, "important_only": True}, config=cfg
+    )
+    assert "第 2/3 页" in page2 and "传 page=3" in page2 and "★" in page2
+
+    detail = await tools["my_inbox"].ainvoke(
+        {"kind": "notifications", "detail_id": 18}, config=cfg
+    )
+    assert "完整告警正文" in detail and "★重要" in detail
+
+    unread_res = await tools["my_action"].ainvoke(
+        {"action": "mark_notifications_unread", "ids": [18, 19]}, config=cfg
+    )
+    assert "2 条通知标为未读" in unread_res and "剩余未读 37 条" in unread_res
+
+    del_msg = await tools["my_delete_messages"].ainvoke(
+        {"ids": [10, 11], "folder": "inbox"}, config=cfg
+    )
+    assert "删除 1 条站内信副本" in del_msg and "自动跳过 1 条标为重要的信件" in del_msg
+    assert recorded[-1][2]["skip_important"] is True
+    assert classify_risk("my_delete_messages", {"ids": [10]}) is RiskTier.TIER_2_HIGH_WRITE
+    await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_batch_todos_and_domain_blast_radius_caps() -> None:
+    patched: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        patched.append(req.url.path)
+        return httpx.Response(200, json={"data": {"ok": True}})
+
+    client = BlogV1Client(base_url="http://blog.test", transport=httpx.MockTransport(handler))
+    tools = {t.name: t for t in build_admin_tools(client)}
+    cfg = {"configurable": {"thread_id": "u1:c1", "delegation_token": "tok-admin"}}
+
+    todo_res = await tools["admin_manage_todo"].ainvoke(
+        {"action": "complete", "ids": [3, 5, 8]}, config=cfg
+    )
+    assert "3/3 条待办" in todo_res
+    assert patched == ["/api/v1/admin/todos/3", "/api/v1/admin/todos/5", "/api/v1/admin/todos/8"]
+
+    # High-blast delete (article > 20) is blocked cleanly before hitting backend.
+    cap_msg = await tools["admin_delete_records"].ainvoke(
+        {"resource": "article", "ids": list(range(1, 25))}, config=cfg
+    )
+    assert "单次最多支持 20 条" in cap_msg
+    assert len(patched) == 3
+
+    # Support case moderation > 10 is capped for manual review safety.
+    sup_cap = await tools["admin_moderate"].ainvoke(
+        {"resource": "support_case", "action": "resolve", "ids": list(range(1, 13))},
+        config=cfg,
+    )
+    assert "最多支持 10 条" in sup_cap
     await client.aclose()

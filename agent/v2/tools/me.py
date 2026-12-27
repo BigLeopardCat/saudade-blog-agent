@@ -62,19 +62,24 @@ def make_idempotency_key(
 
 class MyInboxArgs(BaseModel):
     kind: Literal["overview", "notifications", "messages"] = Field(
-        default="overview",
-        description="查看类型：overview（未读概览+列表）、notifications（通知）、messages（站内信）。",
+        default="overview", description="overview/notifications/messages。"
     )
-    unread_only: bool = Field(default=True, description="是否仅看未读，默认 true。")
-    limit: int = Field(default=15, ge=1, le=50, description="返回条数。")
+    unread_only: bool = Field(default=True, description="仅未读。")
+    important_only: bool = Field(default=False, description="仅重要。")
+    notice_type: Literal["", "announcement", "notice"] = Field(
+        default="", description="announcement/notice。"
+    )
+    query: str = Field(default="", description="关键词。")
+    page: int = Field(default=1, ge=1, le=1000, description="页码。")
+    limit: int = Field(default=15, ge=1, le=50, description="条数。")
+    detail_id: int | None = Field(default=None, gt=0, description="单条全文编号。")
 
 
 class MyActivityArgs(BaseModel):
     kind: Literal["favorites", "guestbook", "quota", "fishing", "all"] = Field(
-        default="favorites",
-        description="类型：favorites、guestbook、quota、fishing（鱼饵/背包/被抢/榜单）、all。",
+        default="favorites", description="favorites/guestbook/quota/fishing/all。"
     )
-    limit: int = Field(default=20, ge=1, le=50, description="返回条数。")
+    limit: int = Field(default=20, ge=1, le=50, description="条数。")
 
 
 class MyActionArgs(BaseModel):
@@ -82,19 +87,33 @@ class MyActionArgs(BaseModel):
         "favorite",
         "unfavorite",
         "mark_notifications_read",
+        "mark_notifications_unread",
+        "mark_notifications_important",
+        "unmark_notifications_important",
         "mark_messages_read",
+        "mark_messages_unread",
+        "mark_messages_important",
+        "unmark_messages_important",
         "apply_quota",
         "grant_fishing_bait",
     ] = Field(
         ...,
-        description="favorite/unfavorite、mark_*_read、apply_quota、grant_fishing_bait（赏鱼饵，ids=[1~25]由你自定）。",
+        description="收藏/批量标已读(ids=[]即全未读)/未读/重要/申额度/赏鱼饵(ids=[1~25])。",
     )
-    ids: list[int] = Field(default_factory=list, description="目标ID列表或赏鱼饵数量[1~25]。")
-    reason: str = Field(default="", description="理由备注（可选）。")
+    ids: list[int] = Field(default_factory=list, description="目标ID或鱼饵数。")
+    folder: Literal["inbox", "outbox"] = Field(default="inbox", description="信箱目录。")
+    reason: str = Field(default="", description="备注。")
 
 
 class MyDeleteNotificationsArgs(BaseModel):
-    ids: list[int] = Field(..., min_length=1, description="要永久删除的本人通知编号列表。")
+    ids: list[int] = Field(..., min_length=1, max_length=50, description="通知ID(≤50)。")
+    include_important: bool = Field(default=False, description="是否含重要条目。")
+
+
+class MyDeleteMessagesArgs(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=50, description="站内信ID(≤50)。")
+    folder: Literal["inbox", "outbox"] = Field(default="inbox", description="inbox/outbox。")
+    include_important: bool = Field(default=False, description="是否含重要信件。")
 
 
 class MySupportArgs(BaseModel):
@@ -108,40 +127,16 @@ class MySupportArgs(BaseModel):
         "prompt_feedback",
     ] = Field(
         ...,
-        description=(
-            "对话内客服与工单操作：list（查看我的工单）、detail（查看单条详情）、"
-            "open（新建咨询或人工工单）、reply（补充回复）、escalate（转为人工工单）、"
-            "resolve_and_rate（标记已解决并提交 1-5 星评分与评语）、"
-            "prompt_feedback（仅在答疑或工单确实处理完结后展示「确认已解决 + 五星评分」交互卡；"
-            "仍在追问申请参数时勿提前调用）。"
-        ),
+        description="list/detail/open/reply/escalate/resolve_and_rate/prompt_feedback(完结后再弹评分卡)。",
     )
-    case_id: int | None = Field(
-        default=None,
-        gt=0,
-        description=(
-            "工单编号（detail/reply/escalate 必填，resolve_and_rate/prompt_feedback 可选）。"
-        ),
-    )
-    kind: Literal["question", "ticket"] = Field(
-        default="question",
-        description="open 时的类型：question（咨询）或 ticket（需管理员人工跟进的工单）。",
-    )
-    category: str = Field(
-        default="",
-        description="open 时可选扩展工单分类标识（如 FAQ 条目中标注的 category）。",
-    )
-    subject: str = Field(
-        default="",
-        description="工单主题（open 必填；prompt_feedback/无工单快速评分时简写问题主题）。",
-    )
-    body: str = Field(default="", description="问题描述或回复内容。")
-    status: str = Field(
-        default="",
-        description="list 时可选状态筛选：waiting_staff、waiting_user、resolved。",
-    )
-    rating: int | None = Field(default=None, ge=1, le=5, description="1 至 5 星服务评分。")
-    rating_comment: str = Field(default="", description="可选服务评价文字（最多 500 字）。")
+    case_id: int | None = Field(default=None, gt=0, description="工单ID。")
+    kind: Literal["question", "ticket"] = Field(default="question", description="question/ticket。")
+    category: str = Field(default="", description="扩展工单分类。")
+    subject: str = Field(default="", description="工单主题。")
+    body: str = Field(default="", description="正文或回复。")
+    status: str = Field(default="", description="waiting_staff/waiting_user/resolved。")
+    rating: int | None = Field(default=None, ge=1, le=5, description="1-5星评分。")
+    rating_comment: str = Field(default="", description="评价文字(≤500字)。")
 
 
 _FISH_LABELS: dict[str, str] = {
@@ -303,65 +298,44 @@ class RequestOperatorDecisionArgs(BaseModel):
 
 def _format_inbox_notification_line(n: dict[str, Any]) -> str:
     status = "已读" if n.get("is_read") else "未读"
+    star = "★" if n.get("is_important") else ""
+    ntype = "公告" if n.get("kind") == "announcement" else "通知"
     title = str(n.get("title") or "").strip()
     if n.get("is_sensitive"):
         return (
-            f"- #{n.get('id')} [{status}] [私密] **{title}（内容AI不可读）**"
+            f"- #{n.get('id')} {star}[{ntype}/{status}] [私密] **{title}（内容AI不可读）**"
             "（正文已隐藏，请前往个人中心「通知」亲自查收）"
         )
     snippet = redact_secrets(str(n.get("content") or ""), profile="strict")[:120]
-    return f"- #{n.get('id')} [{status}] **{title}**：{snippet}"
+    return f"- #{n.get('id')} {star}[{ntype}/{status}] **{title}**：{snippet}"
 
 
 def _format_inbox_message_line(m: dict[str, Any]) -> str:
     status = "已读" if m.get("is_read") else "未读"
+    star = "★" if m.get("is_important") else ""
     title = str(m.get("title") or "").strip()
     if m.get("is_sensitive"):
         heading = f" **{title}（内容AI不可读）**" if title else " **（内容AI不可读）**"
         return (
-            f"- #{m.get('id')} [{status}] [私密] 来自用户 #{m.get('from_user_id')}{heading}"
+            f"- #{m.get('id')} {star}[{status}] [私密] 来自用户 #{m.get('from_user_id')}{heading}"
             "（正文已隐藏，请前往个人中心「站内信箱」亲自查收）"
         )
     prefix = f"**{title}**：" if title else ""
     snippet = redact_secrets(str(m.get("content") or ""), profile="strict")[:120]
-    return f"- #{m.get('id')} [{status}] 来自用户 #{m.get('from_user_id')}：{prefix}{snippet}"
+    return f"- #{m.get('id')} {star}[{status}] 来自用户 #{m.get('from_user_id')}：{prefix}{snippet}"
 
 
-def _format_inbox(
-    data: dict[str, Any],
-    *,
-    kind: str = "overview",
-    unread_only: bool = True,
+def _format_page_footer(
+    label: str, *, shown: int, total: int | None, has_more: bool | None, page: int, limit: int
 ) -> str:
-    unread_n = data.get("unread_notifications", 0)
-    unread_m = data.get("unread_messages", 0)
-    filter_note = (
-        "（当前仅看未读；若需查历史已读请传 unread_only=false；overview 已涵盖通知与站内信）"
-        if unread_only
-        else "（当前包含已读与未读；overview 已涵盖通知与站内信）"
+    if total is None:
+        return ""
+    pages = max(1, (total + max(1, limit) - 1) // max(1, limit))
+    hint = f"；传 page={page + 1} 可翻下一页" if has_more else ""
+    return (
+        f"（{label}第 {page}/{pages} 页，本页 {shown} 条 / 共 {total} 条{hint}；"
+        "传 detail_id=<编号> 可读全文）"
     )
-    parts = [f"未读统计：通知 **{unread_n}** 条，站内信 **{unread_m}** 条。{filter_note}"]
-
-    notifications = data.get("notifications")
-    if isinstance(notifications, list):
-        if not notifications:
-            parts.append("### 通知\n暂无符合条件的通知。")
-        else:
-            lines = [
-                _format_inbox_notification_line(n) for n in notifications if isinstance(n, dict)
-            ]
-            parts.append("### 通知\n" + "\n".join(lines))
-
-    messages = data.get("messages")
-    if isinstance(messages, list):
-        if not messages:
-            parts.append("### 站内信\n暂无符合条件的站内信。")
-        else:
-            lines = [_format_inbox_message_line(m) for m in messages if isinstance(m, dict)]
-            parts.append("### 站内信\n" + "\n".join(lines))
-
-    _ = kind
-    return "\n\n".join(parts)
 
 
 def _format_activity(data: dict[str, Any]) -> str:
@@ -392,19 +366,148 @@ def _format_activity(data: dict[str, Any]) -> str:
     return "\n\n".join(parts) if parts else "暂无个人记录。"
 
 
+def _format_inbox(
+    data: dict[str, Any],
+    *,
+    kind: str = "overview",
+    unread_only: bool = True,
+) -> str:
+    unread_n = data.get("unread_notifications", 0)
+    unread_m = data.get("unread_messages", 0)
+    page = int(data.get("page") or 1)
+    limit = int(data.get("limit") or 15)
+    filter_note = (
+        "（当前仅看未读；若需查历史已读请传 unread_only=false；overview 已涵盖通知与站内信）"
+        if unread_only
+        else "（当前包含已读与未读；overview 已涵盖通知与站内信）"
+    )
+    parts = [f"未读统计：通知 **{unread_n}** 条，站内信 **{unread_m}** 条。{filter_note}"]
+
+    notifications = data.get("notifications")
+    if isinstance(notifications, list):
+        if not notifications:
+            parts.append("### 通知\n暂无符合条件的通知。")
+        else:
+            lines = [
+                _format_inbox_notification_line(n) for n in notifications if isinstance(n, dict)
+            ]
+            footer = _format_page_footer(
+                "通知",
+                shown=len(lines),
+                total=data.get("notifications_total"),
+                has_more=data.get("notifications_has_more"),
+                page=page,
+                limit=limit,
+            )
+            block = "### 通知\n" + "\n".join(lines)
+            if footer:
+                block += "\n" + footer
+            parts.append(block)
+
+    messages = data.get("messages")
+    if isinstance(messages, list):
+        if not messages:
+            parts.append("### 站内信\n暂无符合条件的站内信。")
+        else:
+            lines = [_format_inbox_message_line(m) for m in messages if isinstance(m, dict)]
+            footer = _format_page_footer(
+                "站内信",
+                shown=len(lines),
+                total=data.get("messages_total"),
+                has_more=data.get("messages_has_more"),
+                page=page,
+                limit=limit,
+            )
+            block = "### 站内信\n" + "\n".join(lines)
+            if footer:
+                block += "\n" + footer
+            parts.append(block)
+
+    _ = kind
+    return "\n\n".join(parts)
+
+
+async def _run_my_inbox_detail(
+    client: BlogV1Client,
+    *,
+    kind: Literal["overview", "notifications", "messages"],
+    detail_id: int,
+    config: RunnableConfig | None = None,
+) -> str:
+    if kind == "messages":
+        res = await client.get(f"/api/v1/me/messages/{detail_id}", config=config)
+        if not res.ok:
+            return f"读取站内信 #{detail_id} 详情失败：{res.error_message}"
+        m = res.data if isinstance(res.data, dict) else {}
+        status = "已读" if m.get("is_read") else "未读"
+        star = "★重要 " if m.get("is_important") else ""
+        title = str(m.get("title") or "（无标题）").strip()
+        if m.get("is_sensitive"):
+            return (
+                f"### 站内信 #{m.get('id')}（{star}{status} / 私密）\n"
+                f"- 发件人：用户 #{m.get('from_user_id')} | 时间：{m.get('created_at', '')}\n"
+                f"- 标题：{title}（内容AI不可读）\n\n"
+                "正文已隐藏，请前往个人中心「站内信箱」亲自查收。"
+            )
+        body = redact_secrets(str(m.get("content") or ""), profile="strict")[:4000]
+        return (
+            f"### 站内信 #{m.get('id')}（{star}{status}）\n"
+            f"- 发件人：用户 #{m.get('from_user_id')} | 时间：{m.get('created_at', '')}\n"
+            f"- 标题：{title}\n\n{body}"
+        )
+
+    res = await client.get(f"/api/v1/me/notifications/{detail_id}", config=config)
+    if not res.ok:
+        return f"读取通知 #{detail_id} 详情失败：{res.error_message}"
+    n = res.data if isinstance(res.data, dict) else {}
+    status = "已读" if n.get("is_read") else "未读"
+    star = "★重要 " if n.get("is_important") else ""
+    ntype = "公告" if n.get("kind") == "announcement" else "通知"
+    title = str(n.get("title") or "（无标题）").strip()
+    if n.get("is_sensitive"):
+        return (
+            f"### {ntype} #{n.get('id')}（{star}{status} / 私密）\n"
+            f"- 时间：{n.get('created_at', '')}\n"
+            f"- 标题：{title}（内容AI不可读）\n\n正文已隐藏，请前往个人中心「通知」亲自查收。"
+        )
+    body = redact_secrets(str(n.get("content") or ""), profile="strict")[:4000]
+    link = str(n.get("link") or "").strip()
+    link_line = f"\n- 站内链接：{link}" if link else ""
+    return (
+        f"### {ntype} #{n.get('id')}（{star}{status}）\n"
+        f"- 时间：{n.get('created_at', '')}{link_line}\n"
+        f"- 标题：{title}\n\n{body}"
+    )
+
+
 async def _run_my_inbox(
     client: BlogV1Client,
     *,
     kind: Literal["overview", "notifications", "messages"] = "overview",
     unread_only: bool = True,
+    important_only: bool = False,
+    notice_type: Literal["", "announcement", "notice"] = "",
+    query: str = "",
+    page: int = 1,
     limit: int = 15,
+    detail_id: int | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
-    res = await client.get(
-        "/api/v1/me/inbox",
-        params={"kind": kind, "unread_only": str(unread_only).lower(), "limit": limit},
-        config=config,
-    )
+    if detail_id is not None:
+        return await _run_my_inbox_detail(client, kind=kind, detail_id=detail_id, config=config)
+    params: dict[str, Any] = {
+        "kind": kind,
+        "unread_only": str(unread_only).lower(),
+        "limit": limit,
+        "page": page,
+    }
+    if important_only:
+        params["important_only"] = "true"
+    if notice_type:
+        params["notice_type"] = notice_type
+    if query.strip():
+        params["query"] = query.strip()[:120]
+    res = await client.get("/api/v1/me/inbox", params=params, config=config)
     if not res.ok:
         return f"读取收件箱失败：{res.error_message}"
     return _format_inbox(
@@ -528,6 +631,110 @@ async def _mark_me_read(
     return f"已将 {affected} 条{label}标记为已读。"
 
 
+async def _mark_me_state(
+    client: BlogV1Client,
+    *,
+    endpoint: str,
+    label: str,
+    verb: str,
+    ids: list[int],
+    body: dict[str, Any],
+    idem: str,
+    config: RunnableConfig | None = None,
+) -> str:
+    if not ids:
+        return f"批量{verb}{label}必须提供具体编号列表 ids。"
+    res = await client.post(
+        endpoint,
+        json_body={"ids": ids, **body},
+        config=config,
+        idempotency_key=idem,
+    )
+    if not res.ok:
+        return f"{verb}{label}失败：{res.error_message}"
+    data = res.data if isinstance(res.data, dict) else {}
+    affected = data.get("affected", 0)
+    unread = data.get("unread_count")
+    suffix = f"（当前剩余未读 {unread} 条）" if isinstance(unread, int) else ""
+    return f"已将 {affected} 条{label}{verb}{suffix}。"
+
+
+_STATE_ACTION_ROUTES: dict[str, tuple[str, str, str, dict[str, Any]]] = {
+    "mark_notifications_unread": (
+        "/api/v1/me/notifications/state",
+        "通知",
+        "标为未读",
+        {"is_read": False},
+    ),
+    "mark_notifications_important": (
+        "/api/v1/me/notifications/state",
+        "通知",
+        "标为重要",
+        {"is_important": True},
+    ),
+    "unmark_notifications_important": (
+        "/api/v1/me/notifications/state",
+        "通知",
+        "取消重要标记",
+        {"is_important": False},
+    ),
+    "mark_messages_unread": (
+        "/api/v1/me/messages/state",
+        "站内信",
+        "标为未读",
+        {"is_read": False},
+    ),
+    "mark_messages_important": (
+        "/api/v1/me/messages/state",
+        "站内信",
+        "标为重要",
+        {"is_important": True},
+    ),
+    "unmark_messages_important": (
+        "/api/v1/me/messages/state",
+        "站内信",
+        "取消重要标记",
+        {"is_important": False},
+    ),
+}
+
+
+async def _delete_me_inbox_items(
+    client: BlogV1Client,
+    *,
+    is_message: bool,
+    ids: list[int],
+    folder: Literal["inbox", "outbox"],
+    include_important: bool,
+    idem: str,
+    config: RunnableConfig | None,
+) -> str:
+    label = "站内信" if is_message else "通知"
+    if not ids:
+        return f"请提供要删除的{label}编号。"
+    endpoint = "/api/v1/me/messages" if is_message else "/api/v1/me/notifications"
+    body: dict[str, Any] = {"ids": ids, "skip_important": not include_important}
+    if is_message:
+        body["folder"] = folder
+    res = await client.delete(endpoint, json_body=body, config=config, idempotency_key=idem)
+    if not res.ok:
+        return f"删除{label}失败：{res.error_message}"
+    data = res.data if isinstance(res.data, dict) else {}
+    affected = data.get("affected", 0)
+    skipped = int(data.get("skipped_important") or 0)
+    item_word = "信件" if is_message else "通知"
+    skip_note = (
+        f"（已自动跳过 {skipped} 条标为重要的{item_word}；"
+        "若确需删除请明确确认 include_important=true）"
+        if skipped > 0
+        else ""
+    )
+    if is_message:
+        box = "发件箱" if folder == "outbox" else "收件箱"
+        return f"已从你的{box}删除 {affected} 条站内信副本{skip_note}。"
+    return f"已删除 {affected} 条本人通知副本{skip_note}。"
+
+
 async def _run_my_action(
     client: BlogV1Client,
     *,
@@ -535,20 +742,38 @@ async def _run_my_action(
         "favorite",
         "unfavorite",
         "mark_notifications_read",
+        "mark_notifications_unread",
+        "mark_notifications_important",
+        "unmark_notifications_important",
         "mark_messages_read",
+        "mark_messages_unread",
+        "mark_messages_important",
+        "unmark_messages_important",
         "delete_notification",
+        "delete_message",
         "apply_quota",
         "grant_fishing_bait",
     ],
     ids: list[int],
     amount: int = 5,
+    folder: Literal["inbox", "outbox"] = "inbox",
+    include_important: bool = False,
     reason: str = "",
     config: RunnableConfig | None = None,
 ) -> tuple[str, dict[str, Any]]:
     if action == "grant_fishing_bait":
         qty = ids[0] if ids and ids[0] > 0 else amount
         return await _grant_fishing_bait(amount=qty, reason=reason)
-    idem = make_idempotency_key(config, action, payload={"ids": ids, "reason": reason})
+    idem = make_idempotency_key(
+        config,
+        action,
+        payload={
+            "ids": ids,
+            "folder": folder,
+            "include_important": include_important,
+            "reason": reason,
+        },
+    )
     if action == "apply_quota":
         res = await client.post(
             "/api/v1/me/quota/apply",
@@ -574,41 +799,43 @@ async def _run_my_action(
         if not res.ok:
             return f"操作失败：{res.error_message}", {}
         return f"已{'收藏' if action == 'favorite' else '取消收藏'}文章 #{aid}。", {}
-
-    if action == "mark_notifications_read":
+    if action in {"mark_notifications_read", "mark_messages_read"}:
+        is_msg = action == "mark_messages_read"
         msg = await _mark_me_read(
             client,
-            endpoint="/api/v1/me/notifications/read",
-            label="通知",
+            endpoint="/api/v1/me/messages/read" if is_msg else "/api/v1/me/notifications/read",
+            label="站内信" if is_msg else "通知",
             ids=ids,
             idem=idem,
             config=config,
         )
         return msg, {}
-
-    if action == "mark_messages_read":
-        msg = await _mark_me_read(
+    if action in _STATE_ACTION_ROUTES:
+        endpoint, label, verb, base_payload = _STATE_ACTION_ROUTES[action]
+        payload = dict(base_payload)
+        if action.startswith("mark_messages_") or action.startswith("unmark_messages_"):
+            payload["folder"] = "inbox" if action == "mark_messages_unread" else folder
+        msg = await _mark_me_state(
             client,
-            endpoint="/api/v1/me/messages/read",
-            label="站内信",
+            endpoint=endpoint,
+            label=label,
+            verb=verb,
             ids=ids,
+            body=payload,
             idem=idem,
             config=config,
         )
         return msg, {}
-
-    if not ids:
-        return "请提供要删除的通知编号。", {}
-    res = await client.delete(
-        "/api/v1/me/notifications",
-        json_body={"ids": ids},
+    msg = await _delete_me_inbox_items(
+        client,
+        is_message=action == "delete_message",
+        ids=ids,
+        folder=folder,
+        include_important=include_important,
+        idem=idem,
         config=config,
-        idempotency_key=idem,
     )
-    if not res.ok:
-        return f"删除通知失败：{res.error_message}", {}
-    affected = res.data.get("affected", 0) if isinstance(res.data, dict) else 0
-    return f"已删除 {affected} 条本人通知副本。", {}
+    return msg, {}
 
 
 async def _run_my_support_resolve(
@@ -890,10 +1117,24 @@ def build_me_tools(
         config: RunnableConfig,
         kind: Literal["overview", "notifications", "messages"] = "overview",
         unread_only: bool = True,
+        important_only: bool = False,
+        notice_type: Literal["", "announcement", "notice"] = "",
+        query: str = "",
+        page: int = 1,
         limit: int = 15,
+        detail_id: int | None = None,
     ) -> str:
         return await _run_my_inbox(
-            client, kind=kind, unread_only=unread_only, limit=limit, config=config
+            client,
+            kind=kind,
+            unread_only=unread_only,
+            important_only=important_only,
+            notice_type=notice_type,
+            query=query,
+            page=page,
+            limit=limit,
+            detail_id=detail_id,
+            config=config,
         )
 
     async def my_activity(
@@ -908,18 +1149,26 @@ def build_me_tools(
             "favorite",
             "unfavorite",
             "mark_notifications_read",
+            "mark_notifications_unread",
+            "mark_notifications_important",
+            "unmark_notifications_important",
             "mark_messages_read",
+            "mark_messages_unread",
+            "mark_messages_important",
+            "unmark_messages_important",
             "apply_quota",
             "grant_fishing_bait",
         ],
         config: RunnableConfig,
         ids: list[int] | None = None,
+        folder: Literal["inbox", "outbox"] = "inbox",
         reason: str = "",
     ) -> tuple[str, dict[str, Any]]:
         return await _run_my_action(
             client,
             action=action,
             ids=ids or [],
+            folder=folder,
             reason=reason,
             config=config,
         )
@@ -927,9 +1176,32 @@ def build_me_tools(
     async def my_delete_notifications(
         ids: list[int],
         config: RunnableConfig,
+        include_important: bool = False,
     ) -> str:
         text, _ = await _run_my_action(
-            client, action="delete_notification", ids=ids, reason="", config=config
+            client,
+            action="delete_notification",
+            ids=ids,
+            include_important=include_important,
+            reason="",
+            config=config,
+        )
+        return text
+
+    async def my_delete_messages(
+        ids: list[int],
+        config: RunnableConfig,
+        folder: Literal["inbox", "outbox"] = "inbox",
+        include_important: bool = False,
+    ) -> str:
+        text, _ = await _run_my_action(
+            client,
+            action="delete_message",
+            ids=ids,
+            folder=folder,
+            include_important=include_important,
+            reason="",
+            config=config,
         )
         return text
 
@@ -981,44 +1253,41 @@ def build_me_tools(
             config=config,
         )
 
-    support_desc = (
-        "在对话框内直接处理客服工单与满意度评分：查询/提交/补充/转人工工单，"
-        "确认已解决并打 1-5 星评分，或在答疑完成后弹出「确认已解决 + 五星评分」卡片。"
-    )
+    support_desc = "处理个人客服工单与评分（查/建/回/转人工/完结打分/弹评分卡）。"
     if extension_catalog.strip():
-        support_desc += (
-            f"当前支持扩展工单分类：{extension_catalog.strip()}"
-            "（申请前建议先查 FAQ 了解要求，open 时传入对应 category）。"
-        )
+        support_desc += f"扩展分类：{extension_catalog.strip()}（先查 FAQ 再 open）。"
 
     return [
         StructuredTool.from_function(
             coroutine=my_inbox,
             name="my_inbox",
-            description="查看当前用户的未读统计、站内通知或私信列表。",
+            description="查未读统计、筛选/翻页看通知和站内信，或传 detail_id 读全文。",
             args_schema=MyInboxArgs,
         ),
         StructuredTool.from_function(
             coroutine=my_activity,
             name="my_activity",
-            description="查看收藏、留言、额度或钓鱼档案（鱼饵/背包/被抢/榜单）。",
+            description="查收藏、留言、额度或钓鱼档案。",
             args_schema=MyActivityArgs,
         ),
         StructuredTool.from_function(
             coroutine=my_action,
             name="my_action",
-            description=(
-                "个人操作：收藏、标已读、申额度、或用户讨鱼饵时由你自由决定给不给/给多少"
-                "（grant_fishing_bait，每日刷20上限25，趣味道具）。"
-            ),
+            description="个人常规操作：收藏、批量标已读/未读/重要、申额度、赏鱼饵(每日刷20上限25)。",
             args_schema=MyActionArgs,
             response_format="content_and_artifact",
         ),
         StructuredTool.from_function(
             coroutine=my_delete_notifications,
             name="my_delete_notifications",
-            description="永久删除本人的站内通知副本（高危操作，自动弹确认卡）。",
+            description="批量删本人通知（弹确认卡，≤50，默认跳过重要）。",
             args_schema=MyDeleteNotificationsArgs,
+        ),
+        StructuredTool.from_function(
+            coroutine=my_delete_messages,
+            name="my_delete_messages",
+            description="批量删本人站内信（弹确认卡，≤50，默认跳过重要）。",
+            args_schema=MyDeleteMessagesArgs,
         ),
         StructuredTool.from_function(
             coroutine=my_support,
@@ -1030,10 +1299,7 @@ def build_me_tools(
         StructuredTool.from_function(
             coroutine=request_operator_decision,
             name="request_operator_decision",
-            description=(
-                "遇到需要站长/运营官审批或越权决策的请求时，异步向运营侧发起协作申请（非阻塞，"
-                "不打断后续对话，并展示实时进度卡；仅已登录常规账号可用，受频次限制）。"
-            ),
+            description="异步向站长/运营官提交审批或协作申请（非阻塞，带进度卡）。",
             args_schema=RequestOperatorDecisionArgs,
             response_format="content_and_artifact",
         ),
