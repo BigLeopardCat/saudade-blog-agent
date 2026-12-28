@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "playwright": "1.64.1",
+    "playwright": "1.66.1",
     "esbuild": "0.28.2",
     "typescript": "5.9.3"
   },
@@ -19,6 +19,6 @@
     "node": ">=24.22.1 <25"
   },
   "dependencies": {
-    "eventsource-parser": "4.1.2"
+    "eventsource-parser": "4.1.3"
   }
 }
