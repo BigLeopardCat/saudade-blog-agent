@@ -152,7 +152,7 @@ async def test_observability_score_records_locally_and_exports_to_langfuse(
         base_dir=tmp_path,
     )
     assert exported is True
-    assert captured[0]["traceId"] == "tr_abc12345"
+    assert captured[0]["traceId"] == "abc12345000000000000000000000000"
     assert captured[0]["name"] == "error_feedback"
     assert captured[0]["value"] == 0.0
 

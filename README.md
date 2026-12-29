@@ -14,10 +14,10 @@
 
 A production **LangGraph v2.1** AI Agent runtime powering [saudade.site](https://saudade.site/) — paired with a Live2D chat widget, a unified **Rust/Axum host gateway** ([Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)), an Outbox-driven **Hybrid RAG** pipeline, and an **OAuth 2.1 MCP Server** that turns external clients (such as mobile/web Gemini) into a guarded blog operator.
 
-- **Visitors (4 tools)**: natural conversation, multimodal image input, IP location/weather awareness, Hybrid RAG (`PostgreSQL tsvector` + `pgvector` RRF + dual-signal relevance gate) article search & section-level reading, and instant browser actions (`page_action`).
-- **Signed-in Users (7 tools)**: personal inbox, favorites, guestbook history, and idempotent self-service actions (`my_action`).
-- **Administrators (27 tools incl. extensions)**: site overview, host diagnostics & reports, article drafting/editing, talks, gallery & album management, two-stage AI image generation, moderation & comment replies, taxonomy, announcements, todos, accounts, **DBOS background scheduling**, **0-token `HealthWatchdog`**, and **IoT MCP** (`mcp_servers/iot/`).
-- **External MCP Clients (33 blog operator tools)**: Streamable HTTP `/mcp` with standard **OAuth 2.1 Discovery & PKCE**, exposing guarded blog operations, content health audits, and daily SLO digests.
+- **Visitors (4 tools)**: natural conversation, multimodal image input, IP location/weather awareness, Hybrid RAG (`PostgreSQL tsvector` + `pgvector` RRF + dual-signal relevance gate) article search & section-level reading, business playbook (`kb`), and instant browser actions (`page_action`).
+- **Signed-in Users (11 tools)**: personal inbox, favorites, guestbook & fishing activity, idempotent self-service actions (`my_action`), HITL-guarded bulk notification/message deletion, support tickets (`my_support`), and async operator escalation (`request_operator_decision`).
+- **Administrators (29 core tools + extensions)**: site overview, host diagnostics & reports, article drafting/editing, talks, gallery & album management, two-stage AI image generation, moderation & comment replies, taxonomy, announcements, todos, accounts, **Autonomous Steward ops**, **DBOS background scheduling**, **0-token `HealthWatchdog`**, and **IoT MCP** (`mcp_servers/iot/`).
+- **External MCP Clients (up to 32 blog operator tools across `read_only` / `standard` / `full`)**: Streamable HTTP `/mcp` with standard **OAuth 2.1 Discovery & PKCE** and single-use signed multipart gallery upload tickets (`/mcp/uploads/*`), exposing guarded blog operations, content health audits, and daily SLO digests.
 
 ---
 
@@ -28,7 +28,7 @@ Built on **native LangGraph (`create_agent`)** + **ADR-0041 async Run state mach
 ```mermaid
 flowchart LR
     Widget["Live2D Widget (/api/v1/chat/runs)"] --> RustBFF["Rust Host Gateway (/api/v1/* + RBAC + Idempotency)"]
-    Gemini["Gemini / MCP Clients"] -->|"OAuth 2.1 PKCE + Streamable HTTP /mcp"| BlogMCP["Blog Operator MCP Server (33 tools)"]
+    Gemini["Gemini / MCP Clients"] -->|"OAuth 2.1 PKCE + Streamable HTTP /mcp"| BlogMCP["Blog Operator MCP Server (14/27/32 tools)"]
     BlogMCP -->|"Short-lived Scoped Delegation"| RustBFF
     RustBFF -->|"POST /v1/threads/{id}/runs (202) & Resumable SSE"| Runs["FastAPI Run Runtime + PostgresRunStore"]
     Runs --> Graph["LangGraph Agent Core (agent/v2/)"]

@@ -25,7 +25,7 @@
 
 ### 1.2 宿主机委托链路（零长期登录密钥）
 
-Agent 进程不持有博客登录 `JWT_SECRET` 或 `BLOG_DELEGATION_SECRET`。每次 MCP 调用需要访问博客 `/api/v1/*` 时，通过 `RUN_SETTLE_SECRET` 签名请求宿主 `POST /api/v1/internal/mcp/mint-delegation` 换取短命 `Scope::Steward` 委托令牌（仅内存缓存，绝不落盘），权限严格受限于宿主 `STEWARD_READS` + 受控写白名单。
+Agent 进程不持有博客登录 `JWT_SECRET` 或 `BLOG_DELEGATION_SECRET`。每次 MCP 调用需要访问博客 `/api/v1/*` 时，通过 `MCP_MINT_SECRET` 签名请求宿主 `POST /api/v1/internal/mcp/mint-delegation` 换取短命 `Scope::Steward` 委托令牌（仅内存缓存，绝不落盘），权限严格受限于宿主 `STEWARD_READS` + 受控写白名单。
 
 ---
 

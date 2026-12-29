@@ -14,10 +14,10 @@
 
 运行于 [saudade.site](https://saudade.site/) 的生产级 **LangGraph v2.1** AI Agent 运行时，配套 Live2D 聊天挂件、统一 **Rust/Axum 宿主网关**（[Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)）、Outbox 增量 **Hybrid RAG** 管道以及支持 **OAuth 2.1** 的 **MCP Server**（可直接将手机/网页端 Gemini 接入为受控博客运营官）。
 
-- **面向游客（4 工具）**：自然对话、多模态图片理解、IP 位置与天气感知、Hybrid RAG（`PostgreSQL tsvector` + `pgvector` RRF + 双信号相关度门控）文章检索与章节精读，以及前端直达动作（`page_action`）。
-- **面向登录用户（7 工具）**：个人收件箱、收藏与河灯留言动态查询，以及幂等个人操作（`my_action`）。
-- **面向管理员（27 工具含扩展）**：站点总览、主机诊断与报表、文章起草/编辑、说说管理、图库相册整理、两阶段 AI 生图、评论审核与回复、分类标签、全站公告、待办与账号风控，并支持 **DBOS 后台定时任务**、**0-token `HealthWatchdog`** 与 **IoT MCP**（`mcp_servers/iot/`）。
-- **面向外部 MCP 客户端（33 运营工具）**：Streamable HTTP `/mcp` + 标准 **OAuth 2.1 Discovery & PKCE**，开放受控博客运维、内容健康审计与每日 SLO 简报。
+- **面向游客（4 工具）**：自然对话、多模态图片理解、IP 位置与天气感知、Hybrid RAG（`PostgreSQL tsvector` + `pgvector` RRF + 双信号相关度门控）文章检索与章节精读、结构化业务知识库（`kb`），以及前端直达动作（`page_action`）。
+- **面向登录用户（11 工具）**：个人收件箱、收藏/河灯/钓鱼动态查询、幂等个人操作（`my_action`）、HITL 审批删通知/站内信、客服工单（`my_support`）与异步站长协作申请（`request_operator_decision`）。
+- **面向管理员（29 核心工具 + 扩展）**：站点总览、主机诊断与报表、文章起草/编辑、说说管理、图库相册整理、两阶段 AI 生图、评论审核与回复、分类标签、全站公告、待办与账号风控，并支持 **Autonomous Steward 运营记忆**、**DBOS 后台定时任务**、**0-token `HealthWatchdog`** 与 **IoT MCP**（`mcp_servers/iot/`）。
+- **面向外部 MCP 客户端（按策略开放 14 / 27 / 32 运营工具）**：Streamable HTTP `/mcp` + 标准 **OAuth 2.1 Discovery & PKCE** + 一次性签名图库直传票据（`/mcp/uploads/*`），开放受控博客运维、内容健康审计与每日 SLO 简报。
 
 ---
 
@@ -28,7 +28,7 @@
 ```mermaid
 flowchart LR
     Widget["Live2D 挂件 (/api/v1/chat/runs)"] --> RustBFF["Rust 宿主网关 (/api/v1/* + RBAC + 幂等)"]
-    Gemini["Gemini / MCP 客户端"] -->|"OAuth 2.1 PKCE + Streamable HTTP /mcp"| BlogMCP["博客运营 MCP Server (33 工具)"]
+    Gemini["Gemini / MCP 客户端"] -->|"OAuth 2.1 PKCE + Streamable HTTP /mcp"| BlogMCP["博客运营 MCP Server (14/27/32 工具)"]
     BlogMCP -->|"短寿命作用域委托令牌"| RustBFF
     RustBFF -->|"POST /v1/threads/{id}/runs (202) & 可续传 SSE"| Runs["FastAPI Run 运行时 + PostgresRunStore"]
     Runs --> Graph["LangGraph Agent 核心 (agent/v2/)"]
