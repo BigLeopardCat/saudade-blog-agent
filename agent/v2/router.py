@@ -217,13 +217,7 @@ async def v2_delete_checkpoint(conversation_id: int, request: Request) -> dict[s
         raise HTTPException(status_code=401, detail="无效的 checkpoint 清理断言")
     thread_id = f"u{claims['uid']}:c{conversation_id}"
     runtime = get_runtime(request)
-    adelete = getattr(runtime.checkpointer, "adelete_thread", None)
-    if callable(adelete):
-        await adelete(thread_id)
-    else:
-        delete_sync = getattr(runtime.checkpointer, "delete_thread", None)
-        if callable(delete_sync):
-            delete_sync(thread_id)
+    await runtime.run_manager.delete_thread(thread_id)
     logger.info("[v2.checkpoint] deleted thread=%s", thread_id)
     return {"deleted": True}
 

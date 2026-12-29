@@ -30,6 +30,7 @@ from agent.scheduling.service import (
     SCHEDULER_TIMEZONE,
     resolve_scheduling_dsn,
 )
+from agent.v2.client import _host_base_url
 from agent.v2.steward.pretriage import run_escalation_maintenance_sweep
 from agent.v2.steward.store import PostgresStewardStore
 from config.settings import settings
@@ -61,7 +62,7 @@ def _fetch_site_json(
     *,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any] | list[Any] | None:
-    base = settings.agent_admin_base.rstrip("/")
+    base = _host_base_url()
     try:
         resp = client.get(
             f"{base}{path}",
@@ -205,7 +206,7 @@ def deliver_scheduled_result(
         raise RuntimeError(
             f"Missing background delegation token for owner_id={owner_id}; cannot deliver {run_id}"
         )
-    base = settings.agent_admin_base.rstrip("/")
+    base = _host_base_url()
     payload: dict[str, Any] = {
         "runId": run_id,
         "title": _truncate(title, _MAX_TITLE_CHARS),

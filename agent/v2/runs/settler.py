@@ -137,7 +137,7 @@ class HttpRunSettler:
                             ),
                         }
                         resp = await client.post(url, content=body, headers=headers)
-                        if resp.status_code >= 500:
+                        if resp.status_code == 409 or resp.status_code >= 500:
                             raise _RetryableSettlementError(f"HTTP {resp.status_code}")
                         if not resp.is_success:
                             logger.warning(

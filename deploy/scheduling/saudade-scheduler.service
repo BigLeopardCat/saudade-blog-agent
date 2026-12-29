@@ -23,6 +23,7 @@ StateDirectoryMode=0750
 CacheDirectory=saudade-agent
 CacheDirectoryMode=0750
 ReadWritePaths=/var/lib/saudade-agent /var/cache/saudade-agent
+InaccessiblePaths=-/etc/saudade/blog-runtime.env -/etc/saudade/embedding-api-key
 ProtectSystem=strict
 ProtectHome=true
 NoNewPrivileges=true

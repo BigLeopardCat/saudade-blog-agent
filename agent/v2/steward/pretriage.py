@@ -21,6 +21,7 @@ from typing import Any
 
 import httpx
 
+from agent.v2.client import _host_base_url
 from agent.v2.runs.settler import sign_internal_request_headers
 from agent.v2.steward.models import LedgerEntry, MemoryItem
 from agent.v2.steward.store import StewardStore
@@ -281,7 +282,7 @@ def run_escalation_maintenance_sweep(
         logger.debug("[pretriage] INTERNAL_MESSAGE_SECRET not configured; skipping sweep")
         return result
 
-    base = settings.agent_admin_base.rstrip("/")
+    base = _host_base_url()
     own_client = http_client is None
     client = http_client or httpx.Client(trust_env=False, timeout=10.0)
     ledger_entries: list[LedgerEntry] = []
