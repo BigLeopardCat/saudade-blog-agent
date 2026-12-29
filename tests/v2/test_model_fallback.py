@@ -15,7 +15,12 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphInterrupt
 
-from agent.v2.fallback import FallbackStats, is_fallback_eligible_error
+from agent.v2.fallback import (
+    FallbackStats,
+    ResilientModelFallbackMiddleware,
+    _strip_provider_specific_settings,
+    is_fallback_eligible_error,
+)
 from agent.v2.graph import build_graph
 from agent.v2.state import CallerIdentity, Role, RunContext
 from config.settings import Settings
@@ -243,3 +248,82 @@ def test_settings_fallback_resolution() -> None:
     assert model == "deepseek-v4-flash"
     assert base == "https://api.deepseek.com"
     assert key == "sk-backup"
+
+
+def test_sync_fallback_chain_and_setting_sanitization() -> None:
+    primary = _FailingChatModel(
+        messages=iter([]),
+        exc_factory=lambda: _http_status_error(503),
+    )
+    backup1 = _FailingChatModel(
+        messages=iter([]),
+        exc_factory=lambda: _http_status_error(429),
+    )
+    backup2 = _StaticReplyModel(messages=iter([]), reply_text="backup-2 ok")
+    stats = FallbackStats()
+    mw = ResilientModelFallbackMiddleware((backup1, backup2), stats=stats)
+
+    class _FakeReq:
+        def __init__(self, model: Any, model_settings: dict[str, Any]) -> None:
+            self.model = model
+            self.model_settings = model_settings
+
+        def override(self, **kwargs: Any) -> _FakeReq:
+            return _FakeReq(
+                kwargs.get("model", self.model),
+                kwargs.get("model_settings", self.model_settings),
+            )
+
+    req: Any = _FakeReq(
+        primary,
+        {"temperature": 0.5, "extra_body": {"thinking": True}, "prompt_cache_key": "k1"},
+    )
+    sanitized = _strip_provider_specific_settings(req)
+    assert sanitized.model_settings == {"temperature": 0.5}
+
+    def _handler(r: Any) -> Any:
+        return r.model.invoke([HumanMessage(content="ping")])
+
+    res = mw.wrap_model_call(req, _handler)
+    assert isinstance(res, AIMessage)
+    assert res.content == "backup-2 ok"
+    assert primary.calls == 1
+    assert backup1.calls == 1
+    assert backup2.calls == 1
+    assert stats.snapshot()["succeeded"] == 1
+
+
+@pytest.mark.anyio
+async def test_fallback_stops_immediately_when_backup_raises_400() -> None:
+    primary = _FailingChatModel(
+        messages=iter([]),
+        exc_factory=lambda: _http_status_error(503),
+    )
+    backup1 = _FailingChatModel(
+        messages=iter([]),
+        exc_factory=lambda: _http_status_error(400),
+    )
+    backup2 = _StaticReplyModel(messages=iter([]), reply_text="should not be reached")
+    stats = FallbackStats()
+
+    graph = build_graph(
+        model=primary,
+        fallback_models=(backup1, backup2),
+        fallback_stats=stats,
+        tools=[],
+        role=Role.VISITOR,
+        checkpointer=MemorySaver(),
+        enable_summarization=False,
+    )
+    caller = CallerIdentity(uid=0, role=Role.VISITOR, conversation_id=9004)
+    cfg: RunnableConfig = {"configurable": {"thread_id": caller.thread_id}}
+    with pytest.raises(openai.APIStatusError):
+        await graph.ainvoke(
+            {"messages": [HumanMessage(content="bad request on backup")]},
+            config=cfg,
+            context=RunContext.from_caller(caller),
+        )
+    assert backup1.calls == 1
+    assert backup2.calls == 0
+    assert stats.snapshot()["failed"] == 1
+
