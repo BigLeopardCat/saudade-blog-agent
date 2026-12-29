@@ -124,7 +124,9 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                 const sentAt = Date.now();
                 ctx.state.activeRound = { roundId, userItemId, msg, convId: roundConvId, silent,
                     invalidation: {
-                        confirmationAttempted: !!opts.confirmToken || opts.resumeInvalidation?.confirmationAttempted === true,
+                        confirmationAttempted: !!opts.confirmToken
+                            || opts.approvalDecision === 'approve'
+                            || opts.resumeInvalidation?.confirmationAttempted === true,
                         articleIdsToRefresh: [...new Set((opts.confirmAsk?.article_ids_to_refresh
                                 || opts.resumeInvalidation?.articleIdsToRefresh || [])
                                 .filter(id => Number.isSafeInteger(id) && id > 0))],
@@ -388,7 +390,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                 });
                                 const askCard = {
                                     id: 'v2-' + (data.proposal_id || items[0]?.call_id || roundId),
-                                    token: 'hitl-v2',
+                                    token: data.proposal_id || ('hitl-v2-' + roundId),
                                     v2: true,
                                     run_id: roundState.runId || '',
                                     proposal_id: data.proposal_id || '',

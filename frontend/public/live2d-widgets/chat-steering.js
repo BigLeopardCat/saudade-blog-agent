@@ -9,8 +9,14 @@
   g.__waifuSteering = (ctx, engine) => {
     const { input, messages, chatPanel } = ctx.dom;
     const actor = () => {
-      try { return String(JSON.parse(atob(localStorage.getItem('tokenKey').split('.')[1])).sub); }
-      catch (_) { return ''; }
+      try {
+        const raw = (localStorage.getItem('tokenKey') || '').split('.')[1] || '';
+        if (!raw) return '';
+        const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const sub = JSON.parse(atob(padded)).sub;
+        return sub != null ? String(sub) : '';
+      } catch (_) { return ''; }
     };
     const key = () => 'saudade-chat-inputs:' + actor();
     const load = () => {

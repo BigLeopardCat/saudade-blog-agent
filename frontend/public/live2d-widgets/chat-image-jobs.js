@@ -41,8 +41,18 @@
     let forbidden = false;
     const watches = new Map(), pending = new Map(), acknowledged = new Set();
     const token = () => localStorage.getItem('tokenKey') || '';
+    const isNonAdminJwt = () => {
+      try {
+        const parts = token().split('.');
+        if (parts.length !== 3 || !parts[1]) return false;
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+        const role = String(JSON.parse(atob(padded)).role || '').toLowerCase();
+        return !!role && role !== 'admin' && role !== 'superadmin';
+      } catch (_) { return false; }
+    };
     const active = () => !document.hidden && panel.classList.contains('active')
-      && token() && ctx.state.conv != null;
+      && token() && !isNonAdminJwt() && ctx.state.conv != null;
     const current = () => `${token()}:${ctx.state.conv}`;
     const reset = () => {
       for (const controller of watches.values()) controller.abort();

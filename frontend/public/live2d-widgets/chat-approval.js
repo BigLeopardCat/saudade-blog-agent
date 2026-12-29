@@ -66,6 +66,9 @@
       const view = read(ask.convId), old = view.records.find(row => row.id === ask.id);
       const anchor = owners.get(ask.id);
       const row = { ...old, id: ask.id, task_id: ask.task_id, q: ask.q, exp: ask.exp,
+        v2: !!(ask.v2 ?? old?.v2),
+        token: ask.token || old?.token || '',
+        opts: Array.isArray(ask.opts) ? ask.opts : old?.opts,
         run_id: ask.run_id || old?.run_id || '',
         proposal_id: ask.proposal_id || old?.proposal_id || '',
         notices: ask.notices,
@@ -386,6 +389,29 @@
       restoreRecords();
       if (ctx.state.isSending || ctx.state.confirmRound || ctx.state.approvalBusy) return;
       if (ctx.state.pendingAsk && !force) { syncAsk(); return; }
+      if (ctx.state.pendingAsk?.v2) {
+        const v2Ask = ctx.state.pendingAsk;
+        const token = localStorage.getItem('tokenKey');
+        if (!v2Ask.run_id || !token) { syncAsk(); return; }
+        try {
+          const runResp = await fetch(`/api/v1/chat/runs/${encodeURIComponent(v2Ask.run_id)}`, {
+            headers: { Authorization: 'Bearer ' + token },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!runResp.ok) { syncAsk(); return; }
+          const runBody = await runResp.json();
+          const st = runBody?.status || runBody?.data?.status || '';
+          if (st && st !== 'interrupted') {
+            askSettle('此操作已不再等待确认，请查看后续结果。', undefined,
+                      'closed', { ...v2Ask, convId: ctx.state.conv });
+            ctx.state.pendingAsk = null;
+            askBox.classList.remove('active');
+          } else {
+            syncAsk();
+          }
+        } catch (_) { syncAsk(); }
+        return;
+      }
       const conv = ctx.state.conv, owner = actor(), token = localStorage.getItem('tokenKey');
       if (!owner || !conv || restoring === owner + ':' + conv) return;
       const key = owner + ':' + conv, version = ++revision;

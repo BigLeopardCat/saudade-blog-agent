@@ -137,7 +137,7 @@ export function createCommandDispatcher({ browserActions, roundConvId, msg, proc
         }
         if (c.kind === 'tour') {
             try {
-                const panel = document.getElementById('waifu-chat-panel');
+                const panel = document.getElementById('waifu-chat');
                 if (panel) panel.classList.remove('active');
             } catch {}
             window.dispatchEvent(new CustomEvent('saudade-tour-start', {

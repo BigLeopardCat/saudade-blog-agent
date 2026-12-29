@@ -1,7 +1,7 @@
 import {ui} from './locale.js';
 import { createStatusIcon } from './status-icons.js';
-/** @returns {{text: string, steps: import('./host').ProgressStep[], mutatedTools: string[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null}} */
-export function createReplyState() { return { text: '', steps: [], mutatedTools: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null }; }
+/** @returns {{text: string, steps: import('./host').ProgressStep[], mutatedTools: string[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null, processBox: HTMLDetailsElement | null, initialized: boolean}} */
+export function createReplyState() { return { text: '', steps: [], mutatedTools: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null, processBox: null, initialized: false }; }
 export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle, onBubble, handleControl, onAccepted = undefined }) {
     const { messages } = ctx.dom;
     const { scrollToBottom, broadcast, makeProcessBox, getCollapsePref, setCollapsePref } = engine;
@@ -31,36 +31,42 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         }, 1200);
     };
     kickTyping();
-    const previousProcess = opts.processFrom && opts.processFrom.querySelector('.agent-process');
-    state.steps = previousProcess ? [...previousProcess.querySelectorAll('.agent-process-line')]
-        .map(window.__waifuWorkProgress.fromLine) : [...(opts.previousProcess || [])];
-    let processBox = previousProcess || null;
-    if (!processBox && state.steps.length) {
-        processBox = makeProcessBox(!getCollapsePref());
-        for (const step of state.steps) {
-            if (step.work)
-                window.__waifuWorkProgress.upsert(processBox, step, line => engine.appendProcessLine(processBox, line));
-            else {
-                const line = document.createElement('div');
-                line.className = 'agent-process-line ' + (step.cls || 'step');
-                line.textContent = step.text;
-                processBox.querySelector('.agent-process-body').appendChild(line);
+    let processBox = state.processBox || null;
+    if (!state.initialized) {
+        state.initialized = true;
+        const previousProcess = opts.processFrom && opts.processFrom.querySelector('.agent-process');
+        state.steps = previousProcess ? [...previousProcess.querySelectorAll('.agent-process-line')]
+            .map(window.__waifuWorkProgress.fromLine) : [...(opts.previousProcess || [])];
+        processBox = previousProcess || null;
+        if (!processBox && state.steps.length) {
+            processBox = makeProcessBox(!getCollapsePref());
+            for (const step of state.steps) {
+                if (step.work)
+                    window.__waifuWorkProgress.upsert(processBox, step, line => engine.appendProcessLine(processBox, line));
+                else {
+                    const line = document.createElement('div');
+                    line.className = 'agent-process-line ' + (step.cls || 'step');
+                    line.textContent = step.text;
+                    processBox.querySelector('.agent-process-body').appendChild(line);
+                }
             }
         }
-    }
-    ctx.state.activeRound.process = state.steps;
-    if (processBox) {
-        div.insertBefore(processBox, state.typingEl);
-        const note = document.createElement('div');
-        note.className = 'agent-process-line continuation';
-        ui.text(note, "从已保存的进度继续", {});
-        processBox.querySelector('.agent-process-body').appendChild(note);
-        state.steps.push({ cls: 'continuation', text: note.textContent });
+        ctx.state.activeRound.process = state.steps;
+        if (processBox) {
+            state.processBox = processBox;
+            div.insertBefore(processBox, state.typingEl);
+            const note = document.createElement('div');
+            note.className = 'agent-process-line continuation';
+            ui.text(note, "从已保存的进度继续", {});
+            processBox.querySelector('.agent-process-body').appendChild(note);
+            state.steps.push({ cls: 'continuation', text: note.textContent });
+        }
     }
     const ensureProcessBox = () => {
         if (processBox)
             return processBox;
         processBox = makeProcessBox(!getCollapsePref());
+        state.processBox = processBox;
         processBox.addEventListener('toggle', () => {
             setCollapsePref(!processBox.open);
         });
@@ -112,8 +118,11 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         const { type, data, seq } = ev;
         if (!ownsRound())
             throw staleRound();
-        if (typeof seq === 'number' && seq > state.lastSeq)
+        if (typeof seq === 'number') {
+            if (seq <= state.lastSeq)
+                return;
             state.lastSeq = seq;
+        }
         kickTyping();
         if (ev.type === 'error') {
             state.terminal = true;
@@ -170,15 +179,19 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         scrollToBottom(messages, false, !!data);
         broadcast({ t: 'token', text: data, roundId });
     });
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-            break;
-        armIdle();
-        protocol.feed(decoder.decode(value, { stream: true }));
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done)
+                break;
+            armIdle();
+            protocol.feed(decoder.decode(value, { stream: true }));
+        }
+        protocol.feed(decoder.decode());
+        protocol.finish();
+    } finally {
+        try { reader.releaseLock(); } catch (_) { }
     }
-    protocol.feed(decoder.decode());
-    protocol.finish();
 }
 export function preservePartialReply(ctx, engine, roundId, state, div) {
     if ((state.text).trim()) {

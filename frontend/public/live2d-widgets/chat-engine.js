@@ -182,17 +182,41 @@
       const live = ctx.state.live;
 
       let pullSeq = 0; // 拉取序号：adopt/convGone/新拉取自增，在途旧响应据此作废
-      const convPrefKey = () => {
-        const tk = localStorage.getItem('tokenKey');
-        return 'chat_conv_' + (tk || 'guest');
+      const decodeJwtSub = (rawToken) => {
+        try {
+          if (!rawToken || typeof rawToken !== 'string') return '';
+          const parts = rawToken.split('.');
+          if (parts.length < 2) return '';
+          const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+          const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+          const payload = JSON.parse(atob(padded));
+          return payload && payload.sub != null ? String(payload.sub) : '';
+        } catch (_) { return ''; }
       };
-      // 缓存键按会话分桶（游客固定 'chat_history_guest' 不变）：多会话共键会让
-      // 'd'+DB主键 跨会话重叠错并（同号主键在不同会话内容不同），必须分键；
-      // conv 未定（auto 态）用 '_auto' 哨兵后缀
-      const historyKey = () => {
+      const storageScope = () => {
         const tk = localStorage.getItem('tokenKey');
-        if (!tk) return 'chat_history_guest';
-        return 'chat_history_' + tk + (ctx.state.conv === null ? '_auto' : '_' + ctx.state.conv);
+        if (!tk) return 'guest';
+        const uid = decodeJwtSub(tk);
+        return uid ? ('u' + uid) : 'guest';
+      };
+      const purgeLegacyJwtKeys = () => {
+        try {
+          for (let i = localStorage.length - 1; i >= 0; i--) {
+            const k = localStorage.key(i);
+            if (k && (k.indexOf('chat_conv_eyJ') === 0 || k.indexOf('chat_history_eyJ') === 0)) {
+              localStorage.removeItem(k);
+            }
+          }
+        } catch (_) {}
+      };
+      purgeLegacyJwtKeys();
+      const convPrefKey = () => 'chat_conv_' + storageScope();
+      // 缓存键按 uid + 会话分桶（绝不把原始 JWT 写入 localStorage 键名）：
+      // 多会话共键会让 'd'+DB主键 跨会话重叠错并，conv 未定（auto 态）用 '_auto' 哨兵后缀
+      const historyKey = () => {
+        const scope = storageScope();
+        if (scope === 'guest') return 'chat_history_guest';
+        return 'chat_history_' + scope + (ctx.state.conv === null ? '_auto' : '_' + ctx.state.conv);
       };
       // 刷新恢复上次会话：有持久化 pref（上次显式会话）→ 采纳；无 → auto 态
       // （服务端决议）。空白态（needCreate）不持久化——服务端无空会话实体，
@@ -230,9 +254,9 @@
       // 膨胀；会话被删后其镜像随删）。游客键/当前键/_auto 不动
       const pruneConvCaches = (keepIds) => {
         try {
-          const tk = localStorage.getItem('tokenKey');
-          if (!tk) return;
-          const prefix = 'chat_history_' + tk + '_';
+          const scope = storageScope();
+          if (scope === 'guest') return;
+          const prefix = 'chat_history_' + scope + '_';
           const keep = new Set(keepIds || []);
           for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
@@ -618,15 +642,8 @@
         };
         restoreBusyLease();
       }
-      // 从 JWT 提取用户 ID
-      const getUserId = () => {
-        try {
-          const t = localStorage.getItem('tokenKey');
-          if (!t) return '';
-          const payload = JSON.parse(atob(t.split('.')[1]));
-          return payload.sub || '';
-        } catch { return ''; }
-      };
+      // 从 JWT 提取用户 ID（兼容 Base64URL）
+      const getUserId = () => decodeJwtSub(localStorage.getItem('tokenKey'));
       const rememberedName = () => {
         try {
           const v = JSON.parse(localStorage.getItem('saudade.lastUser') || 'null');

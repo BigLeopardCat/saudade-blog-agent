@@ -208,7 +208,7 @@ export function createStream(onEvent: (event: ChatEvent) => void) {
       if (terminal) throw new Error('聊天结束后收到额外事件');
       const message = decode(event);
       terminal = message.type === 'done' || message.type === 'error'
-        || message.type === 'approval_request';
+        || message.type === 'approval_request' || message.type === 'cancelled';
       onEvent(message);
     },
   });

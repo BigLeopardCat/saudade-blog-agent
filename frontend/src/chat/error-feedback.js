@@ -345,6 +345,8 @@ export function createErrorFeedback(ctx) {
         submitBtn.className = 'chat-retry-btn chat-feedback-submit';
         ui.text(submitBtn, '提交反馈', {});
 
+        const ticketIdemKey = newIdempotencyKey();
+        const modalOverlay = overlay;
         submitBtn.addEventListener('click', async () => {
             submitBtn.disabled = true;
             cancelBtn.disabled = true;
@@ -356,19 +358,24 @@ export function createErrorFeedback(ctx) {
             const token = readToken();
             let uploadedUrls = [];
             if (pendingShots.length && token) {
-                status.textContent = `正在上传 ${pendingShots.length} 张截图…`;
-                try {
-                    uploadedUrls = await uploadScreenshots(pendingShots, token);
+                const needUpload = pendingShots.filter((s) => !s.uploadedUrl);
+                if (needUpload.length) {
+                    status.textContent = `正在上传 ${needUpload.length} 张截图…`;
+                    try {
+                        const freshUrls = await uploadScreenshots(needUpload, token);
+                        needUpload.forEach((s, idx) => { s.uploadedUrl = freshUrls[idx]; });
+                    }
+                    catch (err) {
+                        status.className = 'chat-feedback-status is-err';
+                        status.textContent = err?.message || '截图上传失败，请重试。';
+                        submitBtn.disabled = false;
+                        cancelBtn.disabled = false;
+                        renderThumbs();
+                        ui.text(submitBtn, '重新提交', {});
+                        return;
+                    }
                 }
-                catch (err) {
-                    status.className = 'chat-feedback-status is-err';
-                    status.textContent = err?.message || '截图上传失败，请重试。';
-                    submitBtn.disabled = false;
-                    cancelBtn.disabled = false;
-                    renderThumbs();
-                    ui.text(submitBtn, '重新提交', {});
-                    return;
-                }
+                uploadedUrls = pendingShots.map((s) => s.uploadedUrl).filter(Boolean);
             }
 
             const payload = buildTracePayload(meta, textarea.value, uploadedUrls);
@@ -406,7 +413,7 @@ export function createErrorFeedback(ctx) {
                         headers: {
                             'Content-Type': 'application/json',
                             'Authorization': 'Bearer ' + token,
-                            'Idempotency-Key': newIdempotencyKey(),
+                            'Idempotency-Key': ticketIdemKey,
                         },
                         body: JSON.stringify({
                             kind: 'ticket',
@@ -431,7 +438,7 @@ export function createErrorFeedback(ctx) {
                 ui.text(submitBtn, '已提交', {});
                 cancelBtn.disabled = false;
                 ui.text(cancelBtn, '关闭', {});
-                setTimeout(() => { if (overlay) closeModal(); }, 1600);
+                setTimeout(() => { if (overlay === modalOverlay) closeModal(); }, 1600);
             }
             else {
                 status.className = 'chat-feedback-status is-err';
