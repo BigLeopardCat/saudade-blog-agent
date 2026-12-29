@@ -19,6 +19,7 @@ import logging
 import re
 import secrets
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -102,6 +103,25 @@ def configure_oauth_revocation_pool(pool: Any | None) -> None:
     _REVOCATION_OP_COUNT = 0
 
 
+def _unpack_client_row(row: Any) -> tuple[str, Any, bool] | None:
+    """Support both psycopg `dict_row` mappings and positional tuple rows."""
+    if isinstance(row, Mapping):
+        cid = str(row.get("client_id") or "")
+        return (cid, row.get("redirect_uris"), bool(row.get("authorized"))) if cid else None
+    if isinstance(row, (tuple, list)) and len(row) >= 3:
+        return str(row[0]), row[1], bool(row[2])
+    return None
+
+
+def _unpack_client_uris_row(row: Any) -> tuple[Any, bool] | None:
+    """Support both psycopg `dict_row` mappings and positional tuple rows."""
+    if isinstance(row, Mapping):
+        return row.get("redirect_uris"), bool(row.get("authorized"))
+    if isinstance(row, (tuple, list)) and len(row) >= 2:
+        return row[0], bool(row[1])
+    return None
+
+
 async def setup_oauth_revocation_table() -> None:
     """Ensure OAuth persistence tables exist and preload registered DCR clients."""
     global _REVOCATION_TABLE_READY
@@ -113,13 +133,16 @@ async def setup_oauth_revocation_table() -> None:
             await conn.execute(stmt.strip())
         try:
             cur = await conn.execute(
-                "SELECT client_id, redirect_uris, authorized FROM mcp_oauth_clients"
+                "SELECT client_id, redirect_uris, authorized FROM mcp_oauth_clients "
+                "ORDER BY authorized DESC, created_at DESC LIMIT %s",
+                (_MAX_REGISTERED_CLIENTS,),
             )
             rows = await cur.fetchall() if hasattr(cur, "fetchall") else []
             for row in rows or ():
-                if len(row) < 3:
+                unpacked = _unpack_client_row(row)
+                if unpacked is None:
                     continue
-                cid, raw_uris, is_auth = str(row[0]), row[1], bool(row[2])
+                cid, raw_uris, is_auth = unpacked
                 if isinstance(raw_uris, str):
                     try:
                         raw_uris = json.loads(raw_uris)
@@ -175,9 +198,10 @@ async def _load_persisted_client(client_id: str) -> tuple[str, ...] | None:
                 (client_id,),
             )
             row = await cur.fetchone()
-        if not row or len(row) < 2:
+        unpacked = _unpack_client_uris_row(row) if row else None
+        if unpacked is None:
             return None
-        raw_uris, is_auth = row[0], bool(row[1])
+        raw_uris, is_auth = unpacked
         if isinstance(raw_uris, str):
             raw_uris = json.loads(raw_uris)
         if not isinstance(raw_uris, list):
@@ -203,6 +227,7 @@ def reset_oauth_state() -> None:
     _PASSKEY_FAILURES.clear()
     _DCR_ATTEMPTS.clear()
     _TOKEN_FAILURES.clear()
+    _AUTHORIZE_GET_ATTEMPTS.clear()
     configure_oauth_revocation_pool(None)
 
 
@@ -246,7 +271,12 @@ def _client_ip(request: Request) -> str:
             return real_ip
         xff = (request.headers.get("x-forwarded-for") or "").strip()
         if xff:
-            return xff.split(",")[0].strip()
+            hops = [part.strip() for part in xff.split(",") if part.strip()]
+            for hop in reversed(hops):
+                if not _is_trusted_proxy(hop):
+                    return hop
+            if hops:
+                return hops[0]
     return peer or "unknown"
 
 
@@ -372,13 +402,12 @@ async def _is_registered_redirect(
     if registered is not None:
         return redirect_uri in registered
     # Self-heal pre-restart DCR clients (e.g. Gemini cached client_id after an upgrade)
-    # strictly when client_id matches our DCR format and redirect_uri passes the host allowlist.
+    # strictly in memory when client_id matches our DCR format and redirect_uri passes the
+    # host allowlist; persistence to PG happens only after owner passkey verification on POST.
     if allow_rehydrate and _DCR_CLIENT_ID_RE.match(client_id):
         if len(_REGISTERED_CLIENTS) >= _MAX_REGISTERED_CLIENTS and not _evict_unverified_client():
             return False
-        uris = (redirect_uri,)
-        _REGISTERED_CLIENTS[client_id] = uris
-        await _persist_client(client_id, uris, authorized=False)
+        _REGISTERED_CLIENTS[client_id] = (redirect_uri,)
         logger.info("[mcp.oauth] rehydrated DCR client %s for allowlisted redirect", client_id)
         return True
     return False
@@ -415,6 +444,12 @@ def _verify_csrf_and_origin(request: Request, form_csrf: str) -> bool:
     return exp is not None and exp > time.monotonic()
 
 
+_MAX_WINDOW_KEYS = 4096
+_AUTHORIZE_GET_WINDOW_S = 60.0
+_AUTHORIZE_GET_MAX = 30
+_AUTHORIZE_GET_ATTEMPTS: dict[str, list[float]] = {}
+
+
 def _check_window_limit(
     bucket: dict[str, list[float]],
     key: str,
@@ -433,6 +468,12 @@ def _check_window_limit(
 
 def _record_window_event(bucket: dict[str, list[float]], key: str, *, window_s: float) -> None:
     now = time.monotonic()
+    if key not in bucket and len(bucket) >= _MAX_WINDOW_KEYS:
+        stale = [k for k, evs in bucket.items() if not any(now - ts < window_s for ts in evs)]
+        for k in stale:
+            bucket.pop(k, None)
+        while len(bucket) >= _MAX_WINDOW_KEYS:
+            bucket.pop(next(iter(bucket)), None)
     events = [ts for ts in bucket.get(key, []) if now - ts < window_s]
     events.append(now)
     bucket[key] = events
@@ -541,10 +582,13 @@ def _issue_token_pair(client_id: str, scope: str, secret: str) -> dict[str, Any]
     }
 
 
+_PKCE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{1,256}$")
+
+
 def _verify_pkce(code_verifier: str, expected_challenge: str, method: str) -> bool:
     if not expected_challenge or not code_verifier:
         return False
-    if method.upper() != "S256":
+    if method.upper() != "S256" or not _PKCE_VERIFIER_RE.match(code_verifier):
         return False
     computed = _b64u_encode(hashlib.sha256(code_verifier.encode("ascii")).digest())
     return hmac.compare_digest(computed, expected_challenge)
@@ -713,6 +757,15 @@ async def oauth_authorize_get(request: Request) -> HTMLResponse:
     """Render owner approval page for OAuth 2.1 authorization_code flow."""
     if not _oauth_enabled():
         return HTMLResponse("Blog MCP OAuth is disabled.", status_code=503)
+    ip = _client_ip(request)
+    if not _check_window_limit(
+        _AUTHORIZE_GET_ATTEMPTS,
+        ip,
+        window_s=_AUTHORIZE_GET_WINDOW_S,
+        max_events=_AUTHORIZE_GET_MAX,
+    ):
+        return HTMLResponse("请求过于频繁，请稍后再试。", status_code=429)
+    _record_window_event(_AUTHORIZE_GET_ATTEMPTS, ip, window_s=_AUTHORIZE_GET_WINDOW_S)
     qp = request.query_params
     response_type = (qp.get("response_type") or "").strip()
     client_id = (qp.get("client_id") or "").strip()

@@ -276,8 +276,9 @@ async def v2_drop_checkpoint_turn(
     caller = CallerIdentity(uid=claims["uid"], role=Role.USER, conversation_id=conversation_id)
     runtime = get_runtime(request)
     removed = 0
-    if runtime.thread_guard.is_active(caller.thread_id):
+    if await runtime.run_manager.store.get_active_run(caller.thread_id) is not None:
         raise HTTPException(status_code=409, detail="该会话仍在执行中，暂不可回滚")
+    await runtime.run_manager.store.invalidate_interrupted_proposals(caller.thread_id)
     try:
         graph = _build_turn_graph(runtime, caller)
         config = _build_run_config(caller)

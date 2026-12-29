@@ -16,6 +16,7 @@ import json
 import logging
 import secrets
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -76,7 +77,7 @@ class UploadTicket:
     favorite: bool
     article_id: int | None
     cover_fit: Literal["cover", "contain"]
-    status: Literal["pending", "completed"]
+    status: Literal["pending", "uploading", "completed"]
     expires_at: float
     result: dict[str, Any] | None = None
 
@@ -201,29 +202,61 @@ async def create_upload_ticket(
     return ticket
 
 
-def _row_to_ticket(row: tuple[Any, ...]) -> UploadTicket:
-    raw_res = row[11]
+def _row_to_ticket(row: Any) -> UploadTicket:
+    """Convert either a psycopg `dict_row` mapping or positional tuple into `UploadTicket`."""
+    if isinstance(row, Mapping):
+        tid = row["ticket_id"]
+        owner_uid = row["owner_uid"]
+        raw_storage = row["storage"]
+        folder_id = row.get("folder_id")
+        display_name = row.get("display_name")
+        description = row.get("description")
+        favorite = row.get("favorite")
+        article_id = row.get("article_id")
+        raw_fit = row.get("cover_fit")
+        raw_status = row.get("status")
+        exp_val = row["expires_at"]
+        raw_res = row.get("result_json")
+    else:
+        (
+            tid,
+            owner_uid,
+            raw_storage,
+            folder_id,
+            display_name,
+            description,
+            favorite,
+            article_id,
+            raw_fit,
+            raw_status,
+            exp_val,
+            raw_res,
+        ) = row[:12]
     if isinstance(raw_res, str):
         try:
             raw_res = json.loads(raw_res)
         except ValueError:
             raw_res = None
-    storage: Literal["local", "r2"] = "r2" if str(row[2]) == "r2" else "local"
-    fit: Literal["cover", "contain"] = "contain" if str(row[8]) == "contain" else "cover"
-    status: Literal["pending", "completed"] = (
-        "completed" if str(row[9]) == "completed" else "pending"
+    storage: Literal["local", "r2"] = "r2" if str(raw_storage) == "r2" else "local"
+    fit: Literal["cover", "contain"] = "contain" if str(raw_fit) == "contain" else "cover"
+    status_str = str(raw_status)
+    status: Literal["pending", "uploading", "completed"] = (
+        "completed"
+        if status_str == "completed"
+        else "uploading"
+        if status_str == "uploading"
+        else "pending"
     )
-    exp_val = row[10]
     exp_epoch = exp_val.timestamp() if hasattr(exp_val, "timestamp") else float(exp_val)
     return UploadTicket(
-        ticket_id=str(row[0]),
-        owner_uid=int(row[1]),
+        ticket_id=str(tid),
+        owner_uid=int(owner_uid),
         storage=storage,
-        folder_id=int(row[3]) if row[3] is not None else None,
-        display_name=str(row[4] or ""),
-        description=str(row[5] or ""),
-        favorite=bool(row[6]),
-        article_id=int(row[7]) if row[7] is not None else None,
+        folder_id=int(folder_id) if folder_id is not None else None,
+        display_name=str(display_name or ""),
+        description=str(description or ""),
+        favorite=bool(favorite),
+        article_id=int(article_id) if article_id is not None else None,
         cover_fit=fit,
         status=status,
         expires_at=exp_epoch,
@@ -257,6 +290,61 @@ async def get_upload_ticket(ticket_id: str) -> UploadTicket | None:
         except Exception:  # noqa: BLE001
             logger.warning("[mcp.upload] failed to read upload ticket", exc_info=True)
     return _TICKETS.get(ticket_id)
+
+
+async def claim_ticket_for_upload(ticket: UploadTicket) -> bool:
+    """Atomically transition a ticket from `pending` to `uploading` to block concurrent uploads."""
+    if ticket.status != "pending":
+        return False
+    pool = _TICKET_POOL
+    if pool is not None:
+        try:
+            if not _TICKET_TABLE_READY:
+                await setup_upload_ticket_table()
+            async with pool.connection() as conn:
+                cur = await conn.execute(
+                    """
+                    UPDATE mcp_upload_tickets
+                    SET status = 'uploading'
+                    WHERE ticket_id = %s AND status = 'pending'
+                    RETURNING ticket_id
+                    """,
+                    (ticket.ticket_id,),
+                )
+                row = await cur.fetchone()
+            if row is None:
+                return False
+            ticket.status = "uploading"
+            _TICKETS[ticket.ticket_id] = ticket
+            return True
+        except Exception:  # noqa: BLE001
+            logger.warning("[mcp.upload] failed to claim ticket atomically", exc_info=True)
+            return False
+    cached = _TICKETS.get(ticket.ticket_id)
+    if cached is not None and cached.status != "pending":
+        return False
+    ticket.status = "uploading"
+    _TICKETS[ticket.ticket_id] = ticket
+    return True
+
+
+async def release_ticket_claim(ticket: UploadTicket) -> None:
+    """Revert an `uploading` ticket back to `pending` when validation/upload fails."""
+    if ticket.status != "uploading":
+        return
+    ticket.status = "pending"
+    _TICKETS[ticket.ticket_id] = ticket
+    pool = _TICKET_POOL
+    if pool is not None:
+        try:
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE mcp_upload_tickets SET status = 'pending' "
+                    "WHERE ticket_id = %s AND status = 'uploading'",
+                    (ticket.ticket_id,),
+                )
+        except Exception:  # noqa: BLE001
+            logger.warning("[mcp.upload] failed to release ticket claim", exc_info=True)
 
 
 async def mark_ticket_completed(ticket: UploadTicket, result: dict[str, Any]) -> None:
@@ -322,6 +410,10 @@ def _render_upload_page(ticket: UploadTicket, sig: str) -> str:
             "const dz=document.getElementById('dz'),fi=document.getElementById('fileInput');"
             "const st=document.getElementById('status'),rs=document.getElementById('result');"
             "let busy=false;"
+            "function el(tag,cls,txt){const n=document.createElement(tag);"
+            "if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n;}"
+            "function safeUrl(u){const s=String(u||'');"
+            "return (/^(https?:\\/\\/|\\/)/i.test(s))?s:'';}"
             "async function uploadFile(file){"
             "if(!file||busy)return;busy=true;st.textContent='正在上传并写入博客图库...';"
             "st.className='status';"
@@ -330,12 +422,20 @@ def _render_upload_page(ticket: UploadTicket, sig: str) -> str:
             "const d=await r.json();"
             "if(!r.ok||!d.ok){throw new Error(d.error||d.message||('HTTP '+r.status));}"
             "dz.style.display='none';st.textContent='';rs.style.display='block';"
-            "rs.innerHTML='<h2>上传成功（图片 #'+(d.image_id||'')+'）</h2>'"
-            "+'<img class=\"preview\" src=\"'+d.url+'\" alt=\"preview\">'"
-            "+'<p class=\"hint\">URL：<code>'+d.url+'</code></p>'"
-            "+'<p class=\"hint\">Markdown：<code>'+d.markdown+'</code></p>'"
-            "+(d.done&&d.done.length?'<p class=\"hint\">已自动完成：'+d.done.join('、')+'</p>':'')"
-            "+'<p><strong>请返回 Gemini 回复「传好了」继续后续操作。</strong></p>';"
+            "rs.replaceChildren();"
+            "rs.appendChild(el('h2','','上传成功（图片 #'+(d.image_id||'')+'）'));"
+            "const u=safeUrl(d.url);"
+            "if(u){const img=el('img','preview');img.src=u;img.alt='preview';rs.appendChild(img);}"
+            "const p1=el('p','hint','URL：');p1.appendChild(el('code','',String(d.url||'')));"
+            "rs.appendChild(p1);"
+            "const p2=el('p','hint','Markdown：');"
+            "p2.appendChild(el('code','',String(d.markdown||'')));"
+            "rs.appendChild(p2);"
+            "if(Array.isArray(d.done)&&d.done.length){"
+            "rs.appendChild(el('p','hint','已自动完成：'+d.done.join('、')));}"
+            "const p3=el('p');"
+            "p3.appendChild(el('strong','','请返回 Gemini 回复「传好了」继续后续操作。'));"
+            "rs.appendChild(p3);"
             "}catch(e){busy=false;st.className='status err';"
             "st.textContent='上传失败：'+e.message;}}"
             "fi.addEventListener('change',()=>uploadFile(fi.files&&fi.files[0]));"
@@ -384,6 +484,11 @@ def _page_headers() -> dict[str, str]:
         "Cache-Control": "no-store",
         "X-Frame-Options": "DENY",
         "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": (
+            "default-src 'none'; img-src 'self' https: data: blob:; "
+            "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+        ),
     }
 
 
@@ -514,37 +619,59 @@ async def upload_by_ticket(
     ticket, status_code, err = await _validate_ticket_request(request, ticket_id)
     if ticket is None:
         return JSONResponse(status_code=status_code, content={"ok": False, "error": err})
-    if ticket.status == "completed":
+    mcp_server = _get_mcp_server(request)
+    if mcp_server._policy in {"read_only", "readonly"}:
+        return JSONResponse(
+            status_code=403,
+            content={"ok": False, "error": "当前 MCP 策略为只读模式，禁止上传图片。"},
+            headers=_page_headers(),
+        )
+    if ticket.status != "pending":
         return JSONResponse(
             status_code=409,
             content={
                 "ok": False,
-                "error": "该上传链接已使用过，请返回 Gemini 查看结果或重新生成。",
+                "error": "该上传链接已使用或正在上传中，请返回 Gemini 查看结果或重新生成。",
             },
+            headers=_page_headers(),
         )
     raw = await file.read(DIRECT_MAX_UPLOAD_BYTES + 1)
     if not raw or len(raw) > DIRECT_MAX_UPLOAD_BYTES:
         return JSONResponse(
             status_code=400,
             content={"ok": False, "error": "图片为空或超过 20 MiB 上限。"},
+            headers=_page_headers(),
         )
-    mcp_server = _get_mcp_server(request)
-    tok = await mcp_server._token_provider.get_token()
-    cfg: RunnableConfig = {"configurable": {"delegation_token": tok, "uid": ticket.owner_uid}}
-    result = await upload_binary_to_gallery(
-        mcp_server._client,
-        raw_bytes=raw,
-        filename=file.filename or "",
-        storage=ticket.storage,
-        folder_id=ticket.folder_id,
-        display_name=ticket.display_name,
-        description=ticket.description,
-        favorite=ticket.favorite,
-        article_id=ticket.article_id,
-        cover_fit=ticket.cover_fit,
-        config=cfg,
-    )
+    if not await claim_ticket_for_upload(ticket):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "error": "该上传链接已使用或正在上传中，请勿重复提交。",
+            },
+            headers=_page_headers(),
+        )
+    try:
+        tok = await mcp_server._token_provider.get_token()
+        cfg: RunnableConfig = {"configurable": {"delegation_token": tok, "uid": ticket.owner_uid}}
+        result = await upload_binary_to_gallery(
+            mcp_server._client,
+            raw_bytes=raw,
+            filename=file.filename or "",
+            storage=ticket.storage,
+            folder_id=ticket.folder_id,
+            display_name=ticket.display_name,
+            description=ticket.description,
+            favorite=ticket.favorite,
+            article_id=ticket.article_id,
+            cover_fit=ticket.cover_fit,
+            config=cfg,
+        )
+    except Exception:
+        await release_ticket_claim(ticket)
+        raise
     if not result["ok"]:
+        await release_ticket_claim(ticket)
         return JSONResponse(status_code=400, content=result, headers=_page_headers())
     await mark_ticket_completed(ticket, result)
     await _record_upload_audit(

@@ -63,6 +63,7 @@ _EXCLUDED_TOOLS = frozenset({
     "my_action",
     "my_support",
     "my_delete_notifications",
+    "my_delete_messages",
     "request_operator_decision",
 })
 
@@ -70,6 +71,7 @@ _DESTRUCTIVE_TOOLS = frozenset({
     "admin_delete_records",
     "admin_sanction_account",
     "cancel_schedule",
+    "my_delete_messages",
 })
 
 _HIGH_IMPACT_TOOLS = _DESTRUCTIVE_TOOLS | frozenset({

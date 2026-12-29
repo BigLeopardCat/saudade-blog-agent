@@ -142,14 +142,32 @@ def _decode_base64_image(raw_input: str) -> tuple[bytes | None, str]:
     return decoded, ""
 
 
+_BLOCKED_IPV6_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+    ipaddress.IPv6Network("2002::/16"),
+    ipaddress.IPv6Network("2001::/32"),
+)
+
+
 def _is_global_ip(raw_ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(raw_ip)
     except ValueError:
         return False
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    return addr.is_global
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        elif any(addr in net for net in _BLOCKED_IPV6_NETS):
+            return False
+    return (
+        addr.is_global
+        and not addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_multicast
+        and not addr.is_reserved
+    )
 
 
 async def _validate_public_https_url(url: str) -> str | None:
@@ -159,6 +177,8 @@ async def _validate_public_https_url(url: str) -> str | None:
         return "image_url 仅允许公网 https:// 链接。"
     if parts.username or parts.password:
         return "image_url 不允许包含凭据信息。"
+    if parts.port not in (None, 443):
+        return "image_url 仅允许标准 443 端口。"
     host = (parts.hostname or "").strip().lower()
     if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
         return "拒绝访问本地或内网地址。"

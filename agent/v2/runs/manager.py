@@ -70,14 +70,27 @@ _LOCKED_EDIT_FIELDS: frozenset[str] = frozenset({
     "image_ids",
     "schedule_id",
     "device_id",
+    "announcement_id",
+    "notification_id",
+    "job_id",
+    "reference_ids",
     "resource",
     "action",
     "role",
     "command_type",
     "pin",
+    "pinned",
     "state",
     "storage",
+    "duration",
     "duration_hours",
+    "model",
+    "size",
+    "quality",
+    "folder",
+    "include_important",
+    "level",
+    "tag_level",
 })
 
 
@@ -99,6 +112,8 @@ def validate_edited_action(raw_interrupt: Any, edited_action: Any) -> dict[str, 
     """Ensure HITL `edit` preserves the pending tool name and all locked target/authority args."""
     if not isinstance(edited_action, dict):
         raise InvalidEditActionError("edit 决策必须提供合法的 edited_action 对象。")
+    if count_interrupt_actions(raw_interrupt) > 1:
+        raise InvalidEditActionError("多动作挂起中断不支持单条 edit 决策，请全部批准或拒绝。")
     pending = _extract_first_pending_action(raw_interrupt)
     if pending is None:
         raise InvalidEditActionError("当前挂起中断缺少可校验的原始待审批动作，拒绝 edit。")
@@ -130,6 +145,24 @@ async def _load_pending_interrupt(graph: Any, thread_id: str) -> Any:
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+async def _verify_pending_proposal(
+    graph: Any,
+    thread_id: str,
+    expected_proposal_id: str,
+) -> Any:
+    """Bind resume execution to the live checkpoint interrupt (prevents TOCTOU replay)."""
+    raw_interrupt = await _load_pending_interrupt(graph, thread_id)
+    if not callable(getattr(graph, "aget_state", None)):
+        return raw_interrupt
+    if raw_interrupt is None:
+        raise StaleProposalError("当前会话已无待处理的挂起审批，该确认卡片已失效。")
+    live_proposal = format_interrupt_proposal(raw_interrupt)
+    live_id = str(live_proposal.get("proposal_id") or "")
+    if live_id and live_id != expected_proposal_id:
+        raise StaleProposalError("待审批内容已变更或已过期，请刷新后重试。")
+    return raw_interrupt
 
 
 class RunSettler(Protocol):
@@ -358,6 +391,9 @@ class RunManager:
 
     def _close_subscribers(self, run_id: str) -> None:
         for queue in list(self._subscribers.get(run_id, ())):
+            if queue.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(None)
 
@@ -581,11 +617,13 @@ class RunManager:
         finally:
             await _close_iterator(aiter)
             self._close_subscribers(run.run_id)
-            self._tasks.pop(run.run_id, None)
             self._cancel_flags.pop(run.run_id, None)
             if slot_lease is not None:
                 slot_lease.release()
-            await record_v2_trace(trace)
+            try:
+                await record_v2_trace(trace)
+            finally:
+                self._tasks.pop(run.run_id, None)
 
     def _acquire_slot(self) -> Any:
         if self._slot_pool is None:
@@ -667,35 +705,49 @@ class RunManager:
                 slot_lease.release()
             return stored, False
 
-        user_msg_id = _new_message_id()
-        display_text = req.message.strip() or f"[图片 x{len(validated_images)}]"
-        await self.store.append_message(
-            ThreadMessage(
-                message_id=user_msg_id,
-                thread_id=caller.thread_id,
-                run_id=stored.run_id,
-                client_turn_id=req.client_turn_id,
-                role="user",
-                parts=[MessagePart(type="text", text=display_text)],
+        try:
+            await self.store.invalidate_interrupted_proposals(caller.thread_id)
+            user_msg_id = _new_message_id()
+            display_text = req.message.strip() or f"[图片 x{len(validated_images)}]"
+            await self.store.append_message(
+                ThreadMessage(
+                    message_id=user_msg_id,
+                    thread_id=caller.thread_id,
+                    run_id=stored.run_id,
+                    client_turn_id=req.client_turn_id,
+                    role="user",
+                    parts=[MessagePart(type="text", text=display_text)],
+                )
             )
-        )
-        user_content = build_multimodal_user_content(req.message, validated_images)
-        turn_ctx = RunContext.from_caller(caller)
-        turn_msg = build_stable_turn_message(
-            user_content,
-            turn_ctx,
-            turn_id=req.client_turn_id or user_msg_id,
-        ).model_copy(update={"id": user_msg_id})
-        graph_input = {"messages": [turn_msg]}
-        self._spawn_run_task(
-            stored,
-            caller,
-            graph_input,
-            message_preview=display_text,
-            slot_lease=slot_lease,
-            page_context=req.page_context,
-            chat_quota=req.chat_quota,
-        )
+            user_content = build_multimodal_user_content(req.message, validated_images)
+            turn_ctx = RunContext.from_caller(caller)
+            turn_msg = build_stable_turn_message(
+                user_content,
+                turn_ctx,
+                turn_id=req.client_turn_id or user_msg_id,
+            ).model_copy(update={"id": user_msg_id})
+            graph_input = {"messages": [turn_msg]}
+            self._spawn_run_task(
+                stored,
+                caller,
+                graph_input,
+                message_preview=display_text,
+                slot_lease=slot_lease,
+                page_context=req.page_context,
+                chat_quota=req.chat_quota,
+            )
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self.store.update_run(
+                    stored.run_id,
+                    status=RunStatus.FAILED,
+                    error_code="enqueue_failed",
+                    error_message="任务入队失败，请重试。",
+                    finished_at=utc_now_iso(),
+                )
+            if slot_lease is not None:
+                slot_lease.release()
+            raise
         return stored, True
 
     async def resume_run(
@@ -705,13 +757,13 @@ class RunManager:
         req: ResumeRunRequest,
     ) -> RunRecord:
         parent = await self.store.get_run(parent_run_id)
-        if parent is None:
+        if parent is None or parent.thread_id != caller.thread_id:
             raise RunNotFoundError(parent_run_id)
         active = await self.store.get_active_run(parent.thread_id)
         if active is not None:
             raise ActiveRunConflictError(parent.thread_id, active.run_id)
         graph = self._graph_builder(caller)
-        raw_interrupt = await _load_pending_interrupt(graph, parent.thread_id)
+        raw_interrupt = await _verify_pending_proposal(graph, parent.thread_id, req.proposal_id)
         validated_edit: dict[str, Any] | None = None
         if req.decision == "edit":
             validated_edit = validate_edited_action(raw_interrupt, req.edited_action)
@@ -734,6 +786,9 @@ class RunManager:
             )
             stored, _ = await self.store.create_run(candidate)
         except BaseException:
+            if claimed:
+                with contextlib.suppress(Exception):
+                    await self.store.unclaim_proposal(parent_run_id, req.proposal_id)
             if slot_lease is not None:
                 slot_lease.release()
             raise
@@ -778,6 +833,7 @@ class RunManager:
                 finished_at=utc_now_iso(),
             )
             await self._emit(run_id, "cancelled", {"run_id": run_id})
+            await self._settle(updated or latest, outcome="refund")
             self._close_subscribers(run_id)
             self._tasks.pop(run_id, None)
             self._cancel_flags.pop(run_id, None)
@@ -888,4 +944,8 @@ class RunManager:
             if not task.done():
                 task.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=15.0,
+                )

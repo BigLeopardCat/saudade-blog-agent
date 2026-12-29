@@ -104,6 +104,10 @@ class RunStore(Protocol):
         """Atomically mark an interrupted run's proposal as resolved; False if stale/claimed."""
         ...
 
+    async def unclaim_proposal(self, run_id: str, proposal_id: str) -> None:
+        """Roll back `claim_proposal` if spawning the resume run fails."""
+        ...
+
     async def invalidate_interrupted_proposals(self, thread_id: str) -> int:
         """Cancel any unresolved interrupted proposals on `thread_id` (used on rewind)."""
         ...
@@ -231,6 +235,16 @@ class InMemoryRunStore:
             return False
         self._runs[run_id] = rec.model_copy(update={"proposal_resolved": True})
         return True
+
+    async def unclaim_proposal(self, run_id: str, proposal_id: str) -> None:
+        rec = self._runs.get(run_id)
+        if (
+            rec is not None
+            and rec.status is RunStatus.INTERRUPTED
+            and rec.proposal_resolved
+            and rec.proposal_id == proposal_id
+        ):
+            self._runs[run_id] = rec.model_copy(update={"proposal_resolved": False})
 
     async def invalidate_interrupted_proposals(self, thread_id: str) -> int:
         count = 0
@@ -533,6 +547,18 @@ class PostgresRunStore:
             row = await cur.fetchone()
         return row is not None
 
+    async def unclaim_proposal(self, run_id: str, proposal_id: str) -> None:
+        sql = """
+            UPDATE agent_run
+            SET proposal_resolved = FALSE
+            WHERE run_id = %s
+              AND status = 'interrupted'
+              AND proposal_resolved = TRUE
+              AND proposal_id = %s
+        """
+        async with self._pool.connection() as conn:
+            await conn.execute(sql, (run_id, proposal_id))
+
     async def invalidate_interrupted_proposals(self, thread_id: str) -> int:
         sql = """
             UPDATE agent_run
@@ -553,6 +579,7 @@ class PostgresRunStore:
         event_type: str,
         payload: dict[str, Any],
     ) -> RunEventRecord:
+        lock_sql = "SELECT 1 FROM agent_run WHERE run_id = %s FOR UPDATE"
         sql = """
             INSERT INTO agent_run_event (run_id, seq, event_type, payload)
             VALUES (
@@ -563,7 +590,8 @@ class PostgresRunStore:
             )
             RETURNING run_id, seq, event_type, payload, created_at
         """
-        async with self._pool.connection() as conn:
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute(lock_sql, (run_id,))
             cur = await conn.execute(
                 sql,
                 (run_id, run_id, event_type, json.dumps(payload, ensure_ascii=False)),

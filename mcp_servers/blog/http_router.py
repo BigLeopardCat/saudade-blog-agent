@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hmac
-import time
 import uuid
 from typing import Any
 
@@ -11,7 +10,13 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from config.settings import settings
-from mcp_servers.blog.oauth import _client_ip, request_origin, verify_oauth_access_token
+from mcp_servers.blog.oauth import (
+    _check_window_limit,
+    _client_ip,
+    _record_window_event,
+    request_origin,
+    verify_oauth_access_token,
+)
 from mcp_servers.blog.server import BlogMcpServer
 
 mcp_blog_router = APIRouter(tags=["mcp-blog"])
@@ -28,20 +33,13 @@ def reset_mcp_http_state() -> None:
 
 
 def _check_auth_rate_limit(ip: str) -> bool:
-    now = time.monotonic()
-    events = [ts for ts in _AUTH_FAILURES.get(ip, []) if now - ts < _AUTH_FAIL_WINDOW_S]
-    if events:
-        _AUTH_FAILURES[ip] = events
-    else:
-        _AUTH_FAILURES.pop(ip, None)
-    return len(events) < _AUTH_FAIL_MAX
+    return _check_window_limit(
+        _AUTH_FAILURES, ip, window_s=_AUTH_FAIL_WINDOW_S, max_events=_AUTH_FAIL_MAX
+    )
 
 
 def _record_auth_failure(ip: str) -> None:
-    now = time.monotonic()
-    events = [ts for ts in _AUTH_FAILURES.get(ip, []) if now - ts < _AUTH_FAIL_WINDOW_S]
-    events.append(now)
-    _AUTH_FAILURES[ip] = events
+    _record_window_event(_AUTH_FAILURES, ip, window_s=_AUTH_FAIL_WINDOW_S)
 
 
 def _expected_api_token() -> str:

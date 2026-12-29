@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -25,6 +26,9 @@ def utc_after_hours_iso(hours: float) -> str:
     return (datetime.now(UTC) + timedelta(hours=hours)).isoformat(timespec="seconds")
 
 
+_CLOSING_UNTRUSTED_RE = re.compile(r"</\s*untrusted_visitor_content\s*>", re.IGNORECASE)
+
+
 def wrap_untrusted_content(text: str, *, source: str, max_chars: int = 800) -> str:
     """Wrap visitor-authored text with explicit boundary tags to mitigate Prompt Injection.
 
@@ -36,7 +40,7 @@ def wrap_untrusted_content(text: str, *, source: str, max_chars: int = 800) -> s
     safe_src = "".join(
         ch for ch in str(source or "unknown") if ch.isalnum() or ch in "#:_.-/"
     )[:64]
-    neutralized = cleaned.replace("</untrusted_visitor_content>", "[/untrusted_visitor_content]")
+    neutralized = _CLOSING_UNTRUSTED_RE.sub("[/untrusted_visitor_content]", cleaned)
     clipped = neutralized.strip()[:max_chars]
     return (
         f'<untrusted_visitor_content source="{safe_src}">\n'

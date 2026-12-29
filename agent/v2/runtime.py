@@ -155,7 +155,6 @@ class V2Runtime:
         self._support_extension_catalog: str = ""
         self._support_ext_refreshed_at: float = 0.0
         self._support_ext_refresh_task: asyncio.Task[None] | None = None
-        self.thread_guard = ThreadRunGuard()
         self.run_store: RunStore = run_store or InMemoryRunStore()
         self.run_manager = RunManager(
             store=self.run_store,

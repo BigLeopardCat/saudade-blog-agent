@@ -112,7 +112,9 @@ _SECRET_RULES: tuple[_RuleSpec, ...] = (
     ),
     (
         "jwt",
-        re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{12,}\b"),
+        re.compile(
+            r"(?<!/preview\?token=)\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{12,}\b"
+        ),
         _token("jwt"),
     ),
     (
