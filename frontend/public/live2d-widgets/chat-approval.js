@@ -67,7 +67,6 @@
       const anchor = owners.get(ask.id);
       const row = { ...old, id: ask.id, task_id: ask.task_id, q: ask.q, exp: ask.exp,
         v2: !!(ask.v2 ?? old?.v2),
-        token: ask.token || old?.token || '',
         opts: Array.isArray(ask.opts) ? ask.opts : old?.opts,
         run_id: ask.run_id || old?.run_id || '',
         proposal_id: ask.proposal_id || old?.proposal_id || '',

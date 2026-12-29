@@ -642,8 +642,19 @@
         };
         restoreBusyLease();
       }
-      // 从 JWT 提取用户 ID（兼容 Base64URL）
-      const getUserId = () => decodeJwtSub(localStorage.getItem('tokenKey'));
+      // 从 JWT 提取用户 ID（自包含 Base64URL 解码）
+      const getUserId = () => {
+        try {
+          const t = localStorage.getItem('tokenKey');
+          if (!t) return '';
+          const parts = t.split('.');
+          if (parts.length < 2 || !parts[1]) return '';
+          const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+          const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+          const payload = JSON.parse(atob(padded));
+          return payload && payload.sub != null ? payload.sub : '';
+        } catch { return ''; }
+      };
       const rememberedName = () => {
         try {
           const v = JSON.parse(localStorage.getItem('saudade.lastUser') || 'null');
