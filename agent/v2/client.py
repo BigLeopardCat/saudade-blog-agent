@@ -82,7 +82,7 @@ class BlogV1Client:
             timeout_cfg = httpx.Timeout(
                 connect=min(3.0, self._timeout),
                 read=self._timeout,
-                write=min(5.0, self._timeout),
+                write=self._timeout,
                 pool=min(5.0, self._timeout),
             )
             limits = httpx.Limits(

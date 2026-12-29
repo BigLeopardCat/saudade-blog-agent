@@ -18,6 +18,16 @@ logger = logging.getLogger(__name__)
 
 _active_rag_worker: Any = None
 _active_rag_loop: asyncio.AbstractEventLoop | None = None
+_pending_sync_tasks: set[asyncio.Task[Any]] = set()
+
+
+def _on_sync_task_done(task: asyncio.Task[Any]) -> None:
+    _pending_sync_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("[v2.rag_sync] background sync_once failed: %s", exc)
 
 
 def register_rag_worker(worker: Any, loop: asyncio.AbstractEventLoop | None) -> None:
@@ -89,7 +99,9 @@ def handle_rag_event(payload: RagWebhookEvent) -> dict[str, object]:
             except RuntimeError:
                 running = None
             if running is loop:
-                loop.create_task(worker.sync_once())
+                task = loop.create_task(worker.sync_once())
+                _pending_sync_tasks.add(task)
+                task.add_done_callback(_on_sync_task_done)
             else:
                 asyncio.run_coroutine_threadsafe(worker.sync_once(), loop)
             refreshed = True

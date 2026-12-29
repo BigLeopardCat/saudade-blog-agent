@@ -12,7 +12,8 @@ import logging
 import os
 import signal
 import threading
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -283,6 +284,23 @@ def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
     )
 
 
+class _SingleConnPool:
+    """Per-call async connection provider safe across repeated `asyncio.run()` sweeps."""
+
+    def __init__(self, conninfo: str) -> None:
+        self._conninfo = conninfo.replace("postgresql+psycopg://", "postgresql://", 1)
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[Any]:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        async with await psycopg.AsyncConnection.connect(
+            self._conninfo, autocommit=True, row_factory=dict_row
+        ) as conn:
+            yield conn
+
+
 def _start_pretriage_thread(
     stop_event: threading.Event,
     dsn: str,
@@ -293,7 +311,7 @@ def _start_pretriage_thread(
     owner_uid = int(settings.pretriage_owner_uid or 1)
 
     def _loop() -> None:
-        store = PostgresStewardStore(dsn) if dsn else None
+        store = PostgresStewardStore(_SingleConnPool(dsn)) if dsn else None
         logger.info(
             "[scheduler.pretriage] started (interval=%ss, owner_uid=%s)",
             interval,

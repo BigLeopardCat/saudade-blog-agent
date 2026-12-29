@@ -51,10 +51,18 @@ def clear_chunk_search_runtime() -> None:
     register_chunk_search_runtime(None, None)
 
 
+def _hybrid_vector_enabled() -> bool:
+    return bool(
+        settings.rag_hybrid_enabled
+        and settings.embedding_base_url.strip()
+        and settings.embedding_model.strip()
+    )
+
+
 def rag_route_status() -> dict[str, object]:
     """Report single-track `article_chunk` retrieval readiness for `/health`."""
     store_ready = _active_chunk_store is not None
-    embed_ready = bool(settings.embedding_base_url.strip() and settings.embedding_model.strip())
+    embed_ready = _hybrid_vector_enabled()
     if store_ready and embed_ready:
         state = "pg_hybrid_ready"
     elif store_ready:
@@ -202,7 +210,7 @@ async def _query_chunk_store(
 ) -> tuple[list[dict[str, Any]], str, int, float | None]:
     query_vec: list[float] | None = None
     route_mode = "pg_lexical"
-    if settings.embedding_base_url.strip() and settings.embedding_model.strip():
+    if _hybrid_vector_enabled():
         try:
             vecs = await embed_texts_openai_compatible([query])
             if vecs:
@@ -211,7 +219,12 @@ async def _query_chunk_store(
         except Exception as exc:  # noqa: BLE001
             logger.warning("[v2.rag] query embedding unavailable, falling back to lexical: %s", exc)
 
-    raw_hits = await store.hybrid_search(query, query_vector=query_vec, top_k=limit)
+    raw_hits = await store.hybrid_search(
+        query,
+        query_vector=query_vec,
+        top_k=limit,
+        rrf_k=max(1, int(settings.rrf_k)),
+    )
     raw_items = [hit.to_semantic_hit(route=route_mode) for hit in raw_hits[:limit]]
     kept = [item for item in raw_items if passes_relevance_gate(item.get("scores"))]
     top_score = _extract_top_score(kept or raw_items)

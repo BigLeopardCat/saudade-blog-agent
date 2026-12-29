@@ -116,13 +116,12 @@ def search_business_playbook(query: str, *, role: Role, top_k: int = 3) -> str:
 
     q = query.strip().lower()
     if not q:
-        lines = ["### 站内业务知识目录（可带 query 关键词精查）"]
-        for item in eligible[:8]:
+        lines = [f"### 站内业务知识目录（共 {len(eligible)} 条，带 query 关键词精查详情）"]
+        for item in eligible:
             eid = str(item.get("id") or "")
-            summary = str(item.get("summary") or "")
-            tid = str(item.get("tour_id") or "")
-            tour_hint = f" · 微导览 `{tid}`" if tid else ""
-            lines.append(f"- `{eid}`：{summary}{tour_hint}")
+            summary = str(item.get("summary") or "").strip()
+            short = summary[:24] + ("…" if len(summary) > 24 else "")
+            lines.append(f"- `{eid}`：{short}")
         return "\n".join(lines)[:_MAX_KB_CHARS]
 
     q_tokens = _tokenize(q)

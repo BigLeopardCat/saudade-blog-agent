@@ -74,7 +74,7 @@ class TurnTrace:
     message_preview: str
     model: str
     hitl_decision: str | None = None
-    trace_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
+    trace_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started_at: str = field(
         default_factory=lambda: datetime.now(_SHANGHAI).isoformat(timespec="seconds")
     )
@@ -83,6 +83,7 @@ class TurnTrace:
     ttft_ms: int | None = None
     rounds: int = 0
     reply_chars: int = 0
+    _reply_chunks: list[str] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     hitl_tools: list[str] = field(default_factory=list)
     input_tokens: int = 0
@@ -104,6 +105,8 @@ class TurnTrace:
         self._mark_first_event()
         if self.ttft_ms is None:
             self.ttft_ms = int((time.monotonic() - self._t0) * 1000)
+        if self.reply_chars < 320 and text:
+            self._reply_chunks.append(text[: 320 - self.reply_chars])
         self.reply_chars += len(text)
 
     def record_update(self, data: dict[str, Any]) -> None:
@@ -237,8 +240,17 @@ class TurnTrace:
     def to_record(self) -> dict[str, Any]:
         preview_rep = redact_with_report(" ".join(self.message_preview.split()), profile="strict")
         preview = preview_rep.text[:160]
-        redaction_count = self.redaction_count + preview_rep.count
-        redaction_rules = set(self.redaction_rules) | set(preview_rep.rules)
+        raw_reply = " ".join("".join(self._reply_chunks).split())
+        reply_rep = redact_with_report(raw_reply, profile="strict") if raw_reply else None
+        reply_preview = reply_rep.text[:240] if reply_rep else ""
+        redaction_count = (
+            self.redaction_count + preview_rep.count + (reply_rep.count if reply_rep else 0)
+        )
+        redaction_rules = (
+            set(self.redaction_rules)
+            | set(preview_rep.rules)
+            | (set(reply_rep.rules) if reply_rep else set())
+        )
         safe_error = self.error
         if safe_error:
             err_rep = redact_with_report(safe_error, profile="strict")
@@ -261,6 +273,7 @@ class TurnTrace:
             "model": self.model,
             "sha": os.getenv("DEPLOY_SHA", "")[:12],
             "message_preview": preview,
+            "reply_preview": reply_preview,
             "reply_chars": self.reply_chars,
             "tool_calls": [
                 {"name": t["name"], "arg_keys": t["arg_keys"], "status": t["status"]}

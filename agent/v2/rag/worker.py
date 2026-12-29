@@ -148,27 +148,33 @@ class IncrementalRagWorker:
             rows = await cur.fetchall()
         return {int(r["article_id"]) for r in rows if r and r.get("article_id") is not None}
 
-    async def backfill_if_empty(self, *, limit: int = 50) -> int:
-        """Backfill any missing public articles into `article_chunk`."""
+    async def backfill_if_empty(self, *, limit: int = 50, max_pages: int = 20) -> int:
+        """Backfill any missing public articles into `article_chunk` across all pages."""
         existing = await self._indexed_article_ids()
-        res = await self._client.get(
-            "/api/v1/public/articles", params={"page": 1, "page_size": limit}
-        )
-        if not res.ok or not isinstance(res.data, list):
-            return 0
         indexed = 0
-        for item in res.data:
-            if not isinstance(item, dict):
-                continue
-            aid = item.get("id")
-            if isinstance(aid, int) and aid > 0 and aid not in existing:
-                try:
-                    version = _article_version_ms(item)
-                    outcome = await self._indexer.reindex_article(aid, version=version)
-                    if outcome == "upserted":
-                        indexed += 1
-                except Exception:  # noqa: BLE001
-                    logger.warning("[v2.rag.worker] backfill article=%d failed", aid, exc_info=True)
+        for page in range(1, max(1, max_pages) + 1):
+            res = await self._client.get(
+                "/api/v1/public/articles", params={"page": page, "page_size": limit}
+            )
+            if not res.ok or not isinstance(res.data, list) or not res.data:
+                break
+            for item in res.data:
+                if not isinstance(item, dict):
+                    continue
+                aid = item.get("id")
+                if isinstance(aid, int) and aid > 0 and aid not in existing:
+                    try:
+                        version = _article_version_ms(item)
+                        outcome = await self._indexer.reindex_article(aid, version=version)
+                        if outcome == "upserted":
+                            indexed += 1
+                            existing.add(aid)
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "[v2.rag.worker] backfill article=%d failed", aid, exc_info=True
+                        )
+            if len(res.data) < limit:
+                break
         if indexed:
             logger.info("[v2.rag.worker] backfill indexed %d public articles", indexed)
         return indexed

@@ -64,16 +64,13 @@ async def _watchdog_loop(
 
 async def _rag_incremental_loop(worker: IncrementalRagWorker, interval_s: int) -> None:
     await asyncio.sleep(15)
-    try:
-        await worker.setup()
-        await worker.backfill_if_empty()
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001
-        logger.warning("[v2.rag.worker] setup/backfill skipped", exc_info=True)
-        return
+    initialized = False
     while True:
         try:
+            if not initialized:
+                await worker.setup()
+                await worker.backfill_if_empty()
+                initialized = True
             summary = await worker.sync_once()
             if summary.processed > 0:
                 logger.info(
@@ -86,7 +83,11 @@ async def _rag_incremental_loop(worker: IncrementalRagWorker, interval_s: int) -
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            logger.warning("[v2.rag.worker] incremental sync failed", exc_info=True)
+            logger.warning(
+                "[v2.rag.worker] %s failed; will retry on next tick",
+                "setup/backfill" if not initialized else "incremental sync",
+                exc_info=True,
+            )
         await asyncio.sleep(interval_s)
 
 

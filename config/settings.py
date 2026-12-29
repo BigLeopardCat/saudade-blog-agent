@@ -184,6 +184,12 @@ class Settings(BaseSettings):
     watchdog_mem_warn_pct: float = Field(default=90.0, ge=50.0, le=99.0)
     watchdog_webhook_url: str = ""
 
+    # Optional Langfuse Cloud / self-hosted OTLP & Scores observability.
+    langfuse_base_url: str = ""
+    langfuse_host: str = ""
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+
     # ── Active provider helpers ─────────────────────────────────────
 
     @property

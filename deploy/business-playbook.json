@@ -96,7 +96,7 @@
       "triggers": ["转站长", "找站长", "站长审批", "异步协作", "人工审批", "申请特批", "升级运营", "协作申请"],
       "summary": "需站长/运营官审批的请求可非阻塞异步发起协作申请，审批结果将自动推送通知并回写下轮对话。",
       "answer": "遇到超出助手自助范围、需要站长或运营官拍板的请求（如额度特批、账号解禁申诉、文章纠错等），登录用户可直接让泠月喵发起异步运营协作申请；申请不阻塞当前聊天，符合低风险白名单的额度请求可由 0-Token 预审守护自动核准，其余待站长审批后自动发站内通知并在下一轮对话回执。",
-      "agent_sop": "已登录常规用户提出需站长审批的事项时调 request_operator_decision(category=..., subject=..., body=...)；仅咨询 FAQ 或常规故障排查优先用 browse_site(resource='faq') 与 my_support。",
+      "agent_sop": "已登录常规用户提出需站长审批的事项时调 request_operator_decision(category=..., summary=..., requested_action=...)；仅咨询 FAQ 或常规故障排查优先用 browse_site(resource='faq') 与 my_support。",
       "tour_id": "task-submit-ticket",
       "related_route": "/support"
     },
@@ -117,8 +117,8 @@
       "audience": ["visitor", "user", "admin"],
       "triggers": ["物联网", "IoT", "ESP32", "设备控制台", "OLED", "硬件", "传感器", "遥测"],
       "summary": "站点集成可选物联网控制台（/device-console/），管理员可通过助手查询设备遥测、刷新 OLED 或下发硬件指令。",
-      "answer": "物联网控制台位于 /device-console/，用于查看在线硬件与传感器遥测数据；管理员在对话中可直接查询设备列表、读遥测、推送 OLED 屏显文本，硬件控制指令会弹出人工确认卡后下发。",
-      "agent_sop": "带用户打开控制台调 page_action(action='navigate', target='/device-console/')；管理员查设备或操控分别调 iot_list_devices / iot_device_telemetry / iot_oled_display / iot_send_command（硬件指令必弹确认卡）。",
+      "answer": "物联网控制台位于 /device-console/，用于查看在线硬件状态与传感器遥测数据（设备操控与 OLED 屏显写入仅限管理员使用）。",
+      "agent_sop": "带用户打开控制台调 page_action(action='navigate', target='/device-console/')；仅当对话者为管理员时可调 iot_list_devices / iot_device_telemetry / iot_oled_display / iot_send_command（硬件指令必弹确认卡），勿向访客承诺设备控制能力。",
       "tour_id": "onboarding-visitor",
       "related_route": "/device-console/"
     },
@@ -162,7 +162,7 @@
       "triggers": ["审批工单", "批准工单", "工单审核", "后台工单", "客服工作台", "驳回工单"],
       "summary": "后台「帮助与支持」工作台处理用户咨询与扩展业务批准/驳回并自动发私密通知。",
       "answer": "在 /dashboard 侧栏最下方进入「帮助与支持」工作台：普通工单可回复并标记已解决；扩展类申请支持「批准通过 / 驳回」，批准后自动触发履约并推送私密通知。",
-      "agent_sop": "管理员明确要求处理指定工单时可调 admin_moderate(target='support_case')；若询问流程或位置，简答并询问是否启动 task-admin-support 微聚光灯。",
+      "agent_sop": "管理员明确要求处理指定工单时可调 admin_moderate(resource='support_case', action='resolve'|'reply'|'approve'|'reject')；若询问流程或位置，简答并询问是否启动 task-admin-support 微聚光灯。",
       "tour_id": "task-admin-support",
       "related_route": "/dashboard"
     },

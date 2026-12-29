@@ -35,12 +35,10 @@ class AdminListArgs(BaseModel):
     query: str = Field(default="", description="关键词。")
     status: str = Field(
         default="",
-        description=(
-            "状态过滤：文章 public/private/draft；审核 pending/approved/rejected/all；"
-            "工单 waiting_staff/waiting_user/resolved；图库 local/r2/favorite/folder:<ID>。"
-        ),
+        description="过滤:文章public/private/draft;审pending/approved/rejected;单waiting_staff/resolved;图local/r2/favorite/folder:ID。",
     )
     limit: int = Field(default=20, ge=1, le=50, description="条数。")
+    before: int | None = Field(default=None, gt=0, description="图库游标。")
 
 
 def _format_quota_requests(rows: list[dict[str, Any]]) -> str:
@@ -160,11 +158,12 @@ async def _run_admin_list(
     query: str = "",
     status: str = "",
     limit: int = 20,
+    before: int | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     if resource == "gallery":
         return await fetch_admin_gallery(
-            client, query=query, status=status, limit=limit, config=config
+            client, query=query, status=status, limit=limit, before=before, config=config
         )
     if resource == "support_cases":
         res = await client.get(
@@ -227,22 +226,29 @@ def build_admin_read_tools(client: BlogV1Client) -> list[BaseTool]:
         query: str = "",
         status: str = "",
         limit: int = 20,
+        before: int | None = None,
     ) -> str:
         return await _run_admin_list(
-            client, resource=resource, query=query, status=status, limit=limit, config=config
+            client,
+            resource=resource,
+            query=query,
+            status=status,
+            limit=limit,
+            before=before,
+            config=config,
         )
 
     return [
         StructuredTool.from_function(
             coroutine=admin_overview,
             name="admin_overview",
-            description="查看站点后台运营总览（文章、阅读量、待审队列、工单与评分、账号、待办）。",
+            description="站点后台运营总览（文章/阅读/待审/工单/账号/待办）。",
             args_schema=AdminOverviewArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_list,
             name="admin_list",
-            description="查看后台文章、说说、评论、留言、额度申请、工单、账号、待办、公告或图库列表。",
+            description="查后台文章/说说/评论/留言/额度/工单/账号/待办/公告/图库。",
             args_schema=AdminListArgs,
         ),
     ]

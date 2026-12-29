@@ -130,6 +130,29 @@ def _delete_expired_thread(
         return deleted
 
 
+def _prune_auxiliary_tables(conn: Any, cutoff: datetime) -> dict[str, int]:
+    """Prune expired upload tickets, revoked OAuth JTIs, and old terminal agent runs."""
+    pruned: dict[str, int] = {}
+    if _table_exists(conn, "mcp_upload_tickets"):
+        cur = conn.execute("DELETE FROM mcp_upload_tickets WHERE expires_at <= now()")
+        pruned["mcp_upload_tickets"] = int(cur.rowcount or 0)
+    if _table_exists(conn, "mcp_oauth_revoked_jti"):
+        cur = conn.execute("DELETE FROM mcp_oauth_revoked_jti WHERE expires_at <= now()")
+        pruned["mcp_oauth_revoked_jti"] = int(cur.rowcount or 0)
+    if _table_exists(conn, "agent_run"):
+        cur = conn.execute(
+            """
+            DELETE FROM agent_run
+            WHERE status IN ('succeeded', 'failed', 'cancelled')
+              AND finished_at IS NOT NULL
+              AND finished_at < %s
+            """,
+            (cutoff,),
+        )
+        pruned["agent_run"] = int(cur.rowcount or 0)
+    return pruned
+
+
 def run_retention(
     *,
     dsn: str,
@@ -163,6 +186,7 @@ def run_retention(
         deleted_threads = 0
         skipped_fresh = 0
         deleted_rows: dict[str, int] = {t: 0 for t in existing_tables}
+        auxiliary_pruned: dict[str, int] = {}
         errors: list[str] = []
 
         if apply:
@@ -178,6 +202,11 @@ def run_retention(
                 deleted_threads += 1
                 for table, num in counts.items():
                     deleted_rows[table] += num
+            try:
+                with conn.transaction():
+                    auxiliary_pruned = _prune_auxiliary_tables(conn, cutoff)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"auxiliary_prune: {exc}")
 
     payload: dict[str, Any] = {
         "status": "error" if errors else "ok",
@@ -194,6 +223,7 @@ def run_retention(
                 "deleted_threads": deleted_threads,
                 "skipped_fresh": skipped_fresh,
                 "deleted_rows": deleted_rows,
+                "auxiliary_pruned": auxiliary_pruned,
             }
             if apply
             else None

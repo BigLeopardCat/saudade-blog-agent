@@ -47,13 +47,41 @@ class OtlpConfig:
     service_name: str = "saudade-blog-agent"
 
 
+def _normalize_trace_id(raw: str) -> str:
+    """Deterministically normalize a trace ID into a 32-char lowercase hex W3C/Langfuse ID."""
+    cleaned = raw.strip().lower()
+    if len(cleaned) == 32 and all(ch in "0123456789abcdef" for ch in cleaned):
+        return cleaned
+    hex_only = "".join(ch for ch in cleaned if ch in "0123456789abcdef")
+    if hex_only:
+        return hex_only[:32].ljust(32, "0")
+    return uuid.uuid4().hex
+
+
+def _resolve_langfuse_host(
+    source: Mapping[str, str], *, use_settings_fallback: bool = False
+) -> str:
+    """Resolve Langfuse base URL (`LANGFUSE_BASE_URL` preferred over legacy `LANGFUSE_HOST`)."""
+    raw = source.get("LANGFUSE_BASE_URL") or source.get("LANGFUSE_HOST") or ""
+    if not raw and use_settings_fallback:
+        raw = settings.langfuse_base_url or settings.langfuse_host or ""
+    return (raw or "http://127.0.0.1:3001").strip().rstrip("/")
+
+
 def resolve_otlp_config(env: Mapping[str, str] | None = None) -> OtlpConfig | None:
     """Resolve Langfuse OTLP endpoint first, then generic `OTEL_EXPORTER_OTLP_ENDPOINT`."""
+    use_fallback = env is None
     source = env if env is not None else os.environ
-    pk = (source.get("LANGFUSE_PUBLIC_KEY") or "").strip()
-    sk = (source.get("LANGFUSE_SECRET_KEY") or "").strip()
+    pk = (
+        source.get("LANGFUSE_PUBLIC_KEY")
+        or (settings.langfuse_public_key if use_fallback else "")
+    ).strip()
+    sk = (
+        source.get("LANGFUSE_SECRET_KEY")
+        or (settings.langfuse_secret_key if use_fallback else "")
+    ).strip()
     if pk and sk:
-        host = (source.get("LANGFUSE_HOST") or "http://127.0.0.1:3001").strip().rstrip("/")
+        host = _resolve_langfuse_host(source, use_settings_fallback=use_fallback)
         creds = base64.b64encode(f"{pk}:{sk}".encode()).decode("ascii")
         return OtlpConfig(
             endpoint=f"{host}/api/public/otel/v1/traces",
@@ -173,19 +201,23 @@ def _emit_child_spans(
     rounds = max(0, int(record.get("rounds") or 0))
     if rounds > 0:
         total_tool_ns = sum(max(0, c_end - c_start) for _, c_start, c_end in tool_windows)
-        chat_end_ns = max(start_ns, end_ns - total_tool_ns)
+        chat_end_ns = max(start_ns + 1_000_000, end_ns - total_tool_ns)
+        chat_attrs: dict[str, Any] = {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.request.model": str(record.get("model") or ""),
+            "gen_ai.usage.input_tokens": int(record.get("input_tokens") or 0),
+            "gen_ai.usage.output_tokens": int(record.get("output_tokens") or 0),
+            "gen_ai.usage.cache_read_input_tokens": int(record.get("cache_read_tokens") or 0),
+            "saudade.rounds": rounds,
+        }
+        cost_usd = record.get("provider_cost_usd")
+        if isinstance(cost_usd, (int, float)) and cost_usd >= 0:
+            chat_attrs["gen_ai.usage.cost"] = float(cost_usd)
         chat_span = tracer.start_span(
             "gen_ai.chat",
             context=root_ctx,
             kind=SpanKind.INTERNAL,
-            attributes={
-                "gen_ai.operation.name": "chat",
-                "gen_ai.request.model": str(record.get("model") or ""),
-                "gen_ai.usage.input_tokens": int(record.get("input_tokens") or 0),
-                "gen_ai.usage.output_tokens": int(record.get("output_tokens") or 0),
-                "gen_ai.usage.cache_read_input_tokens": int(record.get("cache_read_tokens") or 0),
-                "saudade.rounds": rounds,
-            },
+            attributes=chat_attrs,
             start_time=start_ns,
         )
         chat_span.set_status(
@@ -196,16 +228,20 @@ def _emit_child_spans(
     for call, c_start, c_end in tool_windows:
         t_status = str(call.get("status") or "success")
         t_err = t_status if t_status in {"error", "rejected"} else None
+        tool_attrs: dict[str, Any] = {
+            "gen_ai.operation.name": "execute_tool",
+            "gen_ai.tool.name": str(call.get("name") or ""),
+            "gen_ai.tool.call.id": str(call.get("call_id") or ""),
+            "saudade.tool.status": t_status,
+        }
+        arg_keys = call.get("arg_keys")
+        if isinstance(arg_keys, list) and arg_keys:
+            tool_attrs["saudade.tool.arg_keys"] = ",".join(str(k) for k in arg_keys[:12])
         tool_span = tracer.start_span(
             f"gen_ai.execute_tool:{call.get('name', 'unknown')}",
             context=root_ctx,
             kind=SpanKind.INTERNAL,
-            attributes={
-                "gen_ai.operation.name": "execute_tool",
-                "gen_ai.tool.name": str(call.get("name") or ""),
-                "gen_ai.tool.call.id": str(call.get("call_id") or ""),
-                "saudade.tool.status": t_status,
-            },
+            attributes=tool_attrs,
             start_time=c_start,
         )
         tool_span.set_status(Status(StatusCode.ERROR, t_err) if t_err else Status(StatusCode.OK))
@@ -223,8 +259,7 @@ def build_otlp_payload(
     duration_ms = max(1, int(record.get("duration_ms") or 1))
     start_ns = end_ns - duration_ms * 1_000_000
 
-    raw_tid = str(record.get("trace_id") or "")
-    trace_id_hex = (raw_tid + uuid.uuid4().hex)[:32].ljust(32, "0")
+    trace_id_hex = _normalize_trace_id(str(record.get("trace_id") or ""))
     error_msg = str(record.get("error") or "") or None
 
     collector = _CollectorExporter()
@@ -239,19 +274,40 @@ def build_otlp_payload(
     app_ver = get_version()
     tracer = provider.get_tracer("saudade.agent", app_ver)
 
+    rounds = max(0, int(record.get("rounds") or 0))
+    thread_id = str(record.get("thread_id") or "")
+    uid = record.get("uid")
     root_attrs: dict[str, Any] = {
         "gen_ai.operation.name": "agent.run",
-        "gen_ai.request.model": str(record.get("model") or ""),
-        "gen_ai.usage.input_tokens": int(record.get("input_tokens") or 0),
-        "gen_ai.usage.output_tokens": int(record.get("output_tokens") or 0),
-        "gen_ai.usage.cache_read_input_tokens": int(record.get("cache_read_tokens") or 0),
-        "saudade.thread_id": str(record.get("thread_id") or ""),
+        "saudade.model": str(record.get("model") or ""),
+        "saudade.thread_id": thread_id,
         "saudade.role": str(record.get("role") or ""),
         "saudade.kind": str(record.get("kind") or "stream"),
         "saudade.status": str(record.get("status") or "ok"),
-        "saudade.rounds": int(record.get("rounds") or 0),
+        "saudade.rounds": rounds,
         "saudade.redaction.count": int(record.get("redaction_count") or 0),
     }
+    if thread_id:
+        root_attrs["session.id"] = thread_id
+        root_attrs["langfuse.session.id"] = thread_id
+    if uid is not None and str(uid) != "":
+        root_attrs["user.id"] = str(uid)
+        root_attrs["langfuse.user.id"] = str(uid)
+    msg_preview = str(record.get("message_preview") or "")
+    if msg_preview:
+        root_attrs["langfuse.trace.input"] = msg_preview
+    reply_preview = str(record.get("reply_preview") or "")
+    if reply_preview:
+        root_attrs["langfuse.trace.output"] = reply_preview
+    # Attach gen_ai.usage.* on root ONLY when no child `gen_ai.chat` span will be emitted,
+    # avoiding Langfuse double-counting tokens across parent and child observations.
+    if rounds == 0:
+        root_attrs["gen_ai.request.model"] = str(record.get("model") or "")
+        root_attrs["gen_ai.usage.input_tokens"] = int(record.get("input_tokens") or 0)
+        root_attrs["gen_ai.usage.output_tokens"] = int(record.get("output_tokens") or 0)
+        root_attrs["gen_ai.usage.cache_read_input_tokens"] = int(
+            record.get("cache_read_tokens") or 0
+        )
     if record.get("ttft_ms") is not None:
         root_attrs["saudade.ttft_ms"] = int(record["ttft_ms"])
     redaction_rules = record.get("redaction_rules")
@@ -317,22 +373,29 @@ async def export_turn_otlp(
         ) as client:
             resp = await client.post(cfg.endpoint, json=payload, headers=cfg.headers)
         if not resp.is_success:
-            logger.debug("[v2.otel] OTLP export rejected status=%d", resp.status_code)
+            logger.warning("[v2.otel] OTLP export rejected status=%d", resp.status_code)
             return False
         return True
     except Exception:  # noqa: BLE001
-        logger.debug("[v2.otel] OTLP export failed", exc_info=True)
+        logger.warning("[v2.otel] OTLP export failed", exc_info=True)
         return False
 
 
 def resolve_langfuse_score_config(env: Mapping[str, str] | None = None) -> OtlpConfig | None:
     """Resolve Langfuse Scores API endpoint when `LANGFUSE_PUBLIC_KEY` & `SECRET_KEY` are set."""
+    use_fallback = env is None
     source = env if env is not None else os.environ
-    pk = (source.get("LANGFUSE_PUBLIC_KEY") or "").strip()
-    sk = (source.get("LANGFUSE_SECRET_KEY") or "").strip()
+    pk = (
+        source.get("LANGFUSE_PUBLIC_KEY")
+        or (settings.langfuse_public_key if use_fallback else "")
+    ).strip()
+    sk = (
+        source.get("LANGFUSE_SECRET_KEY")
+        or (settings.langfuse_secret_key if use_fallback else "")
+    ).strip()
     if not (pk and sk):
         return None
-    host = (source.get("LANGFUSE_HOST") or "http://127.0.0.1:3001").strip().rstrip("/")
+    host = _resolve_langfuse_host(source, use_settings_fallback=use_fallback)
     creds = base64.b64encode(f"{pk}:{sk}".encode()).decode("ascii")
     return OtlpConfig(
         endpoint=f"{host}/api/public/scores",
@@ -393,7 +456,7 @@ async def export_langfuse_score(
         return False
     safe_comment = redact_secrets(" ".join(comment.split()), profile="strict")[:240]
     payload: dict[str, Any] = {
-        "traceId": trace_id.strip()[:64],
+        "traceId": _normalize_trace_id(trace_id),
         "name": name.strip()[:64],
         "value": round(float(value), 4),
         "dataType": "NUMERIC",
@@ -408,11 +471,11 @@ async def export_langfuse_score(
         ) as client:
             resp = await client.post(cfg.endpoint, json=payload, headers=cfg.headers)
         if not resp.is_success:
-            logger.debug("[v2.otel] Langfuse score export rejected status=%d", resp.status_code)
+            logger.warning("[v2.otel] Langfuse score export rejected status=%d", resp.status_code)
             return False
         return True
     except Exception:  # noqa: BLE001
-        logger.debug("[v2.otel] Langfuse score export failed", exc_info=True)
+        logger.warning("[v2.otel] Langfuse score export failed", exc_info=True)
         return False
 
 

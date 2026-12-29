@@ -37,8 +37,9 @@ class AdminDeleteRecordsArgs(BaseModel):
         ...,
         min_length=1,
         max_length=_QUEUE_DELETE_CAP,
-        description="目标编号列表（article/category/gallery_folder ≤20，其余 ≤50）。",
+        description="ID列表。",
     )
+    tag_level: Literal["one", "two"] | None = Field(default=None, description="删tag必填:one/two。")
 
 
 class AdminSanctionAccountArgs(BaseModel):
@@ -62,34 +63,60 @@ class AdminReplyCommentArgs(BaseModel):
     content: str = Field(..., min_length=1, max_length=300, description="回复正文（≤300字）。")
 
 
-async def _delete_single_id_resources(
+def _affected_zero(data: object) -> bool:
+    return isinstance(data, dict) and "affected" in data and int(data["affected"] or 0) == 0
+
+
+async def _delete_taxonomy_or_folder(
     client: BlogV1Client,
     *,
     resource: Literal["category", "tag", "gallery_folder"],
     ids: list[int],
+    tag_level: Literal["one", "two"] | None,
     config: RunnableConfig | None,
 ) -> str:
-    results: list[str] = []
-    for target_id in ids:
-        if resource == "gallery_folder":
-            results.append(
-                await _run_admin_manage_gallery(
-                    client, action="delete_folder", folder_id=target_id, config=config
-                )
+    if resource == "gallery_folder":
+        results = [
+            await _run_admin_manage_gallery(
+                client, action="delete_folder", folder_id=target_id, config=config
             )
-            continue
+            for target_id in ids
+        ]
+        return "\n".join(results)
+
+    if resource == "tag":
+        if tag_level not in {"one", "two"}:
+            return (
+                "删除标签必须指定 tag_level='one'（一级标签）或 'two'（二级标签），"
+                "避免跨层级误删。"
+            )
+        body: dict[str, object] = {"ids": ids, "level": tag_level}
         res = await client.delete(
-            f"/api/v1/admin/taxonomy/{resource}/{target_id}",
+            "/api/v1/admin/taxonomy/tag",
+            json_body=body,
             config=config,
             idempotency_key=make_idempotency_key(
-                config, f"taxonomy-delete-{resource}-{target_id}"
+                config, f"taxonomy-delete-tag-{tag_level}", payload=body
             ),
         )
         if not res.ok:
-            results.append(f"删除 {resource} #{target_id} 失败：{res.error_message}")
-        else:
-            results.append(f"已删除 {resource} #{target_id}。")
-    return "\n".join(results)
+            return f"删除标签失败：{res.error_message}"
+        if _affected_zero(res.data):
+            return f"未删除任何标签（目标编号不存在或与层级 {tag_level} 不匹配）：{ids}。"
+        return f"已删除 {tag_level} 级标签：{ids}。"
+
+    cat_body: dict[str, object] = {"ids": ids}
+    res = await client.delete(
+        "/api/v1/admin/taxonomy/category",
+        json_body=cat_body,
+        config=config,
+        idempotency_key=make_idempotency_key(config, "taxonomy-delete-category", payload=cat_body),
+    )
+    if not res.ok:
+        return f"删除分类失败：{res.error_message}"
+    if _affected_zero(res.data):
+        return f"未删除任何分类（目标编号不存在）：{ids}。"
+    return f"已删除分类：{ids}。"
 
 
 async def _run_admin_delete_records(
@@ -97,6 +124,7 @@ async def _run_admin_delete_records(
     *,
     resource: DeleteResource,
     ids: list[int],
+    tag_level: Literal["one", "two"] | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     if resource in _HIGH_BLAST_RESOURCES and len(ids) > _HIGH_BLAST_DELETE_CAP:
@@ -129,8 +157,8 @@ async def _run_admin_delete_records(
         )
 
     if resource in {"category", "tag", "gallery_folder"}:
-        return await _delete_single_id_resources(
-            client, resource=resource, ids=ids, config=config
+        return await _delete_taxonomy_or_folder(
+            client, resource=resource, ids=ids, tag_level=tag_level, config=config
         )
 
     if resource == "gallery_image":
@@ -150,7 +178,11 @@ async def _run_admin_delete_records(
         config=config,
         idempotency_key=make_idempotency_key(config, f"{resource}-delete", payload={"ids": ids}),
     )
-    return f"删除{label}失败：{res.error_message}" if not res.ok else f"已删除{label}：{ids}。"
+    if not res.ok:
+        return f"删除{label}失败：{res.error_message}"
+    if _affected_zero(res.data):
+        return f"未删除任何{label}（目标编号不存在）：{ids}。"
+    return f"已删除{label}：{ids}。"
 
 
 async def _run_admin_sanction_account(
@@ -254,8 +286,11 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
         resource: DeleteResource,
         ids: list[int],
         config: RunnableConfig,
+        tag_level: Literal["one", "two"] | None = None,
     ) -> str:
-        return await _run_admin_delete_records(client, resource=resource, ids=ids, config=config)
+        return await _run_admin_delete_records(
+            client, resource=resource, ids=ids, tag_level=tag_level, config=config
+        )
 
     async def admin_sanction_account(
         user_id: int,
@@ -302,28 +337,25 @@ def build_admin_destructive_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_delete_records,
             name="admin_delete_records",
-            description="永久删除文章、说说、评论、留言、分类、标签、待办、公告或图库目录/图片（高危，弹确认卡）。",
+            description="永久删除文章/说说/评论/留言/分类/标签/待办/公告/图库（弹确认卡）。",
             args_schema=AdminDeleteRecordsArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_sanction_account,
             name="admin_sanction_account",
-            description=(
-                "高危账号风控与权限调整：冻结（freeze）、禁言（mute）、修改角色（set_role，弹确认卡；"
-                "解冻/解禁/发通知/重置额度请用 admin_manage_account）。"
-            ),
+            description="账号风控与角色调整：freeze/mute/set_role（弹确认卡）。",
             args_schema=AdminSanctionAccountArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_publish_announcement,
             name="admin_publish_announcement",
-            description="发布新公告，或传 announcement_id 更新已有公告/置顶（弹确认卡）。",
+            description="发布新公告或更新已有公告/置顶（弹确认卡）。",
             args_schema=AdminPublishAnnouncementArgs,
         ),
         StructuredTool.from_function(
             coroutine=admin_reply_comment,
             name="admin_reply_comment",
-            description="以站长身份公开回复文章下的某条读者评论并通知对方（高影响，弹确认卡）。",
+            description="站长公开回复读者评论并通知对方（弹确认卡）。",
             args_schema=AdminReplyCommentArgs,
         ),
     ]

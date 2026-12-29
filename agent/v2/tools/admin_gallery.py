@@ -119,9 +119,12 @@ async def fetch_admin_gallery(
     query: str = "",
     status: str = "",
     limit: int = 20,
+    before: int | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     params: dict[str, Any] = {"q": query or None, "limit": limit}
+    if before is not None:
+        params["before"] = before
     params.update(_parse_gallery_status(status))
     res = await client.get("/api/v1/admin/gallery", params=params, config=config)
     if not res.ok:
