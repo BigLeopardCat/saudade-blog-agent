@@ -296,12 +296,21 @@ class RequestOperatorDecisionArgs(BaseModel):
     )
 
 
+def _is_sensitive_entry(item: dict[str, Any]) -> bool:
+    return bool(
+        item.get("is_sensitive")
+        or item.get("sensitive")
+        or item.get("isSensitive")
+        or item.get("ai_readable") is False
+    )
+
+
 def _format_inbox_notification_line(n: dict[str, Any]) -> str:
     status = "已读" if n.get("is_read") else "未读"
     star = "★" if n.get("is_important") else ""
     ntype = "公告" if n.get("kind") == "announcement" else "通知"
     title = str(n.get("title") or "").strip()
-    if n.get("is_sensitive"):
+    if _is_sensitive_entry(n):
         return (
             f"- #{n.get('id')} {star}[{ntype}/{status}] [私密] **{title}（内容AI不可读）**"
             "（正文已隐藏，请前往个人中心「通知」亲自查收）"
@@ -314,7 +323,7 @@ def _format_inbox_message_line(m: dict[str, Any]) -> str:
     status = "已读" if m.get("is_read") else "未读"
     star = "★" if m.get("is_important") else ""
     title = str(m.get("title") or "").strip()
-    if m.get("is_sensitive"):
+    if _is_sensitive_entry(m):
         heading = f" **{title}（内容AI不可读）**" if title else " **（内容AI不可读）**"
         return (
             f"- #{m.get('id')} {star}[{status}] [私密] 来自用户 #{m.get('from_user_id')}{heading}"

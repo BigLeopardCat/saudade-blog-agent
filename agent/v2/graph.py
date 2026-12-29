@@ -29,6 +29,7 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
+from agent.v2.fallback import FallbackStats, ResilientModelFallbackMiddleware
 from agent.v2.middleware import (
     OBSERVATION_MASK_MIN_CHARS,
     EphemeralContextMiddleware,
@@ -303,6 +304,8 @@ def build_graph(
     max_tool_calls: int = DEFAULT_TOOL_RUN_LIMIT,
     summary_model: BaseChatModel | None = None,
     enable_summarization: bool | None = None,
+    fallback_models: Sequence[BaseChatModel] = (),
+    fallback_stats: FallbackStats | None = None,
 ) -> Any:
     """Compile the official LangChain 1.x `create_agent` graph for a fixed caller role."""
     tool_list = list(tools)
@@ -320,6 +323,10 @@ def build_graph(
         EphemeralContextMiddleware(),
         ToolCallIdMiddleware(),
     ]
+    if fallback_models:
+        middleware.append(
+            ResilientModelFallbackMiddleware(fallback_models, stats=fallback_stats)
+        )
     if enable_summarization is not False:
         active_summary_model = summary_model or model
         if hasattr(active_summary_model, "with_retry"):

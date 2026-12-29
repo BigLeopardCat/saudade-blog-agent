@@ -52,7 +52,7 @@ flowchart LR
 
 - **KV-Cache-First Context & Observation Masking**: role-scoped static tool menus (0 `load_*` calls), fixed system prefix with dynamic tail context, stride-hysteresis **Observation Masking** (folding stale `ToolMessage` payloads in 2-turn buckets without breaking prompt prefixes), token-triggered `SummarizationMiddleware`, read-tool loop deduplication, and automatic dangling `tool_call` repair.
 - **Decoupled Run & Resumable SSE (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run lock; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay.
-- **Fail-Closed Write Governance & Tiered Redaction**: short-lived `delegation_token` kept strictly in transient `RunContext` (never serialized into checkpoints), 3-tier risk classification (`agent/v2/policy.py`), native `interrupt()` / `Command(resume=...)` for Tier 2 writes, tiered secret/PII redaction (`agent/v2/redaction.py`) with AI-unreadable private notifications, optimistic version checks, and PostgreSQL idempotency ledger (`agent_write_idem`).
+- **Fail-Closed Write Governance, Red-Team Defenses & Model Failover**: short-lived `delegation_token` kept strictly in transient `RunContext` (never serialized into checkpoints), 3-tier risk classification (`agent/v2/policy.py`), native `interrupt()` / `Command(resume=...)` for Tier 2 writes, tiered secret/PII redaction (`agent/v2/redaction.py`) with AI-unreadable private notifications, optimistic version checks, PostgreSQL idempotency ledger (`agent_write_idem`), a 28-case **Red-Team adversarial eval suite** (`eval/v2/redteam_cases.jsonl` + offline compromised-LLM tests), and transient/quota **LLM failover middleware** (`agent/v2/fallback.py` on `402/408/429/5xx`/timeouts with OTel telemetry).
 - **Incremental Outbox Single-Track Hybrid RAG & Eval Flywheel**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into PostgreSQL `article_chunk` (`tsvector` + `pgvector` `bge-small-zh-v1.5-q8_0`); queries run single-SQL title/heading-weighted lexical + vector RRF and filter noise through a Pareto-calibrated dual-signal relevance gate (**100.0%** negative rejection, **92.3%** Recall@5). Production traces + user feedback feed a controlled **Badcase Flywheel** (`scripts/ops/harvest_badcases.py`) that clusters anomalies and drafts review-ready golden regression cases.
 
 ---
@@ -105,10 +105,12 @@ cp .env.example .env
 uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 ```
 
-Run evaluations, RAG Pareto sweeps, or the production Badcase Flywheel:
+Run golden evaluations, Red-Team adversarial security tests, cross-model cost/latency/quality matrices, RAG Pareto sweeps, or the production Badcase Flywheel:
 
 ```sh
 uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
+uv run python -m eval.v2.run --suite redteam --concurrency 4 --report-md docs/v2/redteam-eval-report.md
+uv run python -m eval.v2.matrix --suite golden --models opencode:deepseek-v4.1-flash deepseek:deepseek-flash --report-md docs/v2/model-matrix.md
 uv run python -m eval.v2.rag_eval --sweep
 uv run python scripts/ops/trace_slo_report.py --days 14
 uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/candidates.jsonl

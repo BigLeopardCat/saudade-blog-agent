@@ -23,6 +23,7 @@ from agent.scheduling.delegation_store import save_background_delegation
 from agent.scheduling.service import DbosSchedulerService
 from agent.v2.client import BlogV1Client, _host_base_url
 from agent.v2.extensions.registry import ExtensionRegistry
+from agent.v2.fallback import FallbackStats
 from agent.v2.graph import build_graph, resolve_recursion_limit
 from agent.v2.persistence import default_semantic_search
 from agent.v2.redaction import redact_secrets
@@ -130,6 +131,7 @@ class V2Runtime:
         self,
         *,
         model_factory: Callable[[], BaseChatModel] | None = None,
+        fallback_model_factory: Callable[[], Sequence[BaseChatModel]] | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         client: BlogV1Client | None = None,
         extensions: ExtensionRegistry | None = None,
@@ -141,6 +143,8 @@ class V2Runtime:
         steward_store: StewardStore | None = None,
     ) -> None:
         self._model_factory = model_factory
+        self._fallback_model_factory = fallback_model_factory
+        self.fallback_stats = FallbackStats()
         self.checkpointer: BaseCheckpointSaver[Any] = checkpointer or MemorySaver()
         self.client = client or BlogV1Client()
         self.extensions = extensions or ExtensionRegistry([])
@@ -203,6 +207,16 @@ class V2Runtime:
         if http_client is not None:
             return get_llm(http_async_client=http_client)
         return get_llm()
+
+    def get_fallback_models(self) -> tuple[BaseChatModel, ...]:
+        if self._fallback_model_factory is not None:
+            return tuple(self._fallback_model_factory())
+        if self._model_factory is not None:
+            return ()
+        from models.llm import get_fallback_llm
+
+        fallback = get_fallback_llm()
+        return (fallback,) if fallback is not None else ()
 
     def get_summary_model(self) -> BaseChatModel:
         """Return a fast non-thinking, non-streaming LLM dedicated to history summarization."""
@@ -471,12 +485,15 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
     tools = registry.tools_for_role(caller.role)
     with session_scope(_provider_session_key(caller)):
         model = runtime.get_model()
+        fallback_models = runtime.get_fallback_models()
         summary_model = (
             model if runtime._model_factory is not None else runtime.get_summary_model()
         )
     compiled = build_graph(
         model=model,
         summary_model=summary_model,
+        fallback_models=fallback_models,
+        fallback_stats=runtime.fallback_stats,
         tools=tools,
         role=caller.role,
         checkpointer=runtime.checkpointer,

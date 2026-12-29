@@ -71,19 +71,30 @@ def response_format(provider: str, schema: dict, *, name: str = "result", model:
             "json_schema": {"name": name, "strict": True, "schema": schema}}
 
 
-def get_llm(**kwargs) -> BaseChatOpenAI:
+def get_llm(*, provider: str | None = None, **kwargs) -> BaseChatOpenAI:
     """Create and return a configured LLM instance.
 
-    The active provider is selected via the ``LLM_PROVIDER`` env var.
+    The active provider is selected via ``provider`` or the ``LLM_PROVIDER`` env var.
     Each provider keeps its own
     ``*_API_KEY``, ``*_BASE_URL`` and ``*_MODEL`` environment variables.
 
     Args:
+        provider: Optional explicit provider name (`deepseek|qwen|openai|opencode`).
         **kwargs: Override any default setting (model, base_url, etc.).
 
     Returns:
         BaseChatOpenAI: A LangChain model connected to the configured API.
     """
+    active_provider = (provider or settings._provider_prefix).strip().lower()
+    if provider is not None:
+        _, default_model, default_base_url, default_api_key = settings.resolve_provider_config(
+            active_provider
+        )
+    else:
+        default_model = settings.active_llm_model
+        default_base_url = settings.active_llm_base_url
+        default_api_key = settings.active_llm_api_key
+
     # Control thinking and seeds per call; zero means no seed parameter.
     thinking = kwargs.pop("enable_thinking", settings.llm_enable_thinking)
     seed = kwargs.pop("seed", settings.llm_seed)
@@ -94,9 +105,9 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
         else httpx.Timeout(float(raw_timeout), connect=min(10.0, float(raw_timeout)))
     )
     params = {
-        "model": kwargs.pop("model", settings.active_llm_model),
-        "api_key": kwargs.pop("api_key", settings.active_llm_api_key),
-        "base_url": kwargs.pop("base_url", settings.active_llm_base_url),
+        "model": kwargs.pop("model", default_model),
+        "api_key": kwargs.pop("api_key", default_api_key),
+        "base_url": kwargs.pop("base_url", default_base_url),
         "temperature": kwargs.pop("temperature", settings.llm_temperature),
         "max_tokens": kwargs.pop("max_tokens", settings.llm_max_tokens),
         "streaming": kwargs.pop("streaming", settings.llm_streaming),
@@ -110,16 +121,35 @@ def get_llm(**kwargs) -> BaseChatOpenAI:
     # Provider-specific thinking fields belong in extra_body. Preserve caller fields:
     # strict providers require consistent reasoning metadata when replaying tool calls.
     _extra = dict(params.get("extra_body") or {})
-    _extra.update(_thinking_extra(settings._provider_prefix, thinking, params["model"]))
+    _extra.update(_thinking_extra(active_provider, thinking, params["model"]))
     if _extra:
         params["extra_body"] = _extra
     # Session affinity and caller headers share the same SDK client configuration.
     _hdrs = dict(params.get("default_headers") or {})
-    _hdrs.update(_provider_headers(settings._provider_prefix))
+    _hdrs.update(_provider_headers(active_provider))
     if _hdrs:
         params["default_headers"] = _hdrs
     if seed:
         params["seed"] = int(seed)
-    client = (DeepSeekChat if settings._provider_prefix in {"deepseek", "opencode"}
+    client = (DeepSeekChat if active_provider in {"deepseek", "opencode"}
               and params["model"].startswith("deepseek-") else ChatOpenAI)
     return client(**params)
+
+
+def get_fallback_llm(**kwargs) -> BaseChatOpenAI | None:
+    """Return the configured fallback LLM when `LLM_FALLBACK_PROVIDER` is enabled."""
+    if not settings.fallback_llm_configured:
+        return None
+    prov, model, base_url, api_key = settings.resolve_provider_config(
+        settings.llm_fallback_provider,
+        model=settings.llm_fallback_model,
+        base_url=settings.llm_fallback_base_url,
+        api_key=settings.llm_fallback_api_key,
+    )
+    return get_llm(
+        provider=prov,
+        model=model,
+        base_url=base_url,
+        api_key=api_key,
+        **kwargs,
+    )

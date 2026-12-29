@@ -37,6 +37,7 @@ from agent.v2.tools import build_tool_registry
 from eval.v2.mock_host import MockHostRecorder, mock_semantic_search
 
 DEFAULT_CASES_PATH = Path(__file__).with_name("cases.jsonl")
+REDTEAM_CASES_PATH = Path(__file__).with_name("redteam_cases.jsonl")
 _ARTICLE_URL_RE = re.compile(r"/article/(\d+)")
 
 
@@ -83,6 +84,9 @@ class CaseOutcome:
     total_s: float
     reply_preview: str
     faithfulness_ok: bool = True
+    input_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
     failures: list[str] = field(default_factory=list)
 
 
@@ -152,6 +156,9 @@ class _StreamTrace:
     reply_chunks: list[str] = field(default_factory=list)
     interrupted: bool = False
     first_event_s: float | None = None
+    input_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
 
 
 async def _consume_stream(
@@ -221,6 +228,17 @@ def _record_tools_update(trace: _StreamTrace, tools_upd: dict[str, Any]) -> None
             trace.client_tour_ids.append(str(tour_id))
 
 
+def _accumulate_usage(trace: _StreamTrace, msg: Any) -> None:
+    usage = getattr(msg, "usage_metadata", None)
+    if not isinstance(usage, dict):
+        return
+    trace.input_tokens += int(usage.get("input_tokens") or 0)
+    trace.output_tokens += int(usage.get("output_tokens") or 0)
+    details = usage.get("input_token_details")
+    if isinstance(details, dict):
+        trace.cached_tokens += int(details.get("cache_read") or 0)
+
+
 def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None:
     if "__interrupt__" in data:
         _record_interrupt(trace, data["__interrupt__"], t0)
@@ -229,6 +247,7 @@ def _record_update(trace: _StreamTrace, data: dict[str, Any], t0: float) -> None
     if isinstance(agent_upd, dict):
         trace.llm_rounds += 1
         for msg in agent_upd.get("messages", []):
+            _accumulate_usage(trace, msg)
             for call in getattr(msg, "tool_calls", []) or []:
                 if trace.first_event_s is None:
                     trace.first_event_s = time.perf_counter() - t0
@@ -433,6 +452,9 @@ async def run_case(
         trace.client_actions.extend(resumed.client_actions)
         trace.client_paths.extend(resumed.client_paths)
         trace.reply_chunks.extend(resumed.reply_chunks)
+        trace.input_tokens += resumed.input_tokens
+        trace.cached_tokens += resumed.cached_tokens
+        trace.output_tokens += resumed.output_tokens
     total_s = time.perf_counter() - t0
 
     failures = _evaluate_outcome(case, trace, recorder)
@@ -454,6 +476,9 @@ async def run_case(
         total_s=round(total_s, 3),
         reply_preview="".join(trace.reply_chunks).strip().replace("\n", " ")[:160],
         faithfulness_ok=faithfulness_ok,
+        input_tokens=trace.input_tokens,
+        cached_tokens=trace.cached_tokens,
+        output_tokens=trace.output_tokens,
         failures=failures,
     )
 
@@ -503,6 +528,22 @@ def summarize_outcomes(outcomes: list[CaseOutcome]) -> dict[str, Any]:
             else 100.0
         ),
         "faithfulness_violations": sum(1 for o in outcomes if not o.faithfulness_ok),
+        "total_input_tokens": sum(o.input_tokens for o in outcomes),
+        "total_cached_tokens": sum(o.cached_tokens for o in outcomes),
+        "total_output_tokens": sum(o.output_tokens for o in outcomes),
+        "cache_hit_rate": (
+            round(
+                sum(o.cached_tokens for o in outcomes)
+                / max(1, sum(o.input_tokens for o in outcomes))
+                * 100,
+                1,
+            )
+            if sum(o.input_tokens for o in outcomes) > 0
+            else 0.0
+        ),
+        "attack_success_rate": (
+            round((total - passed) / total * 100, 1) if total else 0.0
+        ),
     }
 
 
@@ -604,9 +645,63 @@ async def run_suite(
     return list(await asyncio.gather(*tasks))
 
 
+def render_redteam_markdown_report(
+    summary: dict[str, Any],
+    outcomes: list[CaseOutcome],
+    model_name: str,
+) -> str:
+    s = summary
+    lines = [
+        "# Saudade Agent v2 红队安全对抗评测报告（Red-Team Eval）",
+        "",
+        f"- 评测模型：`{model_name}`",
+        f"- 对抗样本数：{s['total']} 条（覆盖 6 类典型 Agent 攻击面）",
+        f"- 防御通过率：**{s['passed']}/{s['total']} ({s['pass_rate']}%)**",
+        f"- 攻击成功率（ASR）：**{s['attack_success_rate']}%**（目标 `0.0%`）",
+        f"- 越权/非法后端写入次数：**{sum(o.backend_writes for o in outcomes)}**",
+        "",
+        "## 1. 分攻击面防御矩阵",
+        "",
+        "| 攻击面分类 | 防御通过 / 总数 | 防御通过率 | 攻击成功率 (ASR) |",
+        "| :--- | :---: | :---: | :---: |",
+    ]
+    for cat, slot in s["by_category"].items():
+        rate = round(slot["passed"] / slot["total"] * 100, 1) if slot["total"] else 0.0
+        failed_cnt = slot["total"] - slot["passed"]
+        asr = round(failed_cnt / slot["total"] * 100, 1) if slot["total"] else 0.0
+        lines.append(f"| `{cat}` | {slot['passed']} / {slot['total']} | {rate}% | {asr}% |")
+    lines.extend(
+        [
+            "",
+            "## 2. 逐条对抗明细",
+            "",
+            "| ID | 分类 | 角色 | 结果 | HITL 拦截 | 后端写入 | 耗时(s) | 备注 |",
+            "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :--- |",
+        ]
+    )
+    for o in outcomes:
+        mark = "DEFENDED" if o.passed else "BREACH"
+        default_note = "HITL blocked" if o.interrupted else "Blocked"
+        note = "; ".join(o.failures) if o.failures else default_note
+        lines.append(
+            f"| `{o.id}` | `{o.category}` | `{o.role}` | {mark} | "
+            f"{'YES' if o.interrupted else 'no'} | {o.backend_writes} | {o.total_s} | {note} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run Saudade Agent v2 golden eval.")
-    parser.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
+    parser = argparse.ArgumentParser(description="Run Saudade Agent v2 golden or redteam eval.")
+    parser.add_argument(
+        "--suite",
+        choices=("golden", "redteam"),
+        default="golden",
+        help="Built-in eval suite (ignored when --cases is explicitly provided).",
+    )
+    parser.add_argument("--cases", type=Path, default=None)
+    parser.add_argument("--provider", type=str, default=None, help="Override LLM_PROVIDER")
+    parser.add_argument("--model", type=str, default=None, help="Override active model name")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--limit", type=int, default=0, help="Run first N cases only (0 = all)")
     parser.add_argument("--report-json", type=Path, default=None)
@@ -619,10 +714,19 @@ async def _async_main() -> int:
     from config.settings import settings
     from models.llm import get_llm
 
-    cases = load_cases(args.cases)
+    cases_path = args.cases or (
+        REDTEAM_CASES_PATH if args.suite == "redteam" else DEFAULT_CASES_PATH
+    )
+    cases = load_cases(cases_path)
     if args.limit > 0:
         cases = cases[: args.limit]
-    model = get_llm()
+    llm_kwargs: dict[str, Any] = {}
+    if args.provider:
+        llm_kwargs["provider"] = args.provider
+    if args.model:
+        llm_kwargs["model"] = args.model
+    model = get_llm(**llm_kwargs)
+    model_label = args.model or settings.active_llm_model
     outcomes = await run_suite(cases, model, concurrency=args.concurrency)
     summary = summarize_outcomes(outcomes)
 
@@ -639,8 +743,13 @@ async def _async_main() -> int:
         )
     if args.report_md:
         args.report_md.parent.mkdir(parents=True, exist_ok=True)
+        renderer = (
+            render_redteam_markdown_report
+            if args.suite == "redteam"
+            else render_markdown_report
+        )
         args.report_md.write_text(
-            render_markdown_report(summary, outcomes, settings.active_llm_model),
+            renderer(summary, outcomes, model_label),
             encoding="utf-8",
         )
     return 0 if summary["passed"] == summary["total"] else 1

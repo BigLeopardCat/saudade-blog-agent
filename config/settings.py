@@ -77,6 +77,12 @@ class Settings(BaseSettings):
     opencode_base_url: str = PROVIDER_DEFAULTS["opencode"]["base_url"]
     opencode_model: str = PROVIDER_DEFAULTS["opencode"]["model"]
 
+    # ── Optional Fallback LLM (auto-failover on transient 429/5xx/timeout) ──
+    llm_fallback_provider: str = ""
+    llm_fallback_model: str = ""
+    llm_fallback_base_url: str = ""
+    llm_fallback_api_key: str = ""
+
     # ── Shared LLM params ─────────────────────────────────────────
     llm_temperature: float = 0.7
     llm_max_tokens: int = 8192
@@ -224,6 +230,39 @@ class Settings(BaseSettings):
     def is_api_key_configured(self) -> bool:
         key = self.active_llm_api_key
         return bool(key) and key != "your-api-key-here"
+
+    def resolve_provider_config(
+        self,
+        provider: str,
+        *,
+        model: str = "",
+        base_url: str = "",
+        api_key: str = "",
+    ) -> tuple[str, str, str, str]:
+        """Resolve `(provider, model, base_url, api_key)` for any known provider."""
+        prov = (provider or "").strip().lower()
+        if prov not in KNOWN_LLM_PROVIDERS:
+            raise ValueError(f"Unknown LLM provider {provider!r}; expected {sorted(KNOWN_LLM_PROVIDERS)}")
+        resolved_model = (model or getattr(self, f"{prov}_model", "")).strip()
+        resolved_base = (base_url or getattr(self, f"{prov}_base_url", "")).strip()
+        resolved_key = (api_key or getattr(self, f"{prov}_api_key", "")).strip()
+        return prov, resolved_model, resolved_base, resolved_key
+
+    @property
+    def fallback_llm_configured(self) -> bool:
+        """Whether a distinct fallback provider/model with valid credentials is configured."""
+        raw_prov = (self.llm_fallback_provider or "").strip().lower()
+        if not raw_prov or raw_prov not in KNOWN_LLM_PROVIDERS:
+            return False
+        prov, model, _base, key = self.resolve_provider_config(
+            raw_prov,
+            model=self.llm_fallback_model,
+            base_url=self.llm_fallback_base_url,
+            api_key=self.llm_fallback_api_key,
+        )
+        if not key or key == "your-api-key-here" or not model:
+            return False
+        return (prov, model) != (self._provider_prefix, self.active_llm_model)
 
     @property
     def embedding_configured(self) -> bool:

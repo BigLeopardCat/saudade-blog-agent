@@ -52,7 +52,7 @@ flowchart LR
 
 - **KV Cache 友好上下文工程与 Observation Masking**：按角色静态绑定工具菜单（0 次 `load_*`）、静态系统前缀 + 尾部动态上下文、步长滞回 **Observation Masking**（按 2 轮分桶折叠历史大工具输出，不破坏前缀缓存）、Token 触发摘要（`SummarizationMiddleware`）、读工具重复调用熔断与悬挂 `tool_call` 自愈。
 - **异步 Run 状态机与可续传 SSE（ADR-0041）**：`POST /runs` 经 `(thread_id, client_turn_id)` 幂等索引与单会话并发锁返回 `202 Accepted`；事件按单调 `seq` 落库 `agent_run_event`，支持 `Last-Event-ID` 零丢字断线续传。
-- **Fail-Closed 写入安全治理与分层脱敏**：短期 `delegation_token` 严格仅在内存 `RunContext` 透传（零落盘进 checkpoint）、三级风险分层（`agent/v2/policy.py`）、Tier 2 强制 `interrupt()` 审批、分层密钥/PII 脱敏中间件（`agent/v2/redaction.py`）与 AI 不可读私密通知、乐观锁防 TOCTOU 与 PostgreSQL 幂等账本（`agent_write_idem`）。
+- **Fail-Closed 写入安全治理、红队对抗防线与多模型容灾降级**：短期 `delegation_token` 严格仅在内存 `RunContext` 透传（零落盘进 checkpoint）、三级风险分层（`agent/v2/policy.py`）、Tier 2 强制 `interrupt()` 审批、分层密钥/PII 脱敏中间件（`agent/v2/redaction.py`）与 AI 不可读私密通知、乐观锁防 TOCTOU、PostgreSQL 幂等账本（`agent_write_idem`）、28 例 **Red-Team 红队安全对抗评测集**（`eval/v2/redteam_cases.jsonl` + 离线「失陷模型」回归测试），以及面向 `402/408/429/5xx`/超时的**自动备模切换中间件**（`agent/v2/fallback.py`，带 OTel 遥测）。
 - **Outbox 增量单轨 Hybrid RAG 与受控自进化飞轮**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件写入 PostgreSQL `article_chunk`（`tsvector` + `pgvector` `bge-small-zh-v1.5-q8_0`）；查询走单 SQL 标题加权词法 + 向量 RRF 与帕累托校准双信号门控（**100.0%** 负样本拒答率、**92.3%** Recall@5）。线上 Trace 与用户溯源反馈接入受控 **Badcase 飞轮**（`scripts/ops/harvest_badcases.py`），自动脱敏聚类并产出待审回归用例草案。
 
 ---
@@ -105,10 +105,12 @@ cp .env.example .env
 uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 ```
 
-运行实时评测、RAG 阈值帕累托扫描或生产 Badcase 飞轮：
+运行实时黄金评测、红队安全对抗评测、跨模型性价比矩阵、RAG 阈值帕累托扫描或生产 Badcase 飞轮：
 
 ```sh
 uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
+uv run python -m eval.v2.run --suite redteam --concurrency 4 --report-md docs/v2/redteam-eval-report.md
+uv run python -m eval.v2.matrix --suite golden --models opencode:deepseek-v4.1-flash deepseek:deepseek-flash --report-md docs/v2/model-matrix.md
 uv run python -m eval.v2.rag_eval --sweep
 uv run python scripts/ops/trace_slo_report.py --days 14
 uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/candidates.jsonl
