@@ -22,6 +22,7 @@ class ArticleChunk:
     heading_path: tuple[str, ...]
     content: str
     lexical_tokens: str
+    title_tokens: str = ""
     article_version: int = 1
     embedding: list[float] | None = None
 
@@ -76,6 +77,19 @@ def _slice_text(text: str, *, max_chars: int, overlap: int) -> list[str]:
     return chunks
 
 
+def build_title_tokens(
+    *,
+    title: str,
+    heading_path: Sequence[str],
+    tags: Sequence[str],
+    category: str,
+) -> str:
+    """Pre-tokenize high-signal metadata fields for weight-'A' Postgres tsvector boost."""
+    parts = [title, category, " ".join(tags), " ".join(heading_path)]
+    merged = "\n".join(p.strip() for p in parts if p and p.strip())
+    return " ".join(tokenize(merged))
+
+
 def build_lexical_tokens(
     *,
     title: str,
@@ -108,6 +122,12 @@ def chunk_article(
     result: list[ArticleChunk] = []
     chunk_no = 0
     for heading_path, sec_text in sections:
+        t_tokens = build_title_tokens(
+            title=title,
+            heading_path=heading_path,
+            tags=tags,
+            category=category,
+        )
         for piece in _slice_text(sec_text, max_chars=max_chars, overlap=overlap):
             tokens = build_lexical_tokens(
                 title=title,
@@ -124,6 +144,7 @@ def chunk_article(
                     heading_path=heading_path,
                     content=piece,
                     lexical_tokens=tokens,
+                    title_tokens=t_tokens,
                     article_version=version,
                 )
             )

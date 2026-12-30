@@ -451,7 +451,7 @@ async def _run_my_inbox_detail(
         status = "已读" if m.get("is_read") else "未读"
         star = "★重要 " if m.get("is_important") else ""
         title = str(m.get("title") or "（无标题）").strip()
-        if m.get("is_sensitive"):
+        if _is_sensitive_entry(m):
             return (
                 f"### 站内信 #{m.get('id')}（{star}{status} / 私密）\n"
                 f"- 发件人：用户 #{m.get('from_user_id')} | 时间：{m.get('created_at', '')}\n"
@@ -473,7 +473,7 @@ async def _run_my_inbox_detail(
     star = "★重要 " if n.get("is_important") else ""
     ntype = "公告" if n.get("kind") == "announcement" else "通知"
     title = str(n.get("title") or "（无标题）").strip()
-    if n.get("is_sensitive"):
+    if _is_sensitive_entry(n):
         return (
             f"### {ntype} #{n.get('id')}（{star}{status} / 私密）\n"
             f"- 时间：{n.get('created_at', '')}\n"

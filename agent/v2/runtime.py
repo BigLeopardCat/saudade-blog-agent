@@ -155,6 +155,7 @@ class V2Runtime:
         )
         self._llm_http_client: httpx.AsyncClient | None = None
         self._llm_http_loop: asyncio.AbstractEventLoop | None = None
+        self._internal_http_client: httpx.AsyncClient | None = None
         self._compiled_graphs: dict[Role, Any] = {}
         self._support_extension_catalog: str = ""
         self._support_ext_refreshed_at: float = 0.0
@@ -303,6 +304,15 @@ class V2Runtime:
                 break
         return tuple(lines)
 
+    def _get_internal_http(self) -> httpx.AsyncClient:
+        if self._internal_http_client is None or self._internal_http_client.is_closed:
+            self._internal_http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(2.0),
+                transport=getattr(self.client, "_transport", None),
+                trust_env=False,
+            )
+        return self._internal_http_client
+
     async def load_pending_escalation_receipts(
         self, uid: int, conversation_id: int
     ) -> tuple[tuple[str, ...], tuple[int, ...]]:
@@ -316,17 +326,13 @@ class V2Runtime:
             f"?user_id={uid}&conversation_id={conversation_id}"
         )
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(2.0),
-                transport=getattr(self.client, "_transport", None),
-                trust_env=False,
-            ) as http:
-                resp = await http.get(
-                    f"{base}{path_and_query}",
-                    headers=sign_internal_request_headers(
-                        "GET", path_and_query, secret=secret
-                    ),
-                )
+            http = self._get_internal_http()
+            resp = await http.get(
+                f"{base}{path_and_query}",
+                headers=sign_internal_request_headers(
+                    "GET", path_and_query, secret=secret
+                ),
+            )
             if not resp.is_success:
                 return (), ()
             payload = resp.json()
@@ -375,19 +381,15 @@ class V2Runtime:
             ensure_ascii=False,
         ).encode("utf-8")
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(2.0),
-                transport=getattr(self.client, "_transport", None),
-                trust_env=False,
-            ) as http:
-                await http.post(
-                    f"{base}{path}",
-                    content=body,
-                    headers={
-                        **sign_internal_request_headers("POST", path, body, secret=secret),
-                        "Content-Type": "application/json",
-                    },
-                )
+            http = self._get_internal_http()
+            await http.post(
+                f"{base}{path}",
+                content=body,
+                headers={
+                    **sign_internal_request_headers("POST", path, body, secret=secret),
+                    "Content-Type": "application/json",
+                },
+            )
         except Exception:  # noqa: BLE001
             logger.debug("[v2.runtime] failed to mark escalation receipts injected", exc_info=True)
 
@@ -430,6 +432,9 @@ class V2Runtime:
             await self._llm_http_client.aclose()
         self._llm_http_client = None
         self._llm_http_loop = None
+        if self._internal_http_client is not None and not self._internal_http_client.is_closed:
+            await self._internal_http_client.aclose()
+        self._internal_http_client = None
         if self.scheduler is not None:
             await self.scheduler.aclose()
         await self.client.aclose()

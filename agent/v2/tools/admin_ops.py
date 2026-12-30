@@ -48,6 +48,7 @@ class AdminManageTaxonomyArgs(BaseModel):
     name: str = Field(default="", description="名称")
     target_id: int = Field(default=0, description=">0改")
     parent_id: int = Field(default=0, description="父ID")
+    level: Literal["", "one", "two"] = Field(default="", description="tag级")
     color: str = Field(default="", description="#RRGGBB")
 
     @field_validator("color")
@@ -188,6 +189,7 @@ async def _run_admin_taxonomy(
     name: str = "",
     target_id: int = 0,
     parent_id: int = 0,
+    level: Literal["", "one", "two"] = "",
     color: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
@@ -201,6 +203,8 @@ async def _run_admin_taxonomy(
             return f"修改 {resource} 必须提供有效的 target_id。"
         if payload["name"] is None and payload["color"] is None:
             return f"修改 {resource} 至少需要提供名称或颜色。"
+        if resource == "tag" and level in {"one", "two"}:
+            payload["level"] = level
         idem = make_idempotency_key(
             config, f"tax-update-{resource}-{target_id}", payload=payload
         )
@@ -378,6 +382,7 @@ def build_admin_ops_tools(client: BlogV1Client) -> list[BaseTool]:
         name: str = "",
         target_id: int = 0,
         parent_id: int = 0,
+        level: Literal["", "one", "two"] = "",
         color: str = "",
     ) -> str:
         return await _run_admin_taxonomy(
@@ -387,6 +392,7 @@ def build_admin_ops_tools(client: BlogV1Client) -> list[BaseTool]:
             name=name,
             target_id=target_id,
             parent_id=parent_id,
+            level=level,
             color=color,
             config=config,
         )

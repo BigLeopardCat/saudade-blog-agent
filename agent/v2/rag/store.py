@@ -244,7 +244,9 @@ class PostgresChunkStore:
                     tsv, embedding, article_version, updated_at
                 ) VALUES (
                     %s, %s, %s, %s, %s,
-                    to_tsvector('simple', %s), %s::vector, %s, now()
+                    setweight(to_tsvector('simple', %s), 'A')
+                      || setweight(to_tsvector('simple', %s), 'C'),
+                    %s::vector, %s, now()
                 )
             """
             for ch in chunks:
@@ -257,6 +259,7 @@ class PostgresChunkStore:
                         ch.title,
                         list(ch.heading_path),
                         ch.content,
+                        ch.title_tokens,
                         ch.lexical_tokens,
                         vec_param,
                         version,
@@ -300,35 +303,34 @@ class PostgresChunkStore:
             return []
 
         sql = """
-            WITH lex AS (
+            WITH lex_top AS (
                 SELECT article_id, chunk_no,
-                       ts_rank_cd(tsv, to_tsquery('simple', %s)) AS lex_score,
-                       ROW_NUMBER() OVER (
-                           ORDER BY ts_rank_cd(
-                               setweight(
-                                   to_tsvector(
-                                       'simple',
-                                       coalesce(title, '') || ' '
-                                       || array_to_string(heading_path, ' ')
-                                   ),
-                                   'A'
-                               ) || setweight(tsv, 'C'),
-                               to_tsquery('simple', %s)
-                           ) DESC
-                       ) AS lex_rank
+                       ts_rank_cd(tsv, to_tsquery('simple', %s)) AS lex_score
                 FROM article_chunk
                 WHERE %s <> '' AND tsv @@ to_tsquery('simple', %s)
+                ORDER BY lex_score DESC, article_id DESC, chunk_no ASC
+                LIMIT %s
+            ),
+            lex AS (
+                SELECT article_id, chunk_no, lex_score,
+                       ROW_NUMBER() OVER (
+                           ORDER BY lex_score DESC, article_id DESC, chunk_no ASC
+                       ) AS lex_rank
+                FROM lex_top
+            ),
+            vec_top AS (
+                SELECT article_id, chunk_no,
+                       1.0 - (embedding <=> %s::vector) AS vec_score,
+                       embedding <=> %s::vector AS vec_dist
+                FROM article_chunk
+                WHERE %s::vector IS NOT NULL AND embedding IS NOT NULL
+                ORDER BY embedding <=> %s::vector ASC
                 LIMIT %s
             ),
             vec AS (
-                SELECT article_id, chunk_no,
-                       1.0 - (embedding <=> %s::vector) AS vec_score,
-                       ROW_NUMBER() OVER (
-                           ORDER BY embedding <=> %s::vector ASC
-                       ) AS vec_rank
-                FROM article_chunk
-                WHERE %s::vector IS NOT NULL AND embedding IS NOT NULL
-                LIMIT %s
+                SELECT article_id, chunk_no, vec_score,
+                       ROW_NUMBER() OVER (ORDER BY vec_dist ASC) AS vec_rank
+                FROM vec_top
             ),
             fused AS (
                 SELECT COALESCE(l.article_id, v.article_id) AS article_id,
@@ -358,8 +360,8 @@ class PostgresChunkStore:
             LIMIT %s
         """
         params = (
-            tsq, tsq, tsq, tsq, cand_limit,
-            vec_param, vec_param, vec_param, cand_limit,
+            tsq, tsq, tsq, cand_limit,
+            vec_param, vec_param, vec_param, vec_param, cand_limit,
             rrf_k, rrf_k, top_k,
         )
         async with self._pool.connection() as conn:

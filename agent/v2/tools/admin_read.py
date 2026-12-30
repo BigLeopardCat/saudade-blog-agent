@@ -13,6 +13,7 @@ from agent.v2.tools.admin_gallery import fetch_admin_gallery
 from agent.v2.tools.public import format_article_card
 
 AdminListResource = Literal[
+    "all",
     "articles",
     "talks",
     "comments",
@@ -31,14 +32,11 @@ class AdminOverviewArgs(BaseModel):
 
 
 class AdminListArgs(BaseModel):
-    resource: AdminListResource = Field(..., description="后台资源类型。")
-    query: str = Field(default="", description="关键词。")
-    status: str = Field(
-        default="",
-        description="过滤:文章public/private/draft;审pending/approved/rejected;单waiting_staff/resolved;图local/r2/favorite/folder:ID。",
-    )
-    limit: int = Field(default=20, ge=1, le=50, description="条数。")
-    before: int | None = Field(default=None, gt=0, description="图库游标。")
+    resource: AdminListResource = Field(..., description="资源")
+    query: str = Field(default="", description="词")
+    status: str = Field(default="", description="状态/图库过滤")
+    limit: int = Field(default=20, ge=1, le=50, description="条数")
+    before: int | None = Field(default=None, gt=0, description="游标")
 
 
 def _format_quota_requests(rows: list[dict[str, Any]]) -> str:
@@ -79,9 +77,13 @@ def _format_admin_list(resource: str, rows: list[dict[str, Any]]) -> str:
     if not rows:
         return f"后台 {resource} 暂无匹配记录。"
     if resource == "articles":
-        return "\n".join(
-            f"{format_article_card(r)} [状态: {r.get('status') or 'unknown'}]" for r in rows
-        )
+        lines = []
+        for r in rows:
+            cover_tag = "有封面" if r.get("has_cover") else "无封面"
+            lines.append(
+                f"{format_article_card(r)} [状态: {r.get('status') or 'unknown'} | {cover_tag}]"
+            )
+        return "\n".join(lines)
     if resource in {"comments", "guestbook"}:
         status_map = {0: "待审", 1: "通过", 2: "驳回"}
         return "\n".join(
@@ -151,6 +153,31 @@ async def _run_admin_overview(
     )
 
 
+def _format_admin_search(q: str, data: dict[str, Any]) -> str:
+    groups = data.get("groups") if isinstance(data.get("groups"), list) else []
+    if not groups:
+        return f"后台未找到与「{q}」相关的内容。"
+    sections: list[str] = [f"### 后台全局搜索「{q}」（共命中 {data.get('total', 0)} 条）"]
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        items = grp.get("items") if isinstance(grp.get("items"), list) else []
+        if not items:
+            continue
+        label = str(grp.get("label") or grp.get("kind") or "")
+        lines = [f"#### {label}（{len(items)}）"]
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            st = f" [{it['status']}]" if it.get("status") else ""
+            snip = str(it.get("snippet") or "").strip()
+            route = str(it.get("route") or "").strip()
+            link = f" -> `{route}`" if route else ""
+            lines.append(f"- #{it.get('id')} **{it.get('title', '')}**{st}：{snip}{link}")
+        sections.append("\n".join(lines))
+    return "\n\n".join(sections)
+
+
 async def _run_admin_list(
     client: BlogV1Client,
     *,
@@ -161,6 +188,18 @@ async def _run_admin_list(
     before: int | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
+    if resource == "all":
+        q = query.strip()
+        if not q:
+            return "后台全局搜索需要提供关键词 query。"
+        res = await client.get(
+            "/api/v1/admin/search",
+            params={"q": q, "limit": min(limit, 10)},
+            config=config,
+        )
+        if not res.ok:
+            return f"后台全局搜索失败：{res.error_message}"
+        return _format_admin_search(q, res.data if isinstance(res.data, dict) else {})
     if resource == "gallery":
         return await fetch_admin_gallery(
             client, query=query, status=status, limit=limit, before=before, config=config
@@ -248,7 +287,7 @@ def build_admin_read_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_list,
             name="admin_list",
-            description="查后台文章/说说/评论/留言/额度/工单/账号/待办/公告/图库。",
+            description="查后台全站搜索(all)或文章/说说/评论/留言/额度/工单/账号/待办/公告/图库。",
             args_schema=AdminListArgs,
         ),
     ]

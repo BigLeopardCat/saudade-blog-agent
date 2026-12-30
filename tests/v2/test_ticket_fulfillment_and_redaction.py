@@ -359,8 +359,13 @@ def test_page_action_supports_profile_and_blocks_fake_article_ids() -> None:
     msg_profile, art_profile = asyncio.run(
         _run_page_action(fake_client, action="navigate", target="站内信箱")
     )
-    assert art_profile == {"client_action": {"action": "navigate", "path": "/profile"}}
-    assert "/profile" in msg_profile
+    assert art_profile == {"client_action": {"action": "navigate", "path": "/profile?tab=mailbox"}}
+    assert "/profile?tab=mailbox" in msg_profile
+
+    _, art_home_profile = asyncio.run(
+        _run_page_action(fake_client, action="navigate", target="个人中心")
+    )
+    assert art_home_profile == {"client_action": {"action": "navigate", "path": "/profile"}}
 
     msg_zero, art_zero = asyncio.run(
         _run_page_action(fake_client, action="navigate", target="/article/017000")

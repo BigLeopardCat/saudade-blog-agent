@@ -89,6 +89,21 @@ class HttpRunSettler:
         self._timeout = float(timeout)
         self._transport = transport
         self._retry_delays = retry_delays
+        self._http: httpx.AsyncClient | None = None
+
+    def _get_http(self) -> httpx.AsyncClient:
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.AsyncClient(
+                timeout=httpx.Timeout(self._timeout),
+                transport=self._transport,
+                trust_env=False,
+            )
+        return self._http
+
+    async def aclose(self) -> None:
+        if self._http is not None and not self._http.is_closed:
+            await self._http.aclose()
+        self._http = None
 
     def _wait_delay(self, retry_state: RetryCallState) -> float:
         idx = max(0, retry_state.attempt_number - 1)
@@ -115,41 +130,37 @@ class HttpRunSettler:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         url = f"{self._base_url}/api/v1/internal/runs/{run.run_id}/settle"
         attempts = len(self._retry_delays) + 1
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(self._timeout),
-            transport=self._transport,
-            trust_env=False,
-        ) as client:
-            try:
-                async for attempt in AsyncRetrying(
-                    stop=stop_after_attempt(attempts),
-                    wait=self._wait_delay,
-                    retry=retry_if_exception_type((httpx.HTTPError, _RetryableSettlementError)),
-                    reraise=True,
-                ):
-                    with attempt:
-                        ts = str(int(time.time()))
-                        headers = {
-                            "Content-Type": "application/json",
-                            "X-Internal-Timestamp": ts,
-                            "X-Internal-Signature": sign_internal_body(
-                                body, secret=secret, timestamp=ts
-                            ),
-                        }
-                        resp = await client.post(url, content=body, headers=headers)
-                        if resp.status_code == 409 or resp.status_code >= 500:
-                            raise _RetryableSettlementError(f"HTTP {resp.status_code}")
-                        if not resp.is_success:
-                            logger.warning(
-                                "[v2.runs.settler] rejected run=%s status=%d",
-                                run.run_id,
-                                resp.status_code,
-                            )
-                        return
-            except (httpx.HTTPError, _RetryableSettlementError) as exc:
-                logger.warning(
-                    "[v2.runs.settler] exhausted %d attempts for run=%s: %s",
-                    attempts,
-                    run.run_id,
-                    exc,
-                )
+        client = self._get_http()
+        try:
+            async for attempt in AsyncRetrying(
+                stop=stop_after_attempt(attempts),
+                wait=self._wait_delay,
+                retry=retry_if_exception_type((httpx.HTTPError, _RetryableSettlementError)),
+                reraise=True,
+            ):
+                with attempt:
+                    ts = str(int(time.time()))
+                    headers = {
+                        "Content-Type": "application/json",
+                        "X-Internal-Timestamp": ts,
+                        "X-Internal-Signature": sign_internal_body(
+                            body, secret=secret, timestamp=ts
+                        ),
+                    }
+                    resp = await client.post(url, content=body, headers=headers)
+                    if resp.status_code == 409 or resp.status_code >= 500:
+                        raise _RetryableSettlementError(f"HTTP {resp.status_code}")
+                    if not resp.is_success:
+                        logger.warning(
+                            "[v2.runs.settler] rejected run=%s status=%d",
+                            run.run_id,
+                            resp.status_code,
+                        )
+                    return
+        except (httpx.HTTPError, _RetryableSettlementError) as exc:
+            logger.warning(
+                "[v2.runs.settler] exhausted %d attempts for run=%s: %s",
+                attempts,
+                run.run_id,
+                exc,
+            )

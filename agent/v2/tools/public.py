@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -51,13 +52,24 @@ _PUBLIC_ROUTES: dict[str, str] = {
     "帮助": "/support",
     "工单": "/support",
     "profile": "/profile",
-    "inbox": "/profile",
-    "messages": "/profile",
     "个人中心": "/profile",
-    "站内信": "/profile",
-    "站内信箱": "/profile",
-    "收件箱": "/profile",
-    "信箱": "/profile",
+    "notices": "/profile?tab=notices",
+    "通知": "/profile?tab=notices",
+    "公告和通知": "/profile?tab=notices",
+    "私密通知": "/profile?tab=notices",
+    "inbox": "/profile?tab=mailbox",
+    "messages": "/profile?tab=mailbox",
+    "mailbox": "/profile?tab=mailbox",
+    "站内信": "/profile?tab=mailbox",
+    "站内信箱": "/profile?tab=mailbox",
+    "收件箱": "/profile?tab=mailbox",
+    "信箱": "/profile?tab=mailbox",
+    "favorites": "/profile?tab=favorites",
+    "我的收藏": "/profile?tab=favorites",
+    "收藏": "/profile?tab=favorites",
+    "我的留言": "/profile?tab=talks",
+    "我的额度": "/profile?tab=quota",
+    "对话额度": "/profile?tab=quota",
     "login": "/login",
     "登录": "/login",
 }
@@ -98,8 +110,10 @@ _ADMIN_ROUTES: dict[str, str] = {
     "标签管理": "/dashboard/notes/alltags",
     "comments": "/dashboard/comments",
     "说说管理": "/dashboard/comments",
-    "审核": "/dashboard/users",
-    "评论审核": "/dashboard/users",
+    "审核": "/dashboard/users?tab=review",
+    "留言审核": "/dashboard/users?tab=review",
+    "河灯审核": "/dashboard/users?tab=review",
+    "评论审核": "/dashboard/users?tab=comment",
     "albums": "/dashboard/albums",
     "图库": "/dashboard/albums",
     "图库管理": "/dashboard/albums",
@@ -107,10 +121,10 @@ _ADMIN_ROUTES: dict[str, str] = {
     "相册管理": "/dashboard/albums",
     "users": "/dashboard/users",
     "用户管理": "/dashboard/users",
-    "quota": "/dashboard/users",
-    "额度": "/dashboard/users",
-    "额度申请": "/dashboard/users",
-    "额度管理": "/dashboard/users",
+    "quota": "/dashboard/users?tab=quota",
+    "额度": "/dashboard/users?tab=quota",
+    "额度申请": "/dashboard/users?tab=quota",
+    "额度管理": "/dashboard/users?tab=quota",
     "admin-support": "/dashboard/support",
     "客服工作台": "/dashboard/support",
     "后台工单": "/dashboard/support",
@@ -124,8 +138,8 @@ _ADMIN_ROUTES: dict[str, str] = {
     "权限管理": "/dashboard/usercontrol",
 }
 
-_PUBLIC_EXACT_PATHS = frozenset(_PUBLIC_ROUTES.values())
-_ADMIN_EXACT_PATHS = frozenset(_ADMIN_ROUTES.values())
+_PUBLIC_EXACT_PATHS = frozenset(urlsplit(v).path for v in _PUBLIC_ROUTES.values())
+_ADMIN_EXACT_PATHS = frozenset(urlsplit(v).path for v in _ADMIN_ROUTES.values())
 _PUBLIC_DYNAMIC_PATTERNS = (
     re.compile(r"^/article/[1-9]\d*$"),
     re.compile(r"^/category/[1-9]\d*$"),
@@ -255,8 +269,15 @@ def _format_site_overview(data: dict[str, Any]) -> str:
         tag_groups = taxonomy.get("tags") or []
         tag_lines = []
         for g in tag_groups:
-            children = "、".join(str(c.get("name")) for c in (g.get("children") or []))
-            tag_lines.append(f"- {g.get('name')}: {children}" if children else f"- {g.get('name')}")
+            gid = g.get("id")
+            glabel = f"{g.get('name')}(#{gid})" if gid is not None else str(g.get("name"))
+            children = "、".join(
+                f"{c.get('name')}(#{c.get('id')})"
+                if c.get("id") is not None
+                else str(c.get("name"))
+                for c in (g.get("children") or [])
+            )
+            tag_lines.append(f"- {glabel}: {children}" if children else f"- {glabel}")
         sections.append(
             f"### 分类与标签\n分类：{cat_text}\n"
             + ("\n".join(tag_lines) if tag_lines else "标签：无")
@@ -415,9 +436,51 @@ def _append_semantic_hits(
             lines.append(rendered)
 
 
+async def _invoke_semantic_search(
+    semantic_search: Callable[[str, int], Any],
+    query: str,
+    limit: int,
+) -> list[dict[str, Any]]:
+    from agent.v2.persistence import async_semantic_search, default_semantic_search
+
+    if semantic_search is default_semantic_search:
+        return await async_semantic_search(query, limit)
+    if inspect.iscoroutinefunction(semantic_search):
+        res = await semantic_search(query, limit)
+    else:
+        res = await asyncio.to_thread(semantic_search, query, limit)
+    return res if isinstance(res, list) else []
+
+
+async def _hydrate_missing_cards(
+    client: BlogV1Client,
+    hits: list[dict[str, Any]],
+    card_by_id: dict[int, dict[str, Any]],
+    *,
+    config: RunnableConfig | None = None,
+) -> None:
+    missing_ids: list[int] = []
+    for hit in hits:
+        hid = hit.get("id")
+        if isinstance(hid, int) and hid > 0 and hid not in card_by_id and hid not in missing_ids:
+            missing_ids.append(hid)
+    if not missing_ids:
+        return
+    batch = missing_ids[:20]
+    res = await client.get(
+        "/api/v1/public/articles",
+        params={"ids": ",".join(str(i) for i in batch), "page_size": len(batch)},
+        config=config,
+    )
+    if res.ok and isinstance(res.data, list):
+        for card in res.data:
+            if isinstance(card, dict) and isinstance(card.get("id"), int):
+                card_by_id[int(card["id"])] = card
+
+
 async def _run_search_articles(
     client: BlogV1Client,
-    semantic_search: Callable[[str, int], list[dict[str, Any]]] | None,
+    semantic_search: Callable[[str, int], Any] | None,
     *,
     query: str = "",
     category_id: int | None = None,
@@ -428,11 +491,11 @@ async def _run_search_articles(
 ) -> str:
     cleaned_query = query.strip()
     cleaned_tag = tag.strip()
+    has_scoped_filter = category_id is not None or bool(cleaned_tag)
     rag_first = bool(
         cleaned_query
         and semantic_search is not None
-        and category_id is None
-        and not cleaned_tag
+        and not has_scoped_filter
         and sort_by == "latest"
     )
     list_coro = client.get(
@@ -450,7 +513,7 @@ async def _run_search_articles(
     if rag_first and semantic_search is not None:
         res, semantic_hits = await asyncio.gather(
             list_coro,
-            asyncio.to_thread(semantic_search, cleaned_query, limit),
+            _invoke_semantic_search(semantic_search, cleaned_query, limit),
         )
     else:
         res = await list_coro
@@ -460,6 +523,9 @@ async def _run_search_articles(
 
     items: list[dict[str, Any]] = res.data if isinstance(res.data, list) else []
     card_by_id = {int(c["id"]): c for c in items if isinstance(c.get("id"), int)}
+    if semantic_hits:
+        await _hydrate_missing_cards(client, semantic_hits, card_by_id, config=config)
+
     lines: list[str] = []
     seen_ids: set[int] = set()
 
@@ -472,9 +538,18 @@ async def _run_search_articles(
             seen_ids.add(cid)
             lines.append(format_article_card(card))
 
-    if cleaned_query and semantic_search is not None and not rag_first and len(lines) < limit:
-        fallback_hits = await asyncio.to_thread(semantic_search, cleaned_query, limit)
-        _append_semantic_hits(fallback_hits, card_by_id, seen_ids, lines, limit)
+    # Only fall back to unfiltered semantic search when no category/tag constraint is active.
+    if (
+        cleaned_query
+        and semantic_search is not None
+        and not rag_first
+        and not has_scoped_filter
+        and len(lines) < limit
+    ):
+        fallback_hits = await _invoke_semantic_search(semantic_search, cleaned_query, limit)
+        if fallback_hits:
+            await _hydrate_missing_cards(client, fallback_hits, card_by_id, config=config)
+            _append_semantic_hits(fallback_hits, card_by_id, seen_ids, lines, limit)
 
     if not lines:
         return f"未找到匹配的文章（检索条件：query={query!r}, tag={tag!r}）。"

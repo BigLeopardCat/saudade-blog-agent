@@ -17,7 +17,7 @@ from agent.v2.persistence import (
     open_v2_persistence,
     register_chunk_search_runtime,
 )
-from agent.v2.rag.worker import IncrementalRagWorker
+from agent.v2.rag.worker import IncrementalRagWorker, close_embedding_client
 from agent.v2.rag_sync import clear_rag_worker, register_rag_worker
 from agent.v2.router import ChatSlotPool, V2Runtime
 from agent.v2.runs.settler import HttpRunSettler
@@ -62,13 +62,18 @@ async def _watchdog_loop(
         await asyncio.sleep(interval_s)
 
 
-async def _rag_incremental_loop(worker: IncrementalRagWorker, interval_s: int) -> None:
-    await asyncio.sleep(15)
+async def _rag_incremental_loop(
+    worker: IncrementalRagWorker, interval_s: int, *, setup_done: bool = False
+) -> None:
+    await asyncio.sleep(5)
     initialized = False
+    schema_ready = setup_done
     while True:
         try:
-            if not initialized:
+            if not schema_ready:
                 await worker.setup()
+                schema_ready = True
+            if not initialized:
                 await worker.backfill_if_empty()
                 initialized = True
             summary = await worker.sync_once()
@@ -193,13 +198,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await setup_upload_ticket_table()
                 loop = asyncio.get_running_loop()
                 rag_worker = IncrementalRagWorker(pool)
+                rag_setup_done = False
+                try:
+                    await rag_worker.setup()
+                    rag_setup_done = True
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "[v2.lifecycle] rag_worker.setup() failed at startup; will retry in background",
+                        exc_info=True,
+                    )
                 register_chunk_search_runtime(rag_worker._store, loop)
                 register_rag_worker(rag_worker, loop)
                 if settings.rag_incremental_enabled:
                     bg_tasks.append(
                         asyncio.create_task(
                             _rag_incremental_loop(
-                                rag_worker, int(settings.rag_incremental_interval_seconds)
+                                rag_worker,
+                                int(settings.rag_incremental_interval_seconds),
+                                setup_done=rag_setup_done,
                             )
                         )
                     )
@@ -217,6 +233,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     await asyncio.gather(*bg_tasks, return_exceptions=True)
                 if rag_worker is not None:
                     await rag_worker.aclose()
+                await close_embedding_client()
                 await mcp_client.aclose()
                 await runtime.aclose()
     finally:

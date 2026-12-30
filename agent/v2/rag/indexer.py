@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from agent.v2.client import BlogV1Client
 from agent.v2.events import DomainEvent, DomainEventClient
@@ -41,26 +42,21 @@ class IncrementalRagIndexer:
         self.event_client = event_client
         self._embed_fn = embed_fn
 
-    async def reindex_article(self, article_id: int, *, version: int) -> str:
-        """Fetch and reindex one public article; delete chunks if no longer public."""
-        res = await self.blog_client.get(f"/api/v1/public/articles/{article_id}")
-        if not res.ok:
-            if res.status in {403, 404}:
-                await self.store.delete_article(article_id, version=version)
-                return "deleted"
-            logger.warning(
-                "[v2.rag.indexer] fetch article #%d failed (status=%d): %s",
-                article_id,
-                res.status,
-                res.error_message,
-            )
-            return "error"
+    @staticmethod
+    def _extract_category(data: Mapping[str, Any]) -> str:
+        raw_cat = data.get("category_name") or data.get("category")
+        if isinstance(raw_cat, Mapping):
+            return str(raw_cat.get("name") or "").strip()
+        return str(raw_cat or "").strip()
 
-        data = res.data if isinstance(res.data, dict) else {}
+    async def index_article_payload(
+        self, article_id: int, data: Mapping[str, Any], *, version: int
+    ) -> str:
+        """Chunk, optionally embed, and upsert one pre-fetched article payload."""
         title = str(data.get("title") or f"文章 #{article_id}")
         content = str(data.get("content") or "")
         summary = str(data.get("summary") or data.get("description") or "")
-        category = str(data.get("category_name") or data.get("category") or "")
+        category = self._extract_category(data)
         raw_tags = data.get("tags") or []
         tags = [str(t) for t in raw_tags if str(t).strip()]
 
@@ -83,6 +79,7 @@ class IncrementalRagIndexer:
                     heading_path=ch.heading_path,
                     content=ch.content,
                     lexical_tokens=ch.lexical_tokens,
+                    title_tokens=ch.title_tokens,
                     article_version=ch.article_version,
                     embedding=vec,
                 )
@@ -91,6 +88,24 @@ class IncrementalRagIndexer:
 
         applied = await self.store.upsert_article(article_id, chunks, version=version)
         return "upserted" if applied else "skipped_stale"
+
+    async def reindex_article(self, article_id: int, *, version: int) -> str:
+        """Fetch and reindex one public article; delete chunks if no longer public."""
+        res = await self.blog_client.get(f"/api/v1/public/articles/{article_id}")
+        if not res.ok:
+            if res.status in {403, 404}:
+                await self.store.delete_article(article_id, version=version)
+                return "deleted"
+            logger.warning(
+                "[v2.rag.indexer] fetch article #%d failed (status=%d): %s",
+                article_id,
+                res.status,
+                res.error_message,
+            )
+            return "error"
+
+        data = res.data if isinstance(res.data, dict) else {}
+        return await self.index_article_payload(article_id, data, version=version)
 
     async def apply_event(self, event: DomainEvent) -> str:
         """Apply a single `article.upserted` or `article.deleted` event."""
