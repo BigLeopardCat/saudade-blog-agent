@@ -236,6 +236,7 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("admin_moderate", "reject"): "审核驳回",
     ("admin_moderate", "delete"): "删除记录",
     ("admin_manage_taxonomy", "create"): "新建分类或标签",
+    ("admin_manage_taxonomy", "update"): "修改分类或标签",
     ("admin_manage_taxonomy", "delete"): "删除分类或标签",
     ("admin_manage_todo", "create"): "新建待办",
     ("admin_manage_todo", "complete"): "完成待办",

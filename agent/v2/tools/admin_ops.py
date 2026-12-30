@@ -2,14 +2,33 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from agent.v2.client import BlogV1Client
 from agent.v2.tools.me import make_idempotency_key
+
+_HEX6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_HEX3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
+
+
+def _normalize_hex_color(value: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        return ""
+    if _HEX6_RE.match(trimmed):
+        return trimmed.lower()
+    if _HEX3_RE.match(trimmed):
+        r, g, b = trimmed[1], trimmed[2], trimmed[3]
+        return f"#{r}{r}{g}{g}{b}{b}".lower()
+    raise ValueError(
+        "颜色必须为 #RRGGBB 十六进制色值"
+        "（如 #d94f9a、#7b61a8、#4b8f81、#3975b8、#c98135、#c45858）。"
+    )
 
 
 class AdminModerateArgs(BaseModel):
@@ -25,10 +44,16 @@ class AdminModerateArgs(BaseModel):
 
 
 class AdminManageTaxonomyArgs(BaseModel):
-    resource: Literal["category", "tag"] = Field(..., description="category/tag。")
-    name: str = Field(..., min_length=1, description="名称。")
-    parent_id: int | None = Field(default=None, description="父标签ID。")
-    color: str = Field(default="", description="颜色。")
+    resource: Literal["category", "tag"]
+    name: str = Field(default="", description="名称")
+    target_id: int = Field(default=0, description=">0改")
+    parent_id: int = Field(default=0, description="父ID")
+    color: str = Field(default="", description="#RRGGBB")
+
+    @field_validator("color")
+    @classmethod
+    def _validate_color(cls, value: str) -> str:
+        return _normalize_hex_color(value)
 
 
 class AdminManageTodoArgs(BaseModel):
@@ -159,34 +184,53 @@ async def _run_admin_taxonomy(
     client: BlogV1Client,
     *,
     resource: Literal["category", "tag"],
-    action: Literal["create"],
+    action: Literal["create", "update"] = "create",
     name: str = "",
-    target_id: int | None = None,
-    parent_id: int | None = None,
+    target_id: int = 0,
+    parent_id: int = 0,
     color: str = "",
     config: RunnableConfig | None = None,
 ) -> str:
-    idem = make_idempotency_key(
-        config,
-        f"tax-{action}",
-        payload={
-            "resource": resource,
-            "name": name,
-            "target_id": target_id,
-            "parent_id": parent_id,
-            "color": color,
-        },
-    )
+    norm_color = _normalize_hex_color(color)
+    payload: dict[str, Any] = {
+        "name": name.strip() or None,
+        "color": norm_color or None,
+    }
+    if action == "update":
+        if target_id <= 0:
+            return f"修改 {resource} 必须提供有效的 target_id。"
+        if payload["name"] is None and payload["color"] is None:
+            return f"修改 {resource} 至少需要提供名称或颜色。"
+        idem = make_idempotency_key(
+            config, f"tax-update-{resource}-{target_id}", payload=payload
+        )
+        res = await client.patch(
+            f"/api/v1/admin/taxonomy/{resource}/{target_id}",
+            json_body=payload,
+            config=config,
+            idempotency_key=idem,
+        )
+        if not res.ok:
+            return f"修改 {resource} #{target_id} 失败：{res.error_message}"
+        label = (res.data.get("name") if isinstance(res.data, dict) else None) or name
+        color_note = f"，配色 {norm_color}" if norm_color else ""
+        return f"已更新 {resource} #{target_id}「{label}」{color_note}。"
+
+    if not name.strip():
+        return f"新建 {resource} 必须提供名称。"
+    payload["parent_id"] = parent_id if parent_id > 0 else None
+    idem = make_idempotency_key(config, f"tax-create-{resource}", payload=payload)
     res = await client.post(
         f"/api/v1/admin/taxonomy/{resource}",
-        json_body={"name": name, "parent_id": parent_id, "color": color or None},
+        json_body=payload,
         config=config,
         idempotency_key=idem,
     )
     if not res.ok:
         return f"创建 {resource} 失败：{res.error_message}"
     rid = res.data.get("id") if isinstance(res.data, dict) else None
-    return f"已创建 {resource}「{name}」（编号 #{rid}）。"
+    color_note = f"，配色 {norm_color}" if norm_color else ""
+    return f"已创建 {resource}「{name.strip()}」（编号 #{rid}{color_note}）。"
 
 
 async def _patch_admin_todos(
@@ -330,17 +374,18 @@ def build_admin_ops_tools(client: BlogV1Client) -> list[BaseTool]:
 
     async def admin_manage_taxonomy(
         resource: Literal["category", "tag"],
-        name: str,
         config: RunnableConfig,
-        parent_id: int | None = None,
+        name: str = "",
+        target_id: int = 0,
+        parent_id: int = 0,
         color: str = "",
     ) -> str:
         return await _run_admin_taxonomy(
             client,
             resource=resource,
-            action="create",
+            action="update" if target_id > 0 else "create",
             name=name,
-            target_id=None,
+            target_id=target_id,
             parent_id=parent_id,
             color=color,
             config=config,
@@ -395,7 +440,7 @@ def build_admin_ops_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_manage_taxonomy,
             name="admin_manage_taxonomy",
-            description="创建博客分类或标签（删除请用 admin_delete_records）。",
+            description="新建/修改分类标签及#RRGGBB配色。",
             args_schema=AdminManageTaxonomyArgs,
         ),
         StructuredTool.from_function(
