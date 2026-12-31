@@ -53,7 +53,7 @@ flowchart LR
 - **KV Cache 友好上下文工程与 Observation Masking**：按角色静态绑定工具菜单（0 次 `load_*`）、静态系统前缀 + 尾部动态上下文、步长滞回 **Observation Masking**（按 2 轮分桶折叠历史大工具输出，不破坏前缀缓存）、Token 触发摘要（`SummarizationMiddleware`）、读工具重复调用熔断与悬挂 `tool_call` 自愈。
 - **异步 Run 状态机与可续传 SSE（ADR-0041）**：`POST /runs` 经 `(thread_id, client_turn_id)` 幂等索引与单会话并发锁返回 `202 Accepted`；事件按单调 `seq` 落库 `agent_run_event`，支持 `Last-Event-ID` 零丢字断线续传。
 - **Fail-Closed 写入安全治理、红队对抗防线与多模型容灾降级**：短期 `delegation_token` 严格仅在内存 `RunContext` 透传（零落盘进 checkpoint）、三级风险分层（`agent/v2/policy.py`）、Tier 2 强制 `interrupt()` 审批、分层密钥/PII 脱敏中间件（`agent/v2/redaction.py`）与 AI 不可读私密通知、乐观锁防 TOCTOU、PostgreSQL 幂等账本（`agent_write_idem`）、28 例 **Red-Team 红队安全对抗评测集**（`eval/v2/redteam_cases.jsonl` + 离线「失陷模型」回归测试），以及面向 `402/408/429/5xx`/超时的**自动备模切换中间件**（`agent/v2/fallback.py`，带 OTel 遥测）。
-- **Outbox 增量单轨 Hybrid RAG 与受控自进化飞轮**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件写入 PostgreSQL `article_chunk`（`tsvector` + `pgvector` `bge-small-zh-v1.5-q8_0`）；查询走单 SQL 标题加权词法 + 向量 RRF 与帕累托校准双信号门控（**100.0%** 负样本拒答率、**92.3%** Recall@5）。线上 Trace 与用户溯源反馈接入受控 **Badcase 飞轮**（`scripts/ops/harvest_badcases.py`），自动脱敏聚类并产出待审回归用例草案。
+- **Outbox 增量单轨 Hybrid RAG 与漂移治理飞轮**：`DomainEventClient` 持游标（`agent_event_cursor`）增量消费 Rust 领域事件写入 PostgreSQL `article_chunk`（`tsvector` 标题加权 `A/C` + `pgvector` `bge-small-zh-v1.5-q8_0`）；查询走单 SQL 混合 RRF 与 v2.2 帕累托校准双信号门控（60 例 / 35 篇全覆盖语料 **Hit@1 86.0% / Hit@3 94.0% / MRR@10 0.9040 / 负样本拒答率 80.0%**，P50 **54.5ms**），前端自动渲染站内可点击「来源引用」胶囊。配套离线回归基准（`--offline`）、活语料漂移体检（`--check-drift`）、RAG 盲区收割器（`scripts/eval/harvest_rag_misses.py`）与生产 Badcase 飞轮（`scripts/ops/harvest_badcases.py`），并支持 Langfuse 全链路追踪。
 
 ---
 
@@ -70,14 +70,14 @@ flowchart LR
 | **可靠性与忠实度** | 存在 `reply_withdrawn` / `tool_skipped` | **非异常率 100%（82/82）· 工具 47/47（100%）** | **60/60（100.0%）· 链接证据忠实度 100%（0 幻觉）** |
 | **Prompt KV Cache 命中率** | 动态菜单导致前缀失稳 | **全量 73.5% · 多轮中位数 93.0%（峰值 99.1%）** | — |
 
-**36 例 Live 单轨 PostgreSQL `article_chunk` RAG 消融实测**（[eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)）：
+**v2.2 60 例 Live 单轨 PostgreSQL `article_chunk` RAG 消融实测（覆盖全部 35 篇文章 / 432 chunk，详见 [v2.2 RAG 基线报告](docs/v2/rag-baseline-v2.2.md)）**：
 
 | 检索模式 | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | 负样本拒答率 | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lexical`（PG `tsvector` + 标题加权） | 84.6% | 100.0% | 96.2% | 0.9167 | 0.9014 | 0.0% | 10.8 |
-| `vector`（`pgvector` `bge-q8`） | 69.2% | 88.5% | 98.1% | 0.7981 | 0.8391 | 0.0% | 51.9 |
-| **`hybrid`（单 SQL RRF 融合）** | **84.6%** | **96.2%** | **100.0%** | **0.9135** | **0.9281** | 0.0% | **61.3** |
-| **`hybrid_gated`（帕累托校准生产路径）** | **80.8%** | **88.5%** | **92.3%** | **0.8558** | **0.8654** | **100.0%** | **61.3** |
+| `lexical`（PG `tsvector` + 标题加权） | 78.0% | 88.0% | 84.5% | 0.8447 | 0.8054 | 0.0% | 26.1 |
+| `vector`（`pgvector` `bge-q8`） | 82.0% | 88.0% | 82.3% | 0.8687 | 0.8039 | 0.0% | 35.2 |
+| **`hybrid`（单 SQL RRF 融合）** | **86.0%** | **94.0%** | **87.0%** | **0.9090** | **0.8454** | 0.0% | **54.5** |
+| **`hybrid_gated`（v2.2 校准门控 `0.62/0.80/0.52`）** | **86.0%** | **94.0%** | **81.7%** | **0.9040** | **0.8184** | **80.0%** | **54.5** |
 
 ---
 
@@ -111,7 +111,10 @@ uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
 uv run python -m eval.v2.run --suite redteam --concurrency 4 --report-md docs/v2/redteam-eval-report.md
 uv run python -m eval.v2.matrix --suite golden --models opencode:deepseek-v4.1-flash deepseek:deepseek-flash --report-md docs/v2/model-matrix.md
+uv run python -m eval.v2.rag_eval --offline
+uv run python -m eval.v2.rag_eval --check-drift
 uv run python -m eval.v2.rag_eval --sweep
+uv run python scripts/eval/harvest_rag_misses.py --report-md /tmp/rag-misses.md
 uv run python scripts/ops/trace_slo_report.py --days 14
 uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/candidates.jsonl
 ```
@@ -120,7 +123,7 @@ uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/c
 
 ## 文档与社区
 
-- **架构与评测**：[文档总索引](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [评测报告](docs/v2/eval-report-v2.md) · [RAG 设计](docs/rag-design.md)
+- **架构与评测**：[文档总索引](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [评测报告](docs/v2/eval-report-v2.md) · [v2.2 RAG 基线](docs/v2/rag-baseline-v2.2.md) · [RAG 设计](docs/rag-design.md)
 - **工程与运维**：[代码导读](docs/code-reading.md) · [身份与写入权限](docs/identity-and-permissions.md) · [外部 MCP 与 OAuth 2.1](docs/mcp-integration.md) · [后台计划](docs/scheduling.md) · [部署指南](docs/deployment.md) · [发布与回滚手册](docs/runbooks/release-and-rollback.md)
 - **挂件与宿主**：[Live2D 挂件源码](frontend/README.md)（代码 MIT，美术资源遵循 [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md)）· [Saudade-Blog 主站](https://github.com/BigLeopardCat/Saudade-Blog) · [IoT MCP Server](mcp_servers/iot/README.md)
 - **参与贡献**：[CONTRIBUTING.md](CONTRIBUTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)

@@ -53,7 +53,7 @@ flowchart LR
 - **KV-Cache-First Context & Observation Masking**: role-scoped static tool menus (0 `load_*` calls), fixed system prefix with dynamic tail context, stride-hysteresis **Observation Masking** (folding stale `ToolMessage` payloads in 2-turn buckets without breaking prompt prefixes), token-triggered `SummarizationMiddleware`, read-tool loop deduplication, and automatic dangling `tool_call` repair.
 - **Decoupled Run & Resumable SSE (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run lock; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay.
 - **Fail-Closed Write Governance, Red-Team Defenses & Model Failover**: short-lived `delegation_token` kept strictly in transient `RunContext` (never serialized into checkpoints), 3-tier risk classification (`agent/v2/policy.py`), native `interrupt()` / `Command(resume=...)` for Tier 2 writes, tiered secret/PII redaction (`agent/v2/redaction.py`) with AI-unreadable private notifications, optimistic version checks, PostgreSQL idempotency ledger (`agent_write_idem`), a 28-case **Red-Team adversarial eval suite** (`eval/v2/redteam_cases.jsonl` + offline compromised-LLM tests), and transient/quota **LLM failover middleware** (`agent/v2/fallback.py` on `402/408/429/5xx`/timeouts with OTel telemetry).
-- **Incremental Outbox Single-Track Hybrid RAG & Eval Flywheel**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into PostgreSQL `article_chunk` (`tsvector` + `pgvector` `bge-small-zh-v1.5-q8_0`); queries run single-SQL title/heading-weighted lexical + vector RRF and filter noise through a Pareto-calibrated dual-signal relevance gate (**100.0%** negative rejection, **92.3%** Recall@5). Production traces + user feedback feed a controlled **Badcase Flywheel** (`scripts/ops/harvest_badcases.py`) that clusters anomalies and drafts review-ready golden regression cases.
+- **Incremental Outbox Single-Track Hybrid RAG & Drift Flywheel**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into PostgreSQL `article_chunk` (`tsvector` A/C title boost + `pgvector` `bge-small-zh-v1.5-q8_0`); queries run single-SQL RRF with v2.2 Pareto-calibrated dual-signal gating (**86.0%** Hit@1, **94.0%** Hit@3, **0.9040** MRR@10, **80.0%** negative rejection across 60 cases / 35 articles, P50 **54.5ms**), and the chat widget renders clickable verified source citation chips. Paired with `--offline` deterministic benchmarks, `--check-drift` live corpus drift checks, `scripts/eval/harvest_rag_misses.py`, `scripts/ops/harvest_badcases.py`, and optional Langfuse cloud tracing.
 
 ---
 
@@ -70,14 +70,14 @@ Comparing **v0.3 production baseline** (3,685 sessions, [baseline-v0.3.md](docs/
 | **Reliability & Faithfulness** | Frequent `reply_withdrawn` / `tool_skipped` | **100% non-error (82/82) · 47/47 tools (100%)** | **60/60 (100.0%) · 100% link grounding (0 hallucinations)** |
 | **Prompt KV Cache Hit Rate** | Unstable (dynamic menus) | **73.5% total · 93.0% multi-turn median (99.1% peak)** | — |
 
-**36-Case Live Single-Track PostgreSQL `article_chunk` RAG Ablation** ([eval/v2/rag_cases.jsonl](eval/v2/rag_cases.jsonl)):
+**v2.2 60-Case Live Single-Track PostgreSQL `article_chunk` RAG Ablation (all 35 articles / 432 chunks — see [v2.2 RAG Baseline](docs/v2/rag-baseline-v2.2.md))**:
 
 | Mode | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | Negative Rejection | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lexical` (PG `tsvector` + title weight) | 84.6% | 100.0% | 96.2% | 0.9167 | 0.9014 | 0.0% | 10.8 |
-| `vector` (`pgvector` `bge-q8`) | 69.2% | 88.5% | 98.1% | 0.7981 | 0.8391 | 0.0% | 51.9 |
-| **`hybrid` (single-SQL RRF)** | **84.6%** | **96.2%** | **100.0%** | **0.9135** | **0.9281** | 0.0% | **61.3** |
-| **`hybrid_gated` (Pareto-tuned prod)** | **80.8%** | **88.5%** | **92.3%** | **0.8558** | **0.8654** | **100.0%** | **61.3** |
+| `lexical` (PG `tsvector` + title weight) | 78.0% | 88.0% | 84.5% | 0.8447 | 0.8054 | 0.0% | 26.1 |
+| `vector` (`pgvector` `bge-q8`) | 82.0% | 88.0% | 82.3% | 0.8687 | 0.8039 | 0.0% | 35.2 |
+| **`hybrid` (single-SQL RRF)** | **86.0%** | **94.0%** | **87.0%** | **0.9090** | **0.8454** | 0.0% | **54.5** |
+| **`hybrid_gated` (v2.2 Pareto gate `0.62/0.80/0.52`)** | **86.0%** | **94.0%** | **81.7%** | **0.9040** | **0.8184** | **80.0%** | **54.5** |
 
 ---
 
@@ -111,7 +111,10 @@ Run golden evaluations, Red-Team adversarial security tests, cross-model cost/la
 uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
 uv run python -m eval.v2.run --suite redteam --concurrency 4 --report-md docs/v2/redteam-eval-report.md
 uv run python -m eval.v2.matrix --suite golden --models opencode:deepseek-v4.1-flash deepseek:deepseek-flash --report-md docs/v2/model-matrix.md
+uv run python -m eval.v2.rag_eval --offline
+uv run python -m eval.v2.rag_eval --check-drift
 uv run python -m eval.v2.rag_eval --sweep
+uv run python scripts/eval/harvest_rag_misses.py --report-md /tmp/rag-misses.md
 uv run python scripts/ops/trace_slo_report.py --days 14
 uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/candidates.jsonl
 ```
@@ -120,7 +123,7 @@ uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/c
 
 ## Documentation
 
-- **Architecture & Evaluation**: [Docs Index](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [Eval Report](docs/v2/eval-report-v2.md) · [RAG Design](docs/rag-design.md)
+- **Architecture & Evaluation**: [Docs Index](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [Eval Report](docs/v2/eval-report-v2.md) · [v2.2 RAG Baseline](docs/v2/rag-baseline-v2.2.md) · [RAG Design](docs/rag-design.md)
 - **Engineering & Operations**: [Code Reading](docs/code-reading.md) · [Identity & Permissions](docs/identity-and-permissions.md) · [External MCP & OAuth 2.1](docs/mcp-integration.md) · [Scheduling](docs/scheduling.md) · [Deployment](docs/deployment.md) · [Runbooks](docs/runbooks/release-and-rollback.md)
 - **Widget & Companion Host**: [Live2D Widget](frontend/README.md) (MIT code; art under [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md)) · [Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog) · [IoT MCP Server](mcp_servers/iot/README.md)
 - **Community**: [CONTRIBUTING.md](CONTRIBUTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)
