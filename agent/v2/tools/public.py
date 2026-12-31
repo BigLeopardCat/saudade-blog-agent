@@ -254,6 +254,18 @@ def _format_outline(headings: list[dict[str, Any]]) -> str:
     )
 
 
+def _fmt_taxonomy_item(item: dict[str, Any], *, level: str = "") -> str:
+    parts: list[str] = []
+    if item.get("id") is not None:
+        parts.append(f"#{item.get('id')}")
+    if level:
+        parts.append(f"level={level}")
+    if item.get("color"):
+        parts.append(str(item.get("color")))
+    suffix = f"({', '.join(parts)})" if parts else ""
+    return f"{item.get('name')}{suffix}"
+
+
 def _format_site_overview(data: dict[str, Any]) -> str:
     sections: list[str] = []
     about = data.get("about")
@@ -265,17 +277,13 @@ def _format_site_overview(data: dict[str, Any]) -> str:
     taxonomy = data.get("taxonomy")
     if isinstance(taxonomy, dict):
         cats = taxonomy.get("categories") or []
-        cat_text = "、".join(f"{c.get('name')}(#{c.get('id')})" for c in cats) or "无"
+        cat_text = "、".join(_fmt_taxonomy_item(c) for c in cats) or "无"
         tag_groups = taxonomy.get("tags") or []
         tag_lines = []
         for g in tag_groups:
-            gid = g.get("id")
-            glabel = f"{g.get('name')}(#{gid})" if gid is not None else str(g.get("name"))
+            glabel = _fmt_taxonomy_item(g, level="one")
             children = "、".join(
-                f"{c.get('name')}(#{c.get('id')})"
-                if c.get("id") is not None
-                else str(c.get("name"))
-                for c in (g.get("children") or [])
+                _fmt_taxonomy_item(c, level="two") for c in (g.get("children") or [])
             )
             tag_lines.append(f"- {glabel}: {children}" if children else f"- {glabel}")
         sections.append(

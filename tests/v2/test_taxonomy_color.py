@@ -73,3 +73,26 @@ async def test_admin_manage_taxonomy_creates_and_updates_with_hex_color() -> Non
         {"name": None, "color": "#d94f9a"},
     )
     await client.aclose()
+
+
+def test_site_overview_formats_taxonomy_colors_and_levels() -> None:
+    from agent.v2.tools.public import _format_site_overview
+
+    rendered = _format_site_overview(
+        {
+            "taxonomy": {
+                "categories": [{"id": 3, "name": "后端", "color": "#3975b8"}],
+                "tags": [
+                    {
+                        "id": 1,
+                        "name": "语言",
+                        "color": "#7b61a8",
+                        "children": [{"id": 7, "name": "Rust", "color": "#d94f9a"}],
+                    }
+                ],
+            }
+        }
+    )
+    assert "后端(#3, #3975b8)" in rendered
+    assert "语言(#1, level=one, #7b61a8)" in rendered
+    assert "Rust(#7, level=two, #d94f9a)" in rendered
