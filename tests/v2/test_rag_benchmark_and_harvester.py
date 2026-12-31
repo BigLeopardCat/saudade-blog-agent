@@ -8,8 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from agent.v2.rag.chunking import chunk_article
-from agent.v2.rag.store import InMemoryChunkStore
-from eval.v2.rag_eval import render_markdown
+from agent.v2.rag.store import ChunkHit, InMemoryChunkStore
+from eval.v2.rag_eval import (
+    IndexedArticleMeta,
+    RagEvalCase,
+    analyze_corpus_drift,
+    render_drift_markdown,
+    render_markdown,
+)
 from eval.v2.rag_offline import run_offline_ablation
 from scripts.eval.harvest_rag_misses import (
     build_candidate_cases,
@@ -173,3 +179,41 @@ def test_harvest_rag_misses_dedup_export_and_langfuse(tmp_path: Path) -> None:
         if line.strip()
     ]
     assert len(exported_lines) == 2
+
+
+def test_analyze_corpus_drift_detects_deleted_stale_negatives_and_uncovered() -> None:
+    cases = [
+        RagEvalCase("c1", "exact", "deleted target", (999,), verified_at="2026-12-20"),
+        RagEvalCase("c2", "exact", "stale target", (129,), verified_at="2026-12-20"),
+        RagEvalCase("c3", "negative", "quantum computing", (), verified_at="2026-12-20"),
+    ]
+    indexed = [
+        IndexedArticleMeta(129, "RAG 架构", 6, 2, "2026-12-30"),
+        IndexedArticleMeta(151, "量子计算底层原理", 11, 1, "2026-12-30"),
+    ]
+    neg_hits = {
+        "c3": [
+            ChunkHit(
+                article_id=151,
+                title="量子计算底层原理",
+                section_path="",
+                snippet="...",
+                rrf_score=0.03,
+                lexical_score=0.5,
+                vector_score=0.72,
+            )
+        ]
+    }
+    report = analyze_corpus_drift(cases, indexed, negative_hits=neg_hits, neg_vec_threshold=0.60)
+    assert report.has_drift is True
+    assert len(report.missing_expected) == 1
+    assert report.missing_expected[0]["missing_ids"] == [999]
+    assert len(report.stale_positives) == 1
+    assert report.stale_positives[0]["id"] == "c2"
+    assert len(report.drifted_negatives) == 1
+    assert report.drifted_negatives[0]["top_hits"][0]["article_id"] == 151
+    assert [a["article_id"] for a in report.uncovered_articles] == [151]
+
+    md = render_drift_markdown(report)
+    assert "失效目标" in md
+    assert "#151" in md

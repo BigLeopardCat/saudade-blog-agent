@@ -33,11 +33,13 @@ DEFAULT_RAG_CASES_PATH = Path(__file__).with_name("rag_cases.jsonl")
 
 DEFAULT_GATE_SWEEP: tuple[tuple[float, float, float], ...] = (
     (0.0, 0.0, 0.0),
-    (0.56, 0.50, 0.45),
     (0.58, 0.60, 0.48),
     (0.60, 0.60, 0.50),
-    (0.62, 0.80, 0.50),
-    (0.65, 1.00, 0.52),
+    (0.62, 0.80, 0.52),
+    (0.64, 0.90, 0.54),
+    (0.66, 1.00, 0.56),
+    (0.68, 1.10, 0.58),
+    (0.70, 1.20, 0.60),
 )
 
 
@@ -47,6 +49,30 @@ class RagEvalCase:
     type: str
     query: str
     expected_ids: tuple[int, ...]
+    verified_at: str = ""
+
+
+@dataclass(frozen=True)
+class IndexedArticleMeta:
+    article_id: int
+    title: str
+    chunks: int
+    version: int
+    updated_at: str
+
+
+@dataclass
+class CorpusDriftReport:
+    total_cases: int
+    indexed_articles: int
+    missing_expected: list[dict[str, Any]] = field(default_factory=list)
+    stale_positives: list[dict[str, Any]] = field(default_factory=list)
+    drifted_negatives: list[dict[str, Any]] = field(default_factory=list)
+    uncovered_articles: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def has_drift(self) -> bool:
+        return bool(self.missing_expected or self.stale_positives or self.drifted_negatives)
 
 
 @dataclass
@@ -94,6 +120,7 @@ def load_rag_cases(path: Path = DEFAULT_RAG_CASES_PATH) -> list[RagEvalCase]:
                 type=str(raw["type"]),
                 query=str(raw["query"]),
                 expected_ids=tuple(int(x) for x in raw.get("expected_ids", [])),
+                verified_at=str(raw.get("verified_at") or ""),
             )
         )
     return cases
@@ -365,6 +392,175 @@ def render_markdown(summaries: Sequence[ModeSummary]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def analyze_corpus_drift(
+    cases: Sequence[RagEvalCase],
+    indexed: Sequence[IndexedArticleMeta],
+    *,
+    negative_hits: dict[str, list[ChunkHit]] | None = None,
+    neg_vec_threshold: float = 0.60,
+) -> CorpusDriftReport:
+    """Detect deleted targets, post-verification article edits, and drifted negatives."""
+    by_id = {art.article_id: art for art in indexed}
+    covered_ids: set[int] = set()
+    report = CorpusDriftReport(total_cases=len(cases), indexed_articles=len(indexed))
+
+    for case in cases:
+        if case.expected_ids:
+            missing = [aid for aid in case.expected_ids if aid not in by_id]
+            if missing:
+                report.missing_expected.append(
+                    {"id": case.id, "query": case.query, "missing_ids": missing}
+                )
+            stale: list[dict[str, Any]] = []
+            for aid in case.expected_ids:
+                art = by_id.get(aid)
+                if art is None:
+                    continue
+                covered_ids.add(aid)
+                if case.verified_at and art.updated_at and art.updated_at > case.verified_at:
+                    stale.append(
+                        {
+                            "article_id": aid,
+                            "title": art.title,
+                            "updated_at": art.updated_at,
+                            "verified_at": case.verified_at,
+                        }
+                    )
+            if stale:
+                report.stale_positives.append(
+                    {"id": case.id, "query": case.query, "stale_articles": stale}
+                )
+        elif negative_hits is not None:
+            hits = negative_hits.get(case.id, [])
+            high_hits = [
+                {
+                    "article_id": h.article_id,
+                    "title": h.title,
+                    "vector_score": round(h.vector_score, 4)
+                    if h.vector_score is not None
+                    else None,
+                    "lexical_score": round(h.lexical_score, 4)
+                    if h.lexical_score is not None
+                    else None,
+                }
+                for h in hits[:3]
+                if h.vector_score is not None and h.vector_score >= neg_vec_threshold
+            ]
+            if high_hits:
+                report.drifted_negatives.append(
+                    {"id": case.id, "type": case.type, "query": case.query, "top_hits": high_hits}
+                )
+
+    for art in sorted(indexed, key=lambda a: a.article_id):
+        if art.article_id not in covered_ids:
+            report.uncovered_articles.append(
+                {"article_id": art.article_id, "title": art.title, "updated_at": art.updated_at}
+            )
+    return report
+
+
+async def _run_live_drift_check_async(
+    cases: Sequence[RagEvalCase],
+    *,
+    neg_vec_threshold: float = 0.60,
+) -> CorpusDriftReport:
+    from psycopg import AsyncConnection
+    from psycopg.rows import DictRow, dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    dsn = settings.checkpoint_dsn.strip()
+    if not dsn:
+        raise RuntimeError("CHECKPOINT_DSN must be configured to run live drift check")
+
+    pool: AsyncConnectionPool[AsyncConnection[DictRow]] = AsyncConnectionPool(
+        conninfo=dsn,
+        connection_class=AsyncConnection[DictRow],
+        min_size=1,
+        max_size=4,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        open=False,
+    )
+    async with pool:
+        await pool.open(wait=True, timeout=10.0)
+        async with pool.connection() as conn:
+            cur = await conn.execute(
+                """
+                SELECT article_id, MAX(title) AS title, COUNT(*) AS chunks,
+                       MAX(article_version) AS ver,
+                       MAX(updated_at)::date::text AS updated_at
+                FROM article_chunk
+                GROUP BY article_id
+                ORDER BY article_id
+                """
+            )
+            rows = await cur.fetchall()
+        indexed = [
+            IndexedArticleMeta(
+                article_id=int(r["article_id"]),
+                title=str(r["title"]),
+                chunks=int(r["chunks"]),
+                version=int(r["ver"]),
+                updated_at=str(r["updated_at"]),
+            )
+            for r in rows
+        ]
+        store = PostgresChunkStore(pool)
+        neg_hits: dict[str, list[ChunkHit]] = {}
+        for case in cases:
+            if case.expected_ids:
+                continue
+            vecs = await embed_texts_openai_compatible([case.query])
+            qvec = vecs[0] if vecs else None
+            neg_hits[case.id] = await store.hybrid_search(
+                case.query, query_vector=qvec, top_k=5, mode="hybrid"
+            )
+    return analyze_corpus_drift(
+        cases, indexed, negative_hits=neg_hits, neg_vec_threshold=neg_vec_threshold
+    )
+
+
+def run_drift_check(
+    cases: Sequence[RagEvalCase],
+    *,
+    neg_vec_threshold: float = 0.60,
+) -> CorpusDriftReport:
+    """Check an eval case file against the live PostgreSQL `article_chunk` corpus."""
+    return asyncio.run(_run_live_drift_check_async(cases, neg_vec_threshold=neg_vec_threshold))
+
+
+def render_drift_markdown(report: CorpusDriftReport) -> str:
+    lines = [
+        "# RAG 评测集语料漂移体检报告",
+        "",
+        f"- 评测用例数：{report.total_cases}",
+        f"- 已索引文章数：{report.indexed_articles}",
+        f"- 失效目标（文章已删除）：{len(report.missing_expected)}",
+        f"- 过期正样本（文章在标注后更新）：{len(report.stale_positives)}",
+        f"- 疑似变正的负样本：{len(report.drifted_negatives)}",
+        f"- 尚未覆盖的已索引文章：{len(report.uncovered_articles)}",
+        "",
+    ]
+    if report.missing_expected:
+        lines.append("## 1. 失效目标（文章已不在索引）")
+        for row in report.missing_expected:
+            lines.append(f"- `{row['id']}`: missing `{row['missing_ids']}` — {row['query']}")
+        lines.append("")
+    if report.drifted_negatives:
+        lines.append("## 2. 疑似漂移负样本（现网出现高分命中）")
+        for row in report.drifted_negatives:
+            top = ", ".join(
+                f"#{h['article_id']}({h['vector_score']})" for h in row["top_hits"]
+            )
+            lines.append(f"- `{row['id']}` (`{row['type']}`): {row['query']} → {top}")
+        lines.append("")
+    if report.uncovered_articles:
+        lines.append("## 3. 尚未被评测集覆盖的文章")
+        for art in report.uncovered_articles:
+            lines.append(f"- `#{art['article_id']}` ({art['updated_at']}): {art['title']}")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run single-track PostgreSQL RAG ablation eval.")
     parser.add_argument("--cases", type=Path, default=DEFAULT_RAG_CASES_PATH)
@@ -375,11 +571,29 @@ def main() -> None:
         help="Run deterministic offline RAG ablation benchmark (no PostgreSQL required).",
     )
     parser.add_argument(
+        "--check-drift",
+        action="store_true",
+        help="Audit eval cases against live article_chunk for corpus drift.",
+    )
+    parser.add_argument(
         "--sweep", action="store_true", help="Run dual-signal gate threshold sweep."
     )
     parser.add_argument("--report-json", type=Path, default=None)
     parser.add_argument("--report-md", type=Path, default=None)
     args = parser.parse_args()
+
+    if args.check_drift:
+        cases = load_rag_cases(args.cases)
+        drift = run_drift_check(cases)
+        payload: Any = asdict(drift)
+        if args.report_json:
+            args.report_json.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        if args.report_md:
+            args.report_md.write_text(render_drift_markdown(drift), encoding="utf-8")
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
 
     if args.offline:
         from eval.v2.rag_offline import run_offline_ablation
