@@ -370,18 +370,28 @@ def main() -> None:
     parser.add_argument("--cases", type=Path, default=DEFAULT_RAG_CASES_PATH)
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Run deterministic offline RAG ablation benchmark (no PostgreSQL required).",
+    )
+    parser.add_argument(
         "--sweep", action="store_true", help="Run dual-signal gate threshold sweep."
     )
     parser.add_argument("--report-json", type=Path, default=None)
     parser.add_argument("--report-md", type=Path, default=None)
     args = parser.parse_args()
 
-    cases = load_rag_cases(args.cases)
-    summaries = (
-        run_gate_sweep(cases, top_k=args.top_k)
-        if args.sweep
-        else run_ablation(cases, top_k=args.top_k)
-    )
+    if args.offline:
+        from eval.v2.rag_offline import run_offline_ablation
+
+        summaries = run_offline_ablation(top_k=args.top_k)
+    else:
+        cases = load_rag_cases(args.cases)
+        summaries = (
+            run_gate_sweep(cases, top_k=args.top_k)
+            if args.sweep
+            else run_ablation(cases, top_k=args.top_k)
+        )
     payload = [asdict(s) for s in summaries]
     if args.report_json:
         args.report_json.write_text(

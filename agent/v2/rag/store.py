@@ -145,18 +145,27 @@ class InMemoryChunkStore:
         self,
         terms: set[str],
         query_vector: Sequence[float] | None,
+        *,
+        use_title_boost: bool = True,
+        mode: Literal["hybrid", "lexical", "vector"] = "hybrid",
     ) -> tuple[list[tuple[float, ArticleChunk]], list[tuple[float, ArticleChunk]]]:
+        use_lex = mode in ("hybrid", "lexical")
+        use_vec = mode in ("hybrid", "vector") and query_vector is not None
         lex_ranked: list[tuple[float, ArticleChunk]] = []
         vec_ranked: list[tuple[float, ArticleChunk]] = []
         for chunk_list in self._chunks.values():
             for chunk in chunk_list:
-                if terms:
+                if use_lex and terms:
                     doc_tokens = chunk.lexical_tokens.split()
-                    hits = sum(1 for tok in doc_tokens if tok in terms)
-                    if hits > 0:
-                        score = float(hits) / math.sqrt(max(1, len(doc_tokens)))
+                    body_hits = sum(1 for tok in doc_tokens if tok in terms)
+                    title_hits = 0
+                    if use_title_boost and chunk.title_tokens:
+                        title_hits = sum(1 for tok in chunk.title_tokens.split() if tok in terms)
+                    weighted_hits = float(body_hits) + 3.0 * float(title_hits)
+                    if weighted_hits > 0.0:
+                        score = weighted_hits / math.sqrt(max(1, len(doc_tokens)))
                         lex_ranked.append((score, chunk))
-                if query_vector is not None and chunk.embedding is not None:
+                if use_vec and query_vector is not None and chunk.embedding is not None:
                     sim = _cosine(query_vector, chunk.embedding)
                     if sim > 0.0:
                         vec_ranked.append((sim, chunk))
@@ -171,8 +180,15 @@ class InMemoryChunkStore:
         query_vector: Sequence[float] | None = None,
         top_k: int = 5,
         rrf_k: int = 60,
+        mode: Literal["hybrid", "lexical", "vector"] = "hybrid",
+        use_title_boost: bool = True,
     ) -> list[ChunkHit]:
-        lex_ranked, vec_ranked = self._rank_candidates(set(query_features(query)), query_vector)
+        lex_ranked, vec_ranked = self._rank_candidates(
+            set(query_features(query)),
+            query_vector,
+            use_title_boost=use_title_boost,
+            mode=mode,
+        )
         fused: dict[tuple[int, int], tuple[float, float | None, float | None, ArticleChunk]] = {}
         for rank, (score, chunk) in enumerate(lex_ranked[: top_k * 4], start=1):
             fused[(chunk.article_id, chunk.chunk_no)] = (1.0 / (rrf_k + rank), score, None, chunk)

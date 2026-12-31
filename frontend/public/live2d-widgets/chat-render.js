@@ -4,8 +4,75 @@
   'use strict';
   g.__waifuRender = function (ctx) {
     if (!ctx || !ctx.core) { console.error('[chat-render] 缺少 ctx.core——chat-core.js 未加载或加载顺序错误'); return; }
+    const ARTICLE_HREF_RE = /^\/article\/(\d+)(?:[?#].*)?$/;
+    const MAX_CITATION_CHIPS = 4;
+
+    const extractArticleCitations = (root) => {
+      if (!root || typeof root.querySelectorAll !== 'function') return [];
+      const seen = new Set();
+      const out = [];
+      const anchors = root.querySelectorAll('a[href]');
+      for (const a of anchors) {
+        if (a.closest && a.closest('.chat-citations')) continue;
+        const rawHref = (a.getAttribute ? a.getAttribute('href') : a.href) || '';
+        const trimmed = String(rawHref).trim();
+        let pathOnly = trimmed;
+        if (/^https?:\/\//i.test(trimmed)) {
+          try {
+            if (typeof window === 'undefined' || !window.location || !window.location.origin) continue;
+            const parsed = new URL(trimmed);
+            if (parsed.origin !== window.location.origin) continue;
+            pathOnly = parsed.pathname + parsed.search + parsed.hash;
+          } catch (_) {
+            continue;
+          }
+        }
+        const m = ARTICLE_HREF_RE.exec(pathOnly);
+        if (!m) continue;
+        const id = m[1];
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const canonicalHref = `/article/${id}`;
+        const rawLabel = String(a.textContent || '').replace(/\s+/g, ' ').trim();
+        const isBareUrl = !rawLabel || rawLabel === trimmed || rawLabel === canonicalHref || /^https?:\/\//i.test(rawLabel);
+        const label = isBareUrl ? `文章 #${id}` : (rawLabel.length > 36 ? rawLabel.slice(0, 35) + '…' : rawLabel);
+        out.push({ id, href: canonicalHref, label });
+        if (out.length >= MAX_CITATION_CHIPS) break;
+      }
+      return out;
+    };
+
+    const appendCitationChips = (el) => {
+      if (!el || typeof document === 'undefined' || typeof el.querySelectorAll !== 'function') return;
+      const prev = el.querySelector ? el.querySelector('.chat-citations') : null;
+      if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+      const citations = extractArticleCitations(el);
+      if (!citations.length) return;
+      const bar = document.createElement('div');
+      bar.className = 'chat-citations';
+      bar.setAttribute('role', 'navigation');
+      bar.setAttribute('aria-label', '来源引用');
+      const heading = document.createElement('span');
+      heading.className = 'chat-citations-label';
+      heading.textContent = '来源引用';
+      bar.appendChild(heading);
+      for (const item of citations) {
+        const chip = document.createElement('a');
+        chip.className = 'chat-citation-chip';
+        chip.setAttribute('href', item.href);
+        chip.setAttribute('title', item.label);
+        chip.dataset.articleId = item.id;
+        chip.textContent = item.label;
+        bar.appendChild(chip);
+      }
+      el.appendChild(bar);
+    };
+
     const cleanAgentText = (text) => typeof text === 'string' ? text : '';
-    const renderAgentContent = (el, fullText) => applyMsg(el, cleanAgentText(fullText));
+    const renderAgentContent = (el, fullText) => {
+      applyMsg(el, cleanAgentText(fullText));
+      try { appendCitationChips(el); } catch (_) {}
+    };
 
     // 渲染消息内容并应用渲染后增强（代码高亮 + 公式 + 色块，与博客插件一致）
     const applyMsg = (el, text) => {
@@ -117,6 +184,6 @@
     </section>
 `;
 
-    ctx.render = { renderAgentContent, cleanAgentText, applyMsg, renderMarkdown, chatHTML };
+    ctx.render = { renderAgentContent, cleanAgentText, applyMsg, renderMarkdown, extractArticleCitations, appendCitationChips, chatHTML };
   };
 })(typeof window !== 'undefined' ? window : globalThis);
