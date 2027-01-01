@@ -2,86 +2,129 @@
 
 # Saudade Blog Agent
 
+**Production LangGraph AI Agent Runtime, Single-Track Hybrid RAG & OAuth 2.1 MCP Operator Platform**
+
+Static Role Menus · Resumable Async Runs · Fail-Closed HITL · Single-Track `pgvector` RAG · OAuth 2.1 MCP
+
 **English** · [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BigLeopardCat/saudade-blog-agent/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat&logo=python&logoColor=white)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-64748B?style=flat)](LICENSE)
+[![LangGraph](https://img.shields.io/badge/Runtime-LangGraph_v2.2-10B981?style=flat)](docs/adr/adr-0041-v2.1-runtime-convergence.md)
+[![MCP · OAuth 2.1](https://img.shields.io/badge/MCP-OAuth_2.1_PKCE-8B5CF6?style=flat)](docs/mcp-integration.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-64748B?style=flat)](LICENSE)
 
-[Live Demo](https://saudade.site/) · [Docs](docs/README.md) · [Architecture (ADR-0041)](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [Eval Report](docs/v2/eval-report-v2.md) · [Wiki](https://github.com/BigLeopardCat/saudade-blog-agent/wiki)
+[Live Demo](https://saudade.site/) · [Architecture](#architecture) · [Benchmarks](#measured-results) · [Quick Start](#quick-start) · [Docs](docs/README.md) · [Blog Host Repo](https://github.com/BigLeopardCat/Saudade-Blog)
 
 </div>
 
-A production **LangGraph v2.1** AI Agent runtime powering [saudade.site](https://saudade.site/) — paired with a Live2D chat widget, a unified **Rust/Axum host gateway** ([Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog)), an Outbox-driven **Hybrid RAG** pipeline, and an **OAuth 2.1 MCP Server** that turns external clients (such as mobile/web Gemini) into a guarded blog operator.
+---
 
-- **Visitors (4 tools)**: natural conversation, multimodal image input, IP location/weather awareness, Hybrid RAG (`PostgreSQL tsvector` + `pgvector` RRF + dual-signal relevance gate) article search & section-level reading, business playbook (`kb`), and instant browser actions (`page_action`).
-- **Signed-in Users (11 tools)**: personal inbox, favorites, guestbook & fishing activity, idempotent self-service actions (`my_action`), HITL-guarded bulk notification/message deletion, support tickets (`my_support`), and async operator escalation (`request_operator_decision`).
-- **Administrators (29 core tools + extensions)**: site overview, host diagnostics & reports, article drafting/editing, talks, gallery & album management, two-stage AI image generation, moderation & comment replies, taxonomy, announcements, todos, accounts, **Autonomous Steward ops**, **DBOS background scheduling**, **0-token `HealthWatchdog`**, and **IoT MCP** (`mcp_servers/iot/`).
-- **External MCP Clients (up to 32 blog operator tools across `read_only` / `standard` / `full`)**: Streamable HTTP `/mcp` with standard **OAuth 2.1 Discovery & PKCE** and single-use signed multipart gallery upload tickets (`/mcp/uploads/*`), exposing guarded blog operations, content health audits, and daily SLO digests.
+## Preview
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/readme/lingyue-chat-en.jpg" alt="Lingyue Chat Workspace" />
+      <br />
+      <sub><b>In-Site Chat Workspace</b> · Streaming replies, clickable citation chips & HITL approval cards</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/readme/blog-home-en.jpg" alt="Blog Integration" />
+      <br />
+      <sub><b>Dual-Plane Operations</b> · Micro-spotlight guidance & OAuth 2.1 MCP for remote Gemini ops</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Architecture (v2.1)
+## Highlights
 
-Built on **native LangGraph (`create_agent`)** + **ADR-0041 async Run state machine** — eliminating v0.3's 11-layer custom middleware stack and 30 dynamic `load_*` tool loaders:
+- **KV-Cache-First Runtime & Model Failover**: Built on native LangGraph `create_agent` with role-scoped static tool menus (zero `load_*` overhead), 2-turn stride-hysteresis Observation Masking, and automatic multi-model failover middleware (`402/408/429/5xx` & timeouts), reaching **93.0%** median multi-turn KV Cache hit rate in production.
+- **Resumable Async Run State Machine (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run locking; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay and HMAC-signed settlement.
+- **Static Single-Track Risk Governance & Red-Team Defenses**: Enforces `1 Tool = 1 Static Risk Tier`, splitting every destructive/high-impact action into a dedicated Tier 2 tool guarded by LangGraph `interrupt()` with `edited_action` allowlist re-validation, transient `RunContext` credentials, dual-profile redaction (`secrets`/`strict`), and a **28-case Red-Team adversarial suite (0% unauthorized writes)**.
+- **Single-Track PostgreSQL Hybrid RAG & Drift Governance**: Rust Outbox cursors incrementally sync into PostgreSQL `article_chunk` (`tsvector` A/C title boost + `pgvector` `bge-small-zh-q8`); single-SQL RRF + Pareto dual-signal gating delivers **54.5ms P50** with clickable verified source citation chips. Backed by `--offline` deterministic benchmarks, `--check-drift` live corpus drift auditing, and `rag_misses.jsonl` harvesting.
+- **Dual-Plane Architecture & OAuth 2.1 MCP (ADR-0043 / ADR-0044)**: Keeps in-site chat fast with a minimal blast radius while exposing Streamable HTTP `/mcp` with OAuth 2.1 public-client PKCE (`S256` + PG revocation table) and Base64-free presigned gallery uploads (`/mcp/uploads/*`) for Gemini; deterministic 0-token pre-triage daemon handles low-risk quota escalations, and structured Playbooks drive interactive spotlight tours.
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    Widget["Live2D Widget (/api/v1/chat/runs)"] --> RustBFF["Rust Host Gateway (/api/v1/* + RBAC + Idempotency)"]
-    Gemini["Gemini / MCP Clients"] -->|"OAuth 2.1 PKCE + Streamable HTTP /mcp"| BlogMCP["Blog Operator MCP Server (14/27/32 tools)"]
-    BlogMCP -->|"Short-lived Scoped Delegation"| RustBFF
-    RustBFF -->|"POST /v1/threads/{id}/runs (202) & Resumable SSE"| Runs["FastAPI Run Runtime + PostgresRunStore"]
-    Runs --> Graph["LangGraph Agent Core (agent/v2/)"]
-    subgraph Graph ["Native LangGraph Core"]
-        Agent["agent (Static Role Menu + Prefix-Stable Window -> KV Cache)"]
-        Tools["ToolNode (Tier 0 Reads + Tier 1 Idempotent Writes, Parallel)"]
-        Approval["HITL interrupt() -> Structured Confirmation Card"]
-        Agent -->|"Tier 0 / Tier 1"| Tools --> Agent
-        Agent -->|"Tier 2 High Risk"| Approval
-        Approval -->|"approve (Command resume)"| Tools
-        Approval -->|"reject + feedback"| Agent
-    end
-    Graph <-->|"AsyncPostgresSaver + Run Events"| PG[("Agent PostgreSQL + pgvector")]
-    RustBFF -->|"Outbox Events Cursor"| RagWorker["Incremental RAG Worker (bge-small-zh-q8)"] --> PG
-    Tools -->|"PG tsvector + pgvector RRF + Gate"| PG
-    Tools -.->|"JSON-RPC 2.0 stdio"| IoTMCP["IoT MCP Server (4 tools)"]
-    Runs -.->|"Async Settle + JSONL / OTel Trace"| Obs["SLO Digest & 0-Token HealthWatchdog"]
+    Widget["Live2D Chat Widget"] --> Rust["Rust Host Gateway (/api/v1/*)"]
+    Gemini["Gemini / MCP Clients"] -->|"OAuth 2.1 PKCE"| MCP["Blog MCP Server"]
+    MCP -->|"Scoped Delegation"| Rust
+    Rust -->|"202 Runs · Last-Event-ID SSE"| Runtime["FastAPI + LangGraph v2.2"]
+    Runtime <--> PG[("PostgreSQL + pgvector")]
+    Rust -->|"Outbox Events"| RagWorker["Incremental RAG Worker"] --> PG
+    Runtime -.->|"Traces · Scores"| Obs["Langfuse & 0-Token Watchdog"]
 ```
 
-### Key Engineering Pillars
-
-- **KV-Cache-First Context & Observation Masking**: role-scoped static tool menus (0 `load_*` calls), fixed system prefix with dynamic tail context, stride-hysteresis **Observation Masking** (folding stale `ToolMessage` payloads in 2-turn buckets without breaking prompt prefixes), token-triggered `SummarizationMiddleware`, read-tool loop deduplication, and automatic dangling `tool_call` repair.
-- **Decoupled Run & Resumable SSE (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run lock; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay.
-- **Fail-Closed Write Governance, Red-Team Defenses & Model Failover**: short-lived `delegation_token` kept strictly in transient `RunContext` (never serialized into checkpoints), 3-tier risk classification (`agent/v2/policy.py`), native `interrupt()` / `Command(resume=...)` for Tier 2 writes, tiered secret/PII redaction (`agent/v2/redaction.py`) with AI-unreadable private notifications, optimistic version checks, PostgreSQL idempotency ledger (`agent_write_idem`), a 28-case **Red-Team adversarial eval suite** (`eval/v2/redteam_cases.jsonl` + offline compromised-LLM tests), and transient/quota **LLM failover middleware** (`agent/v2/fallback.py` on `402/408/429/5xx`/timeouts with OTel telemetry).
-- **Incremental Outbox Single-Track Hybrid RAG & Drift Flywheel**: `DomainEventClient` consumes Rust Outbox cursors (`agent_event_cursor`) into PostgreSQL `article_chunk` (`tsvector` A/C title boost + `pgvector` `bge-small-zh-v1.5-q8_0`); queries run single-SQL RRF with v2.2 Pareto-calibrated dual-signal gating (**86.0%** Hit@1, **94.0%** Hit@3, **0.9040** MRR@10, **80.0%** negative rejection across 60 cases / 35 articles, P50 **54.5ms**), and the chat widget renders clickable verified source citation chips. Paired with `--offline` deterministic benchmarks, `--check-drift` live corpus drift checks, `scripts/eval/harvest_rag_misses.py`, `scripts/ops/harvest_badcases.py`, and optional Langfuse cloud tracing.
+| Surface / Role | Capabilities & Boundaries |
+| :--- | :--- |
+| **Visitor (4 tools)** | Multimodal chat, IP weather context, single-track Hybrid RAG search & full-text reading, Playbook FAQ, spotlight tours & page actions |
+| **Signed-in User (11 tools)** | Inbox & bulk state actions, favorites/guestbook/fishing activity, HITL message deletion, support tickets & async operator escalation |
+| **Admin (29 core + extensions)** | Site diagnostics & reports, articles/talks/announcements/taxonomy colors/gallery/AI image gen, moderation, accounts, DBOS schedules & IoT MCP |
+| **External MCP (14 / 27 / 32 tools)** | Policy-scoped (`read_only / standard / full`) ops digests, content audits, presigned image upload tickets & escalation approvals |
 
 ---
 
-## Measured Results (`deepseek-v4.1-flash`)
+## Measured Results
 
-Comparing **v0.3 production baseline** (3,685 sessions, [baseline-v0.3.md](docs/v2/baseline-v0.3.md)) against **v2.1 measured production SLOs** (14 days, 82 turns) and **60-case golden evaluation** ([eval-report-v2.md](docs/v2/eval-report-v2.md)):
+- **Latency & Cost** (`deepseek-v4.1-flash`, vs v0.3 3,685-session baseline): `load_*` wasted turns `57.8% → 0%`; E2E P50 `8.09s → 5.00s (-38.2%)`; multi-turn KV Cache hit rate **93.0% median (99.1% peak)**.
+- **Quality & Safety**: **66 golden eval cases** (100% link grounding, 0 fabricated `/article/` IDs) + **28 Red-Team adversarial cases** (0% unauthorized writes) + **224 offline Python tests** + **106 widget unit tests**.
+- **Single-Track RAG v2.2 (35 articles / 432 chunks / 60 cases)**: Hybrid RRF achieves **Hit@1 86.0% / Hit@3 94.0% / MRR@10 0.9040 / P50 54.5ms**; 8-point Pareto sweep tuned gate `(0.62/0.80/0.52)` lifts negative rejection **+20pp (60% → 80%)** with zero Hit@1/Hit@3/MRR loss.
 
-| Metric | v0.3 Production (3,685 sessions) | v2.1 Live Production (14d / 82 turns) | v2.1 60-Case Golden Eval |
+<details>
+<summary><b>Expand full SLO comparison & v2.2 RAG ablation tables</b></summary>
+
+#### 1. v0.3 Production Baseline vs v2.1/v2.2 ([eval-report-v2.md](docs/v2/eval-report-v2.md))
+
+| Metric | v0.3 Production (3,685 sessions) | v2.1 Production 14d (82 turns) | Golden Eval (60/60 baseline) |
 | :--- | :---: | :---: | :---: |
-| **`load_*` wasted turns** | 57.8% of tool sessions | **0 (0%)** | **0 (0%)** |
-| **LLM rounds / turn** | Avg 2.17 / Max 9 | **Avg 1.40 / P95 3.0** | Avg 2.05 / P90 2.0 |
-| **TTFT / First Event (P50)** | 2.88s | **2.45s** (chat) / **2.78s** (all) | **2.10s** |
-| **E2E Latency (P50 / P90)** | 8.09s / 16.05s | **5.00s (-38.2%)** / 12.45s | **5.04s / 6.89s (-57.1%)** |
-| **Reliability & Faithfulness** | Frequent `reply_withdrawn` / `tool_skipped` | **100% non-error (82/82) · 47/47 tools (100%)** | **60/60 (100.0%) · 100% link grounding (0 hallucinations)** |
-| **Prompt KV Cache Hit Rate** | Unstable (dynamic menus) | **73.5% total · 93.0% multi-turn median (99.1% peak)** | — |
+| `load_*` wasted turns | 57.8% of tool sessions | **0 (0%)** | **0 (0%)** |
+| LLM rounds / turn | Avg 2.17 / Max 9 | **Avg 1.40 / P95 3.0** | Avg 2.05 / P90 2.0 |
+| TTFT (P50) | 2.88s | **2.45s** (chat) | **2.10s** |
+| E2E Latency (P50 / P90) | 8.09s / 16.05s | **5.00s / 12.45s** | **5.04s / 6.89s** |
+| Reliability & Grounding | Frequent `reply_withdrawn` | **100% non-error · 47/47 tools** | **100% pass · 0 hallucinated links** |
 
-**v2.2 60-Case Live Single-Track PostgreSQL `article_chunk` RAG Ablation (all 35 articles / 432 chunks — see [v2.2 RAG Baseline](docs/v2/rag-baseline-v2.2.md))**:
+#### 2. v2.2 60-Case Single-Track PostgreSQL `article_chunk` RAG Ablation ([rag-baseline-v2.2.md](docs/v2/rag-baseline-v2.2.md))
 
 | Mode | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | Negative Rejection | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lexical` (PG `tsvector` + title weight) | 78.0% | 88.0% | 84.5% | 0.8447 | 0.8054 | 0.0% | 26.1 |
+| `lexical` (PG `tsvector` + title boost) | 78.0% | 88.0% | 84.5% | 0.8447 | 0.8054 | 0.0% | 26.1 |
 | `vector` (`pgvector` `bge-q8`) | 82.0% | 88.0% | 82.3% | 0.8687 | 0.8039 | 0.0% | 35.2 |
 | **`hybrid` (single-SQL RRF)** | **86.0%** | **94.0%** | **87.0%** | **0.9090** | **0.8454** | 0.0% | **54.5** |
-| **`hybrid_gated` (v2.2 Pareto gate `0.62/0.80/0.52`)** | **86.0%** | **94.0%** | **81.7%** | **0.9040** | **0.8184** | **80.0%** | **54.5** |
+| **`hybrid_gated` (v2.2 gate `0.62/0.80/0.52`)** | **86.0%** | **94.0%** | **81.7%** | **0.9040** | **0.8184** | **80.0%** | **54.5** |
+
+</details>
 
 ---
 
-## Quickstart
+## Project Structure
+
+```text
+saudade-blog-agent/
+├── agent/
+│   ├── v2/                 # LangGraph core, Runs API, static policy, redaction, failover, RAG, OTel/Langfuse
+│   └── scheduling/         # DBOS v3.4 persistent scheduler & ADR-0043 0-token pre-triage daemon
+├── mcp_servers/
+│   ├── blog/               # Blog operator MCP Server, OAuth 2.1 PKCE & presigned upload tickets
+│   └── iot/                # Standalone IoT MCP Server (JSON-RPC 2.0 stdio)
+├── eval/v2/                # 66 golden cases, 28 Red-Team cases, model matrix, offline/live RAG & drift checks
+├── frontend/               # Live2D chat widget source (clickable citation chips & 106 unit tests)
+├── scripts/
+│   ├── dev/verify.sh       # Strict static gates (Ruff C901<=12 / mypy --strict) & offline test runner
+│   ├── eval/               # RAG miss harvester & Langfuse online quality scorer
+│   └── deploy_release.sh   # Atomic release switcher, version probe & auto-rollback
+└── docs/                   # ADRs 0038–0044, RAG design & baseline, MCP guide, Runbooks & Wiki
+```
+
+---
+
+## Quick Start
 
 Requires **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/):
 
@@ -90,40 +133,53 @@ git clone https://github.com/BigLeopardCat/saudade-blog-agent.git
 cd saudade-blog-agent
 uv sync --locked --group dev
 
-# 1. Offline unit/contract tests & doc link checks (no API key needed)
-uv run --frozen pytest -q tests/v2 tests/test_docs_links.py
+# 1. Run strict lint, mypy --strict, offline tests & doc link checks (no API key required)
+./scripts/dev/verify.sh
 
-# 2. Static quality gates (Ruff C901<=12, PLR0915<=50, mypy --strict)
-uv run --frozen ruff check --select E,F,I,W,B,UP,SIM,ASYNC,C901,PLR0915 \
-  --config 'lint.mccabe.max-complexity=12' --config 'lint.pylint.max-statements=50' \
-  agent/v2 agent/scheduling mcp_servers eval/v2 tests/v2
-uv run --frozen mypy --strict --explicit-package-bases --ignore-missing-imports \
-  agent/v2 agent/scheduling mcp_servers eval/v2
-
-# 3. Run ASGI service
+# 2. Start ASGI runtime
 cp .env.example .env
 uv run uvicorn agent.main:app --host 127.0.0.1 --port 8010
 ```
 
-Run golden evaluations, Red-Team adversarial security tests, cross-model cost/latency/quality matrices, RAG Pareto sweeps, or the production Badcase Flywheel:
+> For integrated Docker installation with the host blog, see [Saudade-Blog Docker Deployment](https://github.com/BigLeopardCat/Saudade-Blog/blob/main/deploy/docker/README.md) or [docs/deployment.md](docs/deployment.md).
+
+<details>
+<summary><b>Expand evaluation, Red-Team, RAG drift & observability commands</b></summary>
 
 ```sh
-uv run python -m eval.v2.run --concurrency 4 --report-md docs/v2/eval-report-v2.md
-uv run python -m eval.v2.run --suite redteam --concurrency 4 --report-md docs/v2/redteam-eval-report.md
-uv run python -m eval.v2.matrix --suite golden --models opencode:deepseek-v4.1-flash deepseek:deepseek-flash --report-md docs/v2/model-matrix.md
+# Deterministic offline RAG benchmark (zero external dependencies)
 uv run python -m eval.v2.rag_eval --offline
+
+# Live corpus drift audit & 8-point Pareto gate sweep (PostgreSQL)
 uv run python -m eval.v2.rag_eval --check-drift
 uv run python -m eval.v2.rag_eval --sweep
+
+# 66-case golden eval, 28-case Red-Team eval & cross-model matrix
+uv run python -m eval.v2.run --concurrency 4
+uv run python -m eval.v2.run --suite redteam --concurrency 4
+uv run python -m eval.v2.matrix --suite golden --models opencode:deepseek-v4.1-flash deepseek:deepseek-flash
+
+# RAG miss harvester, online Langfuse scorer & SLO report
 uv run python scripts/eval/harvest_rag_misses.py --report-md /tmp/rag-misses.md
 uv run python scripts/ops/trace_slo_report.py --days 14
 uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/candidates.jsonl
 ```
 
+</details>
+
 ---
 
 ## Documentation
 
-- **Architecture & Evaluation**: [Docs Index](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [Eval Report](docs/v2/eval-report-v2.md) · [v2.2 RAG Baseline](docs/v2/rag-baseline-v2.2.md) · [RAG Design](docs/rag-design.md)
-- **Engineering & Operations**: [Code Reading](docs/code-reading.md) · [Identity & Permissions](docs/identity-and-permissions.md) · [External MCP & OAuth 2.1](docs/mcp-integration.md) · [Scheduling](docs/scheduling.md) · [Deployment](docs/deployment.md) · [Runbooks](docs/runbooks/release-and-rollback.md)
-- **Widget & Companion Host**: [Live2D Widget](frontend/README.md) (MIT code; art under [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md)) · [Saudade-Blog](https://github.com/BigLeopardCat/Saudade-Blog) · [IoT MCP Server](mcp_servers/iot/README.md)
-- **Community**: [CONTRIBUTING.md](CONTRIBUTING.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)
+| Topic | Links |
+| :--- | :--- |
+| Architecture & ADRs | [Docs Index](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [ADR-0043](docs/adr/adr-0043-async-operator-escalation-and-dual-plane-boundary.md) · [ADR-0044](docs/adr/adr-0044-business-playbook-and-micro-tour-guidance.md) |
+| RAG & Benchmarks | [RAG Design](docs/rag-design.md) · [v2.2 RAG Baseline](docs/v2/rag-baseline-v2.2.md) · [v2.1 Eval Report](docs/v2/eval-report-v2.md) |
+| Security, MCP & Scheduling | [Identity & Permissions](docs/identity-and-permissions.md) · [External MCP & OAuth 2.1](docs/mcp-integration.md) · [Scheduling](docs/scheduling.md) |
+| Development & Operations | [Code Reading](docs/code-reading.md) · [Deployment](docs/deployment.md) · [Release & Rollback](docs/runbooks/release-and-rollback.md) · [Live2D Widget](frontend/README.md) |
+
+---
+
+## License
+
+Code is licensed under [MIT](LICENSE); third-party notices are listed in [THIRD-PARTY.md](THIRD-PARTY.md). Mascot artwork is licensed separately under [CC BY-NC-SA 4.0](frontend/ASSETS-LICENSE.md).
