@@ -2,14 +2,16 @@
 
 用户可感知的版本变化记录于此；具体实现见提交历史。
 
-## 未发布
+## [1.1.0](https://github.com/BigLeopardCat/saudade-blog-agent/releases/tag/v1.1.0)（2027-01-01）
+
+配套 [Saudade Blog v1.1.0](https://github.com/BigLeopardCat/Saudade-Blog/releases/tag/v1.1.0)：
 
 - **v2.2 RAG 基线校准、漂移体检与来源引用 UI**：扩充活语料评测集至 60 例（覆盖全部 35 篇文章 / 432 分块），经 8 组 Pareto 扫描将双信号门控更新至 `(0.62 / 0.80 / 0.52)`（`Hit@1 86.0% / Hit@3 94.0% / MRR@10 0.9040`，负样本拒答率提升 +20pp 至 80.0%）；新增离线确定性回归基准（`--offline`）、活语料漂移自检（`--check-drift`）、`scripts/eval/harvest_rag_misses.py` 盲区收割器（可选推送 Langfuse Dataset），以及看板娘助手消息底部可点击「来源引用」胶囊（仅提取已校验同源 `/article/<id>` 链接，走 SPA 无刷新跳转）。
-- **红队安全对抗评测、多模型容灾与 Langfuse 可观测**：新增 28 例 Red-Team 对抗评测集（`eval/v2/redteam_cases.jsonl`）与跨模型对比矩阵（`eval/v2/matrix.py`）；落地 `agent/v2/fallback.py` 自动备模切换中间件（覆盖 `402/408/429/5xx` 与超时）并接入 Langfuse 云端追踪；MCP 新增免 Base64 一次性预签名直传图库票据（`/mcp/uploads/*`）与批量收件箱工具；离线单测扩充至 223 例，挂件单测 106 例。
-- **安全加固与 OAuth 2.1 持久化**：拆分独立 `RUN_SETTLE_SECRET` 隔离身份断言与结算签名；MCP OAuth 2.1 收敛为公开客户端（`none` + PKCE `S256`）并强制 `scope` 校验、刷新令牌 14 天有效期与 PostgreSQL 原子撤销表（`mcp_oauth_revoked_jti`）；DCR 注册客户端持久化至 PostgreSQL（`mcp_oauth_clients`），默认白名单补齐 `oauth-redirect.googleusercontent.com` 并支持重启后无感自愈；HITL `edited_action` 补充工具/参数白名单与风险重分类校验；日志脱敏补齐 `saudade_(?:oa|or)_*` OAuth 凭据。
+- **在线生产 Trace 质量评分与红队对抗评测**：新增 `scripts/eval/online_langfuse_scorer.py`（4 维确定性在线指标 + 可选抽样 LLM-as-a-Judge + 幂等水位线回写 Langfuse Scores）、28 例 Red-Team 对抗评测集（`eval/v2/redteam_cases.jsonl`）与跨模型对比矩阵（`eval/v2/matrix.py`）；落地 `agent/v2/fallback.py` 自动备模切换中间件（覆盖 `402/408/429/5xx` 与超时）并接入 Langfuse 云端追踪；离线单测扩充至 226 例，挂件单测 106 例。
+- **安全加固、MCP 直传与 OAuth 2.1 持久化**：拆分独立 `RUN_SETTLE_SECRET` 隔离身份断言与结算签名；MCP 新增免 Base64 一次性预签名直传图库票据（`/mcp/uploads/*`）、标签选色读写与批量收件箱工具；MCP OAuth 2.1 收敛为公开客户端（`none` + PKCE `S256`）并强制 `scope` 校验、刷新令牌 14 天有效期与 PostgreSQL 原子撤销表（`mcp_oauth_revoked_jti`）；DCR 注册客户端持久化至 PostgreSQL（`mcp_oauth_clients`）；HITL `edited_action` 补充工具/参数白名单与风险重分类校验；日志脱敏补齐 `saudade_(?:oa|or)_*` OAuth 凭据。
 - **ADR-0043 异步运营协作与 0-Token 预审守护（Phase 1–3）**：落地用户侧 `request_operator_decision` 异步升级工具、站长侧 `ops_list_escalations` / `ops_resolve_escalation` 审批工具及 `saudade-scheduler` 内的 0-Token 确定性白名单预审守护线程（默认 Fail-Closed，由 `ops_memory` `pretriage.quota_adjust` 显式开关）。
 - **ADR-0044 结构化业务 Playbook 与微聚光灯引导**：落地 `deploy/business-playbook.json`（现 19 条）与 `browse_site(resource='kb'|'tours')` 角色隔离检索，扩充黄金评测至 66 例并新增跨仓清单契约守卫。
-- **单轨静态风险边界与外部 Blog MCP 增强**：拆分所有高危动作为独立 Tier 2 工具（`admin_delete_records`、`admin_sanction_account`、`cancel_schedule`、`my_delete_notifications`、`admin_publish_announcement`）；扩展 `admin_report(kind='support'|'r2')` 与公告局部更新/置顶；外部 Blog MCP 注入动态 `extension_catalog` 并新增 `escalation_triage` 第 6 个内置 Prompt。
+- **单轨静态风险边界与入口文档重构**：拆分所有高危动作为独立 Tier 2 工具（`admin_delete_records`、`admin_sanction_account`、`cancel_schedule`、`my_delete_notifications`、`admin_publish_announcement`）；扩展 `admin_report(kind='support'|'r2')` 与公告局部更新/置顶；外部 Blog MCP 注入动态 `extension_catalog` 并新增 `escalation_triage` 第 6 个内置 Prompt；重构中英文入口 README。
 
 ## [1.0.0](https://github.com/BigLeopardCat/saudade-blog-agent/releases/tag/v1.0.0)（2026-12-20）
 

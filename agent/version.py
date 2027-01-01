@@ -7,7 +7,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 
 _PACKAGE_NAME = "saudade-agent"
-_FALLBACK_VERSION = "1.0.0+source"
+_FALLBACK_VERSION = "1.1.0+source"
 
 
 @lru_cache(maxsize=1)
