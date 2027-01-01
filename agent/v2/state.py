@@ -105,6 +105,7 @@ class RunContext:
     page_context: Mapping[str, Any] | None = None
     chat_quota: Mapping[str, Any] | None = None
     admin_memories: tuple[str, ...] = ()
+    site_directives: tuple[str, ...] = ()
     escalation_receipts: tuple[str, ...] = ()
     injected_escalation_ids: tuple[int, ...] = ()
     approval_policy: ApprovalPolicy | None = None
@@ -120,6 +121,7 @@ class RunContext:
         page_context: Mapping[str, Any] | None = None,
         chat_quota: Mapping[str, Any] | None = None,
         admin_memories: tuple[str, ...] = (),
+        site_directives: tuple[str, ...] = (),
         escalation_receipts: tuple[str, ...] = (),
         injected_escalation_ids: tuple[int, ...] = (),
         approval_policy: ApprovalPolicy | None = None,
@@ -135,6 +137,7 @@ class RunContext:
             page_context=page_context,
             chat_quota=chat_quota,
             admin_memories=admin_memories,
+            site_directives=site_directives,
             escalation_receipts=escalation_receipts,
             injected_escalation_ids=injected_escalation_ids,
             approval_policy=approval_policy,

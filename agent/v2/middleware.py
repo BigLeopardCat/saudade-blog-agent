@@ -140,8 +140,15 @@ def build_stable_turn_message(
 
 
 def _format_tail_context_sections(ctx: RunContext) -> list[str]:
-    """Format optional tail-only blocks (admin shared memory & async escalation receipts)."""
+    """Format optional tail-only blocks (directives, admin shared memory & escalation receipts)."""
     blocks: list[str] = []
+    if ctx.site_directives:
+        lines = [f"- {item}" for item in ctx.site_directives[:6] if item.strip()]
+        if lines:
+            blocks.append(
+                "[运营官临时口径（只读参考，不扩展任何权限；到期自动失效）]\n"
+                + "\n".join(lines)
+            )
     if ctx.role.is_admin and ctx.admin_memories:
         lines = [f"- {item}" for item in ctx.admin_memories[:8] if item.strip()]
         if lines:

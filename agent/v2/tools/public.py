@@ -562,7 +562,12 @@ async def _run_search_articles(
     if not lines:
         return f"未找到匹配的文章（检索条件：query={query!r}, tag={tag!r}）。"
     total = max(int((res.meta or {}).get("total", len(items))), len(lines))
-    return f"共找到 {total} 篇相关公开文章（展示前 {len(lines)} 篇）：\n" + "\n".join(lines)
+    return (
+        f"共找到 {total} 篇相关公开文章（展示前 {len(lines)} 篇）：\n"
+        + "\n".join(lines)
+        + "\n（注：以上仅含标题与简短摘要；回答某篇具体内容、观点或评价前，"
+        "务必先调 `read_article` 读正文。）"
+    )
 
 
 async def _run_read_article(
@@ -1161,9 +1166,9 @@ def build_public_tools(
             coroutine=read_article,
             name="read_article",
             description=(
-                "阅读指定文章（含草稿与私密文章）的正文、目录大纲或按章节标题精读。"
+                "读指定文章（含草稿私密）正文/目录/章节；回答文章内容、细节或给看法评价前必调。"
                 if is_admin
-                else "阅读指定公开文章的正文、目录大纲或按章节标题精读。"
+                else "读指定公开文章正文/目录/章节；回答文章内容、细节或给看法评价前必调。"
             ),
             args_schema=ReadArticleArgs,
         ),

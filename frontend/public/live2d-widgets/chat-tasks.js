@@ -25,9 +25,20 @@
       unknown: '执行结果待核实', cancelled: '已取消', paused: '已暂停', finished: '已完成' };
     return labels[row.status] || '等待执行';
   };
-  const hasCountdown = row => ['active', 'scheduled'].includes(row.status)
+  const normStatus = row => String(row?.status || '').toLowerCase();
+  const SCHEDULE_KIND_LABELS = {
+    reminder: '定时提醒',
+    site_digest: '站点巡检简报',
+    custom_brief: '定制巡检简报',
+    publish_announcement: '定时发布公告',
+    cleanup_notifications: '定时清理通知',
+    mark_notifications_read: '定时标已读通知',
+    publish_talk: '定时发布说说',
+    publish_article: '定时公开文章',
+  };
+  const hasCountdown = row => ['active', 'scheduled'].includes(normStatus(row))
     && !row.needs_attention && !!(row.next_run_at || row.run_at);
-  const scheduledTask = row => ['active', 'scheduled', 'running', 'paused'].includes(row.status);
+  const scheduledTask = row => ['active', 'scheduled', 'running', 'paused'].includes(normStatus(row));
   const imageTask = row => ['generating', 'saving'].includes(row.status);
   const runningTasks = state => {
     const rows = [], round = state.activeRound || {};
@@ -158,21 +169,67 @@
       });
       const add = (row, scheduled) => {
         const details = document.createElement('details'); details.className = 'chat-task-item';
-        details.dataset.taskKey = (scheduled ? 'schedule:' + row.id : 'paused:' + row.task_id);
+        const rowId = row.id || row.schedule_id;
+        const rowStatus = normStatus(row);
+        const rowTitle = row.title || row.name || '未命名任务';
+        const rowInstruction = row.instruction || row.task_prompt || '';
+        details.dataset.taskKey = (scheduled ? 'schedule:' + rowId : 'paused:' + row.task_id);
         details.open = opened.has(details.dataset.taskKey);
         const summary = document.createElement('summary');
-        appendText(summary, 'span', scheduled ? (row.status === 'paused' ? 'Ⅱ' : '◷') : 'Ⅱ', 'chat-task-kind');
-        ui.nodeText(appendText(summary, 'span', row.title || '未命名任务'), (row.title ? "{0}" : "未命名任务"), (row.title ? {"0": row.title} : {}));
+        appendText(summary, 'span', scheduled ? (rowStatus === 'paused' ? 'Ⅱ' : '◷') : 'Ⅱ', 'chat-task-kind');
+        ui.nodeText(appendText(summary, 'span', rowTitle), (rowTitle ? "{0}" : "未命名任务"), (rowTitle ? {"0": rowTitle} : {}));
         details.append(summary);
-        const text = scheduled ? row.instruction : row.title;
+        const text = scheduled ? rowInstruction : row.title;
         if (text) appendText(details, 'p', text);
+        const kindTag = scheduled && row.kind ? (SCHEDULE_KIND_LABELS[row.kind] || row.kind) : '';
+        const timingText = (() => {
+          if (!scheduled) return '';
+          const parts = [];
+          if (kindTag) parts.push(kindTag);
+          if (row.one_shot) parts.push('一次性');
+          if (row.cron) parts.push(row.cron + (row.timezone ? ' · ' + row.timezone : ''));
+          const nextIso = row.next_run_at || row.run_at;
+          if (nextIso && Number.isFinite(Date.parse(nextIso))) {
+            parts.push('下次 ' + new Date(nextIso).toLocaleString());
+          }
+          return parts.join(' · ');
+        })();
         ui.nodeText(appendText(details, 'p', scheduled
-          ? `${scheduleLabel(row)} · ${row.cron ? row.cron + ' · ' + row.timezone : new Date(row.next_run_at || row.run_at).toLocaleString()}`
-          : '任务已挂起，继续时沿用保存的进度。已完成的操作不会因删除任务而撤销。', 'chat-task-meta'), (scheduled ? "{0} · {1}" : "任务已挂起，继续时沿用保存的进度。已完成的操作不会因删除任务而撤销。"), (scheduled ? {"0": scheduleLabel(row), "1": row.cron ? row.cron + ' · ' + row.timezone : new Date(row.next_run_at || row.run_at).toLocaleString()} : {}));
+          ? `${scheduleLabel({ ...row, status: rowStatus })} · ${timingText}`
+          : '任务已挂起，继续时沿用保存的进度。已完成的操作不会因删除任务而撤销。', 'chat-task-meta'), (scheduled ? "{0} · {1}" : "任务已挂起，继续时沿用保存的进度。已完成的操作不会因删除任务而撤销。"), (scheduled ? {"0": scheduleLabel({ ...row, status: rowStatus }), "1": timingText} : {}));
         if (scheduled && row.result?.preview) appendText(details, 'p', row.result.preview);
         if (row.condition) ui.nodeText(appendText(details, 'p', `触发后等待文章 ${row.condition.article_id} 公开，满足条件再执行。`, 'chat-task-meta'), "触发后等待文章 {0} 公开，满足条件再执行。", {"0": row.condition.article_id});
         const actions = document.createElement('div'); actions.className = 'chat-task-actions';
-        if (!scheduled) {
+        if (scheduled) {
+          const toggleAction = rowStatus === 'paused' ? 'resume' : 'pause';
+          const toggleBtn = appendText(actions, 'button', rowStatus === 'paused' ? '恢复任务' : '暂停任务');
+          toggleBtn.type = 'button';
+          toggleBtn.addEventListener('click', async () => {
+            toggleBtn.disabled = true;
+            try {
+              await request('/api/chat/schedules/cancel', { schedule_id: rowId, version: row.version, action: toggleAction });
+              await refresh(true);
+            } catch (error) {
+              ctx.ui.notify?.(error.message, 'error');
+            } finally {
+              toggleBtn.disabled = false;
+            }
+          });
+          const runNowBtn = appendText(actions, 'button', '立即执行');
+          runNowBtn.type = 'button';
+          runNowBtn.addEventListener('click', async () => {
+            runNowBtn.disabled = true;
+            try {
+              await request('/api/chat/schedules/cancel', { schedule_id: rowId, version: row.version, action: 'trigger' });
+              ctx.ui.notify?.('已触发执行，结果将通过站内通知推送', 'info');
+              await refresh(true);
+            } catch (error) {
+              ctx.ui.notify?.(error.message, 'error');
+            } finally {
+              runNowBtn.disabled = false;
+            }
+          });
+        } else {
           const resume = ui.nodeText(appendText(actions, 'button', '继续任务'), "继续任务", {}); resume.type = 'button';
           resume.addEventListener('click', async () => {
             resume.disabled = true;
@@ -181,7 +238,7 @@
             finally { resume.disabled = false; }
           });
         }
-        removeControl(actions, row, scheduled);
+        removeControl(actions, { ...row, id: rowId }, scheduled);
         details.append(actions); body.append(details);
       };
       schedules.forEach(row => add(row, true)); waiting.forEach(row => add(row, false));

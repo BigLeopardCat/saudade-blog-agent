@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 TriggerType = Literal["event", "heartbeat", "schedule", "watchlist", "manual"]
 StewardCategory = Literal["moderation", "support", "quota", "content", "ops", "digest"]
 StewardLevel = Literal["L0", "L1", "L2", "L3"]
-MemoryKind = Literal["preference", "rule", "watchlist", "site_fact"]
+MemoryKind = Literal["preference", "rule", "watchlist", "site_fact", "directive"]
 MemorySource = Literal["explicit_admin", "inferred_from_approval", "steward_auto"]
 ProposalPriority = Literal["P0", "P1", "P2"]
 ProposalStatus = Literal["pending", "approved", "edited", "dismissed", "expired"]
@@ -78,6 +78,7 @@ class MemoryItem(BaseModel):
     confidence: float = 1.0
     source: MemorySource = "explicit_admin"
     active: bool = True
+    expires_at: str | None = None
     updated_at: str = Field(default_factory=utc_now_iso)
 
 

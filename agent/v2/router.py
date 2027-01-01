@@ -77,7 +77,7 @@ class DropTurnRequest(BaseModel):
 
 class AutomationControlRequest(BaseModel):
     schedule_id: str = Field(..., min_length=3, max_length=64)
-    action: Literal["cancel", "pause", "resume"] = "cancel"
+    action: Literal["cancel", "pause", "resume", "trigger"] = "cancel"
     version: str = ""
 
 
@@ -336,6 +336,8 @@ async def v2_control_automation(
         ok, message = await runtime.scheduler.pause_for_owner(caller.uid, body.schedule_id)
     elif body.action == "resume":
         ok, message = await runtime.scheduler.resume_for_owner(caller.uid, body.schedule_id)
+    elif body.action == "trigger":
+        ok, message = await runtime.scheduler.trigger_for_owner(caller.uid, body.schedule_id)
     else:
         ok, message = await runtime.scheduler.cancel_for_owner(
             caller.uid,

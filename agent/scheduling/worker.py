@@ -1,8 +1,8 @@
 """DBOS background scheduler worker entry point (`python -m agent.scheduling.worker`).
 
 Runs as ``saudade-scheduler.service`` via ``scripts/serve_scheduler.sh``.
-Executes read-only site digests & administrator reminders and delivers results
-idempotently to ``POST /api/v1/admin/automation-results``.
+Executes read-only site digests, reminders, and pre-approved idempotent write actions,
+then delivers results idempotently to ``POST /api/v1/admin/automation-results``.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from dbos import DBOS, DBOSConfig
 from agent.scheduling.delegation_store import load_background_delegation
 from agent.scheduling.readiness import READY_FILE, ready
 from agent.scheduling.service import (
+    ACTION_SCHEDULE_KINDS,
     SCHEDULED_WORKFLOW_NAME,
     SCHEDULER_APP_NAME,
     SCHEDULER_SCHEMA,
@@ -140,7 +141,7 @@ def collect_scheduled_payload(
     http_client: httpx.Client | None = None,
     token_override: str | None = None,
 ) -> dict[str, str]:
-    """Build title, summary notice content, and full result text for a scheduled run."""
+    """Build title, summary notice content, and full result text for read/reminder runs."""
     owner_id = int(context.get("owner_id") or 0)
     name = str(context.get("name") or "定时任务").strip() or "定时任务"
     kind = str(context.get("kind") or "reminder").strip().lower()
@@ -187,6 +188,127 @@ def collect_scheduled_payload(
         "content": _truncate(full_text, _MAX_NOTICE_CHARS),
         "result_text": full_text,
     }
+
+
+def execute_scheduled_action(
+    scheduled_time: datetime,
+    run_id: str,
+    context: Mapping[str, Any],
+    *,
+    http_client: httpx.Client | None = None,
+    token_override: str | None = None,
+) -> dict[str, str]:
+    """Execute a pre-approved typed write action idempotently and return receipt text."""
+    owner_id = int(context.get("owner_id") or 0)
+    name = str(context.get("name") or "定时任务").strip() or "定时任务"
+    kind = str(context.get("kind") or "").strip().lower()
+    raw_payload = context.get("action_payload")
+    payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else {}
+    local_ts = scheduled_time.astimezone(_SHANGHAI).strftime("%Y-%m-%d %H:%M")
+
+    if kind not in ACTION_SCHEDULE_KINDS:
+        return collect_scheduled_payload(
+            scheduled_time,
+            context,
+            http_client=http_client,
+            token_override=token_override,
+        )
+
+    token = token_override if token_override is not None else load_background_delegation(owner_id)
+    if not token:
+        body = (
+            f"触发时间：{local_ts}（Asia/Shanghai）\n"
+            "执行未完成：后台委托凭据尚未就绪或已过期，请在站点与泠月喵对话一次自动续期。"
+        )
+        return {
+            "title": _truncate(f"定时任务未执行：{name}", _MAX_TITLE_CHARS),
+            "content": _truncate(body, _MAX_NOTICE_CHARS),
+            "result_text": body,
+        }
+
+    base = _host_base_url()
+    own_client = http_client is None
+    client = http_client or httpx.Client(trust_env=False, timeout=15.0)
+    try:
+        if kind == "publish_announcement":
+            req_body = {
+                "runId": run_id,
+                "title": str(payload.get("title") or name).strip(),
+                "content": str(payload.get("content") or "").strip(),
+            }
+            resp = client.post(
+                f"{base}/api/protected/automation-announcements",
+                headers={"Authorization": f"Bearer {token}"},
+                json=req_body,
+                timeout=15.0,
+            )
+            if resp.status_code != 200:
+                detail = f"公告发布失败（HTTP {resp.status_code}）：{resp.text[:180]}"
+            else:
+                data = resp.json().get("data") or {}
+                ann_id = data.get("announcementId")
+                cnt = data.get("notificationCount", 0)
+                detail = (
+                    f"已按计划发布全站公告 #{ann_id}《{req_body['title']}》，"
+                    f"已同步推送给 {cnt} 位用户。"
+                )
+        else:
+            req_body = _build_v1_automation_body(kind, payload)
+            resp = client.post(
+                f"{base}/api/v1/admin/automation-actions",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Idempotency-Key": f"sched-{run_id}",
+                },
+                json=req_body,
+                timeout=15.0,
+            )
+            if resp.status_code != 200:
+                detail = f"后台动作执行失败（HTTP {resp.status_code}）：{resp.text[:180]}"
+            else:
+                data = resp.json().get("data") or {}
+                detail = str(data.get("detail") or f"定时动作 `{kind}` 已完成。")
+    except (httpx.HTTPError, ValueError) as exc:
+        detail = f"后台动作请求异常：{exc}"
+    finally:
+        if own_client:
+            client.close()
+
+    full = f"触发时间：{local_ts}（Asia/Shanghai）\n执行结果：{detail}"
+    return {
+        "title": _truncate(f"定时执行回执：{name}", _MAX_TITLE_CHARS),
+        "content": _truncate(full, _MAX_NOTICE_CHARS),
+        "result_text": full,
+    }
+
+
+def _build_v1_automation_body(kind: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    if kind == "cleanup_notifications":
+        return {
+            "action": "cleanup_notifications",
+            "older_than_days": max(0, int(payload.get("older_than_days") or 0)),
+            "include_unread": bool(payload.get("include_unread", False)),
+            "skip_important": True,
+            "preserve_announcements": True,
+        }
+    if kind == "mark_notifications_read":
+        return {
+            "action": "mark_notifications_read",
+            "older_than_days": max(0, int(payload.get("older_than_days") or 0)),
+            "exclude_announcements": bool(payload.get("exclude_announcements", True)),
+        }
+    if kind == "publish_talk":
+        return {
+            "action": "publish_talk",
+            "title": str(payload.get("title") or "").strip() or None,
+            "content": str(payload.get("content") or "").strip(),
+        }
+    if kind == "publish_article":
+        return {
+            "action": "publish_article",
+            "article_id": int(payload.get("article_id") or 0),
+        }
+    raise ValueError(f"Unsupported automation action kind: {kind}")
 
 
 def deliver_scheduled_result(
@@ -238,9 +360,9 @@ def deliver_scheduled_result(
 
 
 @DBOS.step()
-def _step_collect(scheduled_iso: str, context: dict[str, Any]) -> dict[str, str]:
+def _step_execute(scheduled_iso: str, run_id: str, context: dict[str, Any]) -> dict[str, str]:
     ts = datetime.fromisoformat(scheduled_iso)
-    return collect_scheduled_payload(ts, context)
+    return execute_scheduled_action(ts, run_id, context)
 
 
 @DBOS.step()
@@ -260,6 +382,19 @@ def _step_deliver(
     )
 
 
+@DBOS.step()
+def _step_cleanup_one_shot(schedule_id: str) -> None:
+    try:
+        DBOS.delete_schedule(schedule_id)
+        logger.info("[scheduler.worker] Cleaned up completed one-shot schedule=%s", schedule_id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[scheduler.worker] Failed to clean up one-shot schedule=%s",
+            schedule_id,
+            exc_info=True,
+        )
+
+
 @DBOS.workflow(name=SCHEDULED_WORKFLOW_NAME)
 def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
     """Durable DBOS workflow executed on schedule or manual trigger."""
@@ -275,7 +410,7 @@ def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
         wf_id,
         run_id,
     )
-    rendered = _step_collect(scheduled_time.isoformat(), ctx)
+    rendered = _step_execute(scheduled_time.isoformat(), run_id, ctx)
     receipt = _step_deliver(owner_id, schedule_id, run_id, rendered)
     logger.info(
         "[scheduler.worker] Delivered schedule=%s run_id=%s receipt=%s",
@@ -283,6 +418,8 @@ def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
         run_id,
         receipt.get("data", receipt),
     )
+    if ctx.get("one_shot") and schedule_id.startswith("sc_"):
+        _step_cleanup_one_shot(schedule_id)
 
 
 class _SingleConnPool:

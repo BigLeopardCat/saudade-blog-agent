@@ -375,6 +375,10 @@ def test_automations_routes_and_background_delegation_capture(
         "items"
     ]
     assert len(items) == 1 and items[0]["schedule_id"] == sid
+    assert items[0]["id"] == sid
+    assert items[0]["title"] == "测试提醒"
+    assert items[0]["status"] == "active"
+    assert items[0]["next_run_at"]
     version = items[0]["version"]
 
     bad_ver = client.post(
@@ -391,3 +395,143 @@ def test_automations_routes_and_background_delegation_capture(
     )
     assert ok_cancel.status_code == 200 and ok_cancel.json()["ok"] is True
     assert backend.schedules == {}
+
+
+@pytest.mark.anyio
+async def test_schedule_action_one_shot_and_worker_execution() -> None:
+    from agent.scheduling.service import validate_run_at
+    from agent.scheduling.worker import execute_scheduled_action
+
+    ref = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
+    ok_past, err_past, _ = validate_run_at("2027-01-01 12:00", now=ref)
+    assert not ok_past and "晚于当前时间" in err_past
+    ok_fut, iso_fut, cron_fut = validate_run_at("2027-01-02 09:30", now=ref)
+    assert ok_fut and iso_fut.startswith("2027-01-02T09:30:00") and cron_fut == "30 9 2 1 *"
+
+    backend = FakeDbosBackend()
+    service = DbosSchedulerService(backend)
+    ext = SchedulerExtension(enabled=True, service=service)
+    tools = {t.name: t for t in ext.build_tools(Role.ADMIN, BlogV1Client(base_url="http://x"))}
+    cfg = {"configurable": {"uid": 1}}
+
+    res = await tools["schedule_action"].ainvoke(
+        {
+            "action_kind": "cleanup_notifications",
+            "name": "每周清理已读通知",
+            "cron": "0 3 * * 0",
+            "older_than_days": 7,
+        },
+        config=cfg,
+    )
+    assert "已创建定时任务" in res and "每周清理已读通知" in res
+    recs = await service.list_for_owner(1)
+    assert len(recs) == 1 and recs[0].kind == "cleanup_notifications"
+    panel = recs[0].to_panel_dict()
+    assert panel["status"] == "active" and panel["id"] == recs[0].schedule_id
+    assert "7 天前" in panel["instruction"]
+
+    posted: list[tuple[str, str | None, dict[str, Any]]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        body = _json.loads(req.content.decode("utf-8"))
+        posted.append((req.url.path, req.headers.get("Idempotency-Key"), body))
+        if req.url.path == "/api/v1/admin/automation-actions":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "action": "cleanup_notifications",
+                        "affected": 5,
+                        "detail": "已清理 5 条站内通知。",
+                    }
+                },
+            )
+        if req.url.path == "/api/protected/automation-announcements":
+            return httpx.Response(
+                200,
+                json={"data": {"announcementId": 88, "notificationCount": 12}},
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        out_clean = execute_scheduled_action(
+            ref,
+            "dbos_clean1",
+            {
+                "owner_id": 1,
+                "name": "每周清理已读通知",
+                "kind": "cleanup_notifications",
+                "action_payload": {"older_than_days": 7, "include_unread": False},
+            },
+            http_client=http_client,
+            token_override="tok",
+        )
+        assert "已清理 5 条站内通知" in out_clean["content"]
+        assert posted[0][0] == "/api/v1/admin/automation-actions"
+        assert posted[0][1] == "sched-dbos_clean1"
+
+        out_ann = execute_scheduled_action(
+            ref,
+            "dbos_ann1",
+            {
+                "owner_id": 1,
+                "name": "元旦公告",
+                "kind": "publish_announcement",
+                "action_payload": {"title": "新年快乐", "content": "祝大家元旦快乐！"},
+            },
+            http_client=http_client,
+            token_override="tok",
+        )
+        assert "#88" in out_ann["content"] and "12 位用户" in out_ann["content"]
+        assert posted[1][0] == "/api/protected/automation-announcements"
+
+
+@pytest.mark.anyio
+async def test_ops_memory_ttl_directive_and_visitor_injection() -> None:
+    from agent.v2.middleware import _format_tail_context_sections
+    from agent.v2.policy import ApprovalPolicy
+    from agent.v2.state import CallerIdentity, RunContext
+    from agent.v2.steward.models import MemoryItem
+    from agent.v2.steward.store import InMemoryStewardStore
+    from mcp_servers.blog.ops_tools import build_ops_memory_tool
+
+    store = InMemoryStewardStore()
+    mem_tool = build_ops_memory_tool(store)
+    cfg = {"configurable": {"uid": 1}}
+
+    msg = await mem_tool.ainvoke(
+        {
+            "action": "set",
+            "kind": "directive",
+            "key": "maint_notice",
+            "content": "今晚 22:00 维护 15 分钟，用户询问异常时请主动说明",
+            "ttl_hours": 4.0,
+        },
+        config=cfg,
+    )
+    assert "自动失效" in msg and "全站访客" in msg
+
+    # Add an already-expired directive to verify automatic filtering.
+    await store.upsert_memory(
+        MemoryItem(
+            owner_uid=1,
+            kind="directive",
+            key="old_notice",
+            content="过期的旧口径",
+            expires_at="2020-01-01T00:00:00+00:00",
+        )
+    )
+
+    rt = V2Runtime(steward_store=store)
+    visitor = CallerIdentity(uid=0, role=Role.VISITOR)
+    pol = ApprovalPolicy(preset="strict")
+    ctx = RunContext.from_caller(visitor, approval_policy=pol)
+    enriched = await rt.enrich_run_context(visitor, ctx)
+    assert enriched.approval_policy == pol
+    assert any("maint_notice" in d for d in enriched.site_directives)
+    assert not any("old_notice" in d for d in enriched.site_directives)
+
+    blocks = _format_tail_context_sections(enriched)
+    assert any("运营官临时口径" in b and "22:00 维护" in b for b in blocks)

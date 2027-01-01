@@ -41,6 +41,7 @@ RELAXABLE_TIER2_TOOLS: frozenset[str] = frozenset({
     "my_delete_notifications",
     "my_delete_messages",
     "cancel_schedule",
+    "schedule_action",
     "admin_reply_comment",
 })
 
@@ -93,6 +94,7 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_publish_announcement": RiskTier.TIER_2_HIGH_WRITE,
     "admin_reply_comment": RiskTier.TIER_2_HIGH_WRITE,
     "cancel_schedule": RiskTier.TIER_2_HIGH_WRITE,
+    "schedule_action": RiskTier.TIER_2_HIGH_WRITE,
     "generate_image": RiskTier.TIER_2_HIGH_WRITE,
     "iot_send_command": RiskTier.TIER_2_HIGH_WRITE,
 }
@@ -358,6 +360,7 @@ _TOOL_TITLES: dict[str, str] = {
     "my_delete_messages": "删除本人站内信",
     "my_support": "客服与工单",
     "manage_schedule": "定时任务",
+    "schedule_action": "创建定时执行动作",
     "cancel_schedule": "永久取消定时任务",
     "generate_image": "AI 绘图",
     "iot_oled_display": "更新设备 OLED 屏幕",
@@ -409,6 +412,7 @@ _ACTION_LABELS: dict[tuple[str, str], str] = {
     ("my_delete_notifications", ""): "删除本人通知",
     ("my_delete_messages", ""): "删除本人站内信",
     ("cancel_schedule", ""): "永久取消定时任务",
+    ("schedule_action", ""): "创建定时执行动作",
     ("my_action", "delete_notification"): "删除通知",
     ("manage_schedule", "create"): "新建定时任务",
     ("manage_schedule", "pause"): "暂停定时任务",
@@ -469,6 +473,7 @@ _RISK_HINTS: dict[tuple[str, str], str] = {
         "将永久删除所选本人站内信副本（对方副本保留，默认保护已标重要信件）"
     ),
     ("cancel_schedule", ""): "取消后该定时任务将被永久移除，不再触发",
+    ("schedule_action", ""): "确认后将在指定时间自动执行该站点写操作并推送执行回执",
     ("generate_image", ""): "将消耗绘图配额生成图片",
     ("manage_schedule", "create"): "将按 Cron 周期持久化执行，并通过站内通知推送提醒或只读简报",
     ("manage_schedule", "cancel"): "取消后该定时任务将被永久移除，不再触发",

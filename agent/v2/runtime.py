@@ -160,6 +160,8 @@ class V2Runtime:
         self._support_extension_catalog: str = ""
         self._support_ext_refreshed_at: float = 0.0
         self._support_ext_refresh_task: asyncio.Task[None] | None = None
+        self._directives_cache: tuple[str, ...] = ()
+        self._directives_refreshed_at: float = 0.0
         self.run_store: RunStore = run_store or InMemoryRunStore()
         self.run_manager = RunManager(
             store=self.run_store,
@@ -304,6 +306,27 @@ class V2Runtime:
                 break
         return tuple(lines)
 
+    async def load_site_directives(self) -> tuple[str, ...]:
+        """Load active, non-expired site-wide temporary directives (30s TTL cache)."""
+        if self.steward_store is None:
+            return ()
+        now_mono = time.monotonic()
+        if (now_mono - self._directives_refreshed_at) < 30.0:
+            return self._directives_cache
+        try:
+            items = await self.steward_store.list_active_directives(limit=6)
+        except Exception:  # noqa: BLE001
+            logger.debug("[v2.runtime] failed to load site directives", exc_info=True)
+            return self._directives_cache
+        lines: list[str] = []
+        for item in items:
+            content = " ".join(item.content.split())[:220]
+            if content:
+                lines.append(f"[{item.key}] {content}")
+        self._directives_cache = tuple(lines)
+        self._directives_refreshed_at = now_mono
+        return self._directives_cache
+
     def _get_internal_http(self) -> httpx.AsyncClient:
         if self._internal_http_client is None or self._internal_http_client.is_closed:
             self._internal_http_client = httpx.AsyncClient(
@@ -394,14 +417,15 @@ class V2Runtime:
             logger.debug("[v2.runtime] failed to mark escalation receipts injected", exc_info=True)
 
     async def enrich_run_context(self, caller: CallerIdentity, ctx: RunContext) -> RunContext:
-        """Attach shared admin memories & pending escalation receipts (fail-open)."""
+        """Attach site directives, admin memories & pending escalation receipts (fail-open)."""
+        directives = await self.load_site_directives()
         memories = await self.load_admin_memories(caller.uid) if caller.role.is_admin else ()
         receipts, case_ids = (
             await self.load_pending_escalation_receipts(caller.uid, caller.conversation_id)
             if caller.role.is_authenticated and caller.conversation_id > 0
             else ((), ())
         )
-        if not memories and not receipts:
+        if not directives and not memories and not receipts:
             return ctx
         return RunContext.from_caller(
             caller,
@@ -410,8 +434,10 @@ class V2Runtime:
             page_context=ctx.page_context,
             chat_quota=ctx.chat_quota,
             admin_memories=memories,
+            site_directives=directives,
             escalation_receipts=receipts,
             injected_escalation_ids=case_ids,
+            approval_policy=ctx.approval_policy,
             now=ctx.now,
         )
 

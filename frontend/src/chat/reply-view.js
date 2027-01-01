@@ -78,9 +78,11 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         if (cnt)
             cnt.textContent = state.steps.length ? `· ${state.steps.length} 步` : '';
     };
-    const addStep = (cls, text, phase = null) => {
-        const line = document.createElement('div');
+    /** @type {Array<{tool: string, line: HTMLDivElement, step: any}>} */
+    const runningEntries = [];
+    const renderLineContent = (line, cls, text, phase, tool = '') => {
         line.className = 'agent-process-line ' + cls + (phase ? ' is-' + phase : '');
+        if (tool) line.dataset.tool = tool;
         const iconKind = phase === 'error'
             ? 'error'
             : phase === 'done'
@@ -88,6 +90,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
                 : phase === 'running'
                     ? 'pending'
                     : null;
+        line.replaceChildren();
         if (iconKind) {
             line.appendChild(createStatusIcon(iconKind));
             const label = document.createElement('span');
@@ -96,11 +99,69 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         } else {
             line.textContent = text;
         }
+    };
+    const finalizePendingSteps = (finalPhase = 'done') => {
+        const settledPhase = finalPhase === 'error' ? 'error' : 'done';
+        while (runningEntries.length) {
+            const entry = runningEntries.pop();
+            if (!entry) break;
+            const rawText = String(entry.step?.text || entry.line.textContent || '');
+            const cleanText = rawText.startsWith('正在')
+                ? (settledPhase === 'error' ? '执行中断：' : '已完成：') + rawText.slice(2).replace(/[…\.]+$/, '')
+                : rawText;
+            renderLineContent(entry.line, entry.step?.cls || 'step', cleanText, settledPhase, entry.tool);
+            if (entry.step) {
+                entry.step.text = cleanText;
+                entry.step.phase = settledPhase;
+            }
+        }
+        if (processBox) {
+            processBox.querySelectorAll('.agent-process-line.is-running').forEach((node) => {
+                if (!(node instanceof HTMLDivElement)) return;
+                const rawText = String(node.textContent || '');
+                const cleanText = rawText.startsWith('正在')
+                    ? (settledPhase === 'error' ? '执行中断：' : '已完成：') + rawText.slice(2).replace(/[…\.]+$/, '')
+                    : rawText;
+                renderLineContent(node, 'step', cleanText, settledPhase, node.dataset.tool || '');
+            });
+        }
+        for (const s of state.steps) {
+            if (s && s.phase === 'running') s.phase = settledPhase;
+        }
+    };
+    const addStep = (cls, text, phase = null, tool = '') => {
+        if ((phase === 'done' || phase === 'error') && runningEntries.length) {
+            let matchIdx = -1;
+            for (let i = runningEntries.length - 1; i >= 0; i--) {
+                if (!tool || runningEntries[i].tool === tool) {
+                    matchIdx = i;
+                    break;
+                }
+            }
+            if (matchIdx >= 0) {
+                const [entry] = runningEntries.splice(matchIdx, 1);
+                renderLineContent(entry.line, cls, text, phase, tool || entry.tool);
+                entry.step.cls = cls;
+                entry.step.text = text;
+                entry.step.phase = phase;
+                if (tool) entry.step.tool = tool;
+                refreshCount();
+                scrollToBottom(messages, false, true);
+                broadcast({ t: 'process', text, cls, phase, tool: tool || entry.tool, replaceRunning: true, roundId });
+                return;
+            }
+        }
+        const line = document.createElement('div');
+        renderLineContent(line, cls, text, phase, tool);
         engine.appendProcessLine(ensureProcessBox(), line);
-        state.steps.push({ cls, text });
+        const stepRecord = { cls, text, ...(phase ? { phase } : {}), ...(tool ? { tool } : {}) };
+        state.steps.push(stepRecord);
+        if (phase === 'running') {
+            runningEntries.push({ tool: tool || '', line, step: stepRecord });
+        }
         refreshCount();
         scrollToBottom(messages, false, true);
-        broadcast({ t: 'process', text, cls, roundId });
+        broadcast({ t: 'process', text, cls, ...(phase ? { phase } : {}), ...(tool ? { tool } : {}), roundId });
     };
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -125,6 +186,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         }
         kickTyping();
         if (ev.type === 'error') {
+            finalizePendingSteps('error');
             state.terminal = true;
             if (ev.traceId) state.traceId = ev.traceId;
             if (ev.code) state.errorCode = ev.code;
@@ -136,6 +198,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
             throw err;
         }
         if (ev.type === 'done' || ev.type === 'cancelled') {
+            finalizePendingSteps(ev.type === 'cancelled' ? 'error' : 'done');
             state.terminal = true;
             if (ev.type === 'done' && ev.data?.traceId) state.traceId = ev.data.traceId;
             return;
@@ -156,7 +219,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
                 state.mutatedTools.push(ev.tool);
             if (typeof data === 'string') {
                 const phase = ev.phase || (ev.status === 'error' ? 'error' : ev.status ? 'done' : null);
-                addStep('step', data, phase);
+                addStep('step', data, phase, ev.tool || '');
             } else {
                 window.__waifuWorkProgress.upsert(ensureProcessBox(), data, line => engine.appendProcessLine(processBox, line));
                 const step = state.steps.find(item => item.work?.id === data.work.id);
@@ -170,6 +233,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
             return;
         }
         if (handleControl(type, data, div, contentSpan)) {
+            if (type === 'approval_request' || type === 'confirmation') finalizePendingSteps('done');
             scrollToBottom(messages, false, true);
             return;
         }
@@ -190,6 +254,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         protocol.feed(decoder.decode());
         protocol.finish();
     } finally {
+        finalizePendingSteps(state.errorCode ? 'error' : 'done');
         try { reader.releaseLock(); } catch (_) { }
     }
 }

@@ -157,13 +157,78 @@
         body.appendChild(line);
         if (follow) body.scrollTop = body.scrollHeight;
       };
-      const restoreProcessLine = (box, item) => {
+      const makeStepIcon = (kind) => {
+        const SVG_NS = 'http://www.w3.org/2000/svg';
+        const wrap = document.createElement('span');
+        wrap.className = `chat-status-icon is-${kind}`;
+        wrap.setAttribute('aria-hidden', 'true');
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('viewBox', '0 0 20 20');
+        svg.setAttribute('width', '16');
+        svg.setAttribute('height', '16');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('class', 'chat-status-svg');
+        const addEl = (tag, attrs) => {
+          const el = document.createElementNS(SVG_NS, tag);
+          for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+          svg.appendChild(el);
+        };
+        if (kind === 'pending') {
+          addEl('circle', { cx: '10', cy: '10', r: '7.5', stroke: 'currentColor', 'stroke-width': '1.8', opacity: '0.24', class: 'chat-svg-pulse' });
+          addEl('path', { d: 'M10 2.5A7.5 7.5 0 0 1 17.5 10', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', class: 'chat-svg-orbit' });
+          addEl('circle', { cx: '10', cy: '10', r: '2.2', fill: 'currentColor', class: 'chat-svg-core' });
+        } else if (kind === 'error') {
+          addEl('circle', { cx: '10', cy: '10', r: '8', stroke: 'currentColor', 'stroke-width': '1.6', opacity: '0.28' });
+          addEl('path', { d: 'M7 7l6 6M13 7l-6 6', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', class: 'chat-svg-cross' });
+        } else {
+          addEl('circle', { cx: '10', cy: '10', r: '8', stroke: 'currentColor', 'stroke-width': '1.6', opacity: '0.26' });
+          addEl('path', { d: 'M6 10.3l2.7 2.7L14.3 7.4', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: 'chat-svg-check' });
+        }
+        wrap.appendChild(svg);
+        return wrap;
+      };
+      const fillProcessLine = (line, cls, text, phase, tool) => {
+        line.className = 'agent-process-line ' + (cls || 'step') + (phase ? ' is-' + phase : '');
+        if (tool) line.dataset.tool = tool;
+        line.replaceChildren();
+        const iconKind = phase === 'error' ? 'error' : phase === 'done' ? 'success' : phase === 'running' ? 'pending' : null;
+        if (iconKind) {
+          line.appendChild(makeStepIcon(iconKind));
+          const label = document.createElement('span');
+          label.textContent = text;
+          line.appendChild(label);
+        } else {
+          line.textContent = text;
+        }
+      };
+      const finalizeProcessBox = (box, finalPhase = 'done') => {
+        if (!box) return;
+        const settled = finalPhase === 'error' ? 'error' : 'done';
+        box.querySelectorAll('.agent-process-line.is-running').forEach((line) => {
+          const rawText = String(line.textContent || '');
+          const cleanText = rawText.startsWith('正在')
+            ? (settled === 'error' ? '执行中断：' : '已完成：') + rawText.slice(2).replace(/[…\.]+$/, '')
+            : rawText;
+          fillProcessLine(line, 'step', cleanText, settled, line.dataset.tool || '');
+        });
+      };
+      const restoreProcessLine = (box, item, isFinished = false) => {
         if (item.work) {
           window.__waifuWorkProgress.upsert(box, item, line => appendProcessLine(box, line));
         } else {
+          let phase = item.phase || null;
+          if (isFinished && phase === 'running') phase = 'done';
+          if (item.replaceRunning && (phase === 'done' || phase === 'error')) {
+            const running = [...box.querySelectorAll('.agent-process-line.is-running')];
+            const match = [...running].reverse().find(el => !item.tool || el.dataset.tool === item.tool);
+            if (match) {
+              fillProcessLine(match, item.cls || 'step', item.text, phase, item.tool || match.dataset.tool || '');
+              return;
+            }
+          }
           const line = document.createElement('div');
-          line.className = 'agent-process-line ' + (item.cls || 'step');
-          line.textContent = item.text; appendProcessLine(box, line);
+          fillProcessLine(line, item.cls || 'step', item.text, phase, item.tool || '');
+          appendProcessLine(box, line);
         }
       };
       ctx.state = {
@@ -619,10 +684,11 @@
               if (Array.isArray(m.process) && m.process.length && !h.processBox) {
                 h.processBox = makeProcessBox(!getCollapsePref());
                 m.process.forEach(p => {
-                  restoreProcessLine(h.processBox, p);
+                  restoreProcessLine(h.processBox, p, true);
                 });
                 h.el.insertBefore(h.processBox, h.contentSpan);
               }
+              finalizeProcessBox(h.processBox, 'done');
               h.el.dataset.mid = m.id;
               h.el.dataset.finished = '1';
               delete live[m.roundId];
@@ -633,6 +699,7 @@
                 return;
               }
               h.finished = true;
+              finalizeProcessBox(h.processBox, 'error');
               h.el.dataset.finished = '1';
               h.contentSpan.classList.remove('msg-streaming');
               const errNote = document.createElement('div');
@@ -1119,7 +1186,7 @@
             box = makeProcessBox(!getCollapsePref());
             const cnt = box.querySelector('.agent-process-count');
             item.process.forEach(p => {
-              restoreProcessLine(box, p);
+              restoreProcessLine(box, p, true);
             });
             if (cnt) cnt.textContent = '';
           }

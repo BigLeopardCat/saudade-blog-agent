@@ -99,6 +99,7 @@ const TOOL_LABELS: Record<string, string> = {
   admin_image_generation: '管理 AI 生图任务',
   generate_image: '调用 AI 生图',
   manage_schedule: '管理定时任务',
+  schedule_action: '创建定时执行动作',
   cancel_schedule: '取消定时任务',
   iot_list_devices: '查询物联网设备',
   iot_device_telemetry: '读取设备遥测',

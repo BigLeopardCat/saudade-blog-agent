@@ -23,6 +23,7 @@ from agent.v2.steward.models import (
     ProposalStatus,
     StewardCategory,
     StewardProposal,
+    utc_after_hours_iso,
     wrap_untrusted_content,
 )
 from agent.v2.steward.store import StewardStore
@@ -83,16 +84,17 @@ class OpsContentAuditArgs(BaseModel):
 class OpsMemoryArgs(BaseModel):
     action: Literal["list", "set", "delete"] = Field(
         ...,
-        description="运营备忘操作：list（读取全部偏好/规则/关注项）、set（保存/更新）、delete（删除）。",
+        description="list/set/delete。",
     )
     kind: MemoryKind = Field(
         default="preference",
-        description="记忆分类：preference（写作/汇报偏好）、rule（运营规则）、watchlist（跨会话跟进）、site_fact（站点背景）。",
+        description="preference/rule/watchlist/site_fact/directive(全站临时口径)。",
     )
-    key: str = Field(
-        default="", description="set/delete 必填唯一键名（如 style_guide、watch_draft_42）。"
+    key: str = Field(default="", description="set/delete 必填键名。")
+    content: str = Field(default="", description="set 必填内容。")
+    ttl_hours: float | None = Field(
+        default=None, ge=0.1, le=720.0, description="可选有效时长(小时)，到期自动失效。"
     )
-    content: str = Field(default="", description="set 必填具体内容说明。")
 
 
 class OpsAuditLogArgs(BaseModel):
@@ -419,6 +421,7 @@ async def _run_ops_memory(
     kind: MemoryKind,
     key: str,
     content: str,
+    ttl_hours: float | None = None,
     config: RunnableConfig | None,
 ) -> str:
     uid = resolve_caller_uid(config) or 1
@@ -426,10 +429,13 @@ async def _run_ops_memory(
         rows = await store.list_memory(uid, active_only=True)
         if not rows:
             return "当前没有保存的博客运营备忘或偏好规则。"
-        return "### 博客运营备忘（跨会话持久记忆）\n" + "\n".join(
-            f"- [{m.kind}] `{m.key}`：{m.content}（更新于 {m.updated_at[:16]}）"
-            for m in rows
-        )
+        lines: list[str] = []
+        for m in rows:
+            exp_note = f"，有效期至 {m.expires_at[:16]}Z" if m.expires_at else ""
+            lines.append(
+                f"- [{m.kind}] `{m.key}`：{m.content}（更新于 {m.updated_at[:16]}{exp_note}）"
+            )
+        return "### 博客运营备忘（跨会话持久记忆）\n" + "\n".join(lines)
     cleaned_key = key.strip()
     if not cleaned_key:
         return f"`{action}` 操作必须提供非空 key（例如 `style_guide`、`quiet_hours`）。"
@@ -443,10 +449,19 @@ async def _run_ops_memory(
     cleaned_content = content.strip()
     if not cleaned_content:
         return "保存运营备忘必须提供非空 content。"
+    expires_at = utc_after_hours_iso(ttl_hours) if ttl_hours is not None else None
     saved = await store.upsert_memory(
-        MemoryItem(owner_uid=uid, kind=kind, key=cleaned_key, content=cleaned_content)
+        MemoryItem(
+            owner_uid=uid,
+            kind=kind,
+            key=cleaned_key,
+            content=cleaned_content,
+            expires_at=expires_at,
+        )
     )
-    return f"已记住运营备忘 [{saved.kind}] `{saved.key}`：{saved.content}"
+    exp_msg = f"（{ttl_hours:g} 小时后自动失效）" if ttl_hours is not None else ""
+    scope_msg = "，全站访客与用户对话将按此临时口径生效" if saved.kind == "directive" else ""
+    return f"已记住运营备忘 [{saved.kind}] `{saved.key}`：{saved.content}{exp_msg}{scope_msg}"
 
 
 async def _run_ops_audit_log(
@@ -801,19 +816,25 @@ def build_ops_memory_tool(store: StewardStore) -> BaseTool:
         kind: MemoryKind = "preference",
         key: str = "",
         content: str = "",
+        ttl_hours: float | None = None,
     ) -> str:
         return await _run_ops_memory(
-            store, action=action, kind=kind, key=key, content=content, config=config
+            store,
+            action=action,
+            kind=kind,
+            key=key,
+            content=content,
+            ttl_hours=ttl_hours,
+            config=config,
         )
 
     return StructuredTool.from_function(
         coroutine=ops_memory,
         name="ops_memory",
         description=(
-            "读写博客运营长期备忘（写作风格偏好、运营规则、跟进清单、站点事实），"
-            "站内管理员与外部 MCP 共享；"
-            "写入 kind='rule', key='pretriage.quota_adjust' 的 JSON 可开关 0-Token 额度申请自动预审"
-            "（如 {\"enabled\":true,\"min_quota_used\":1,\"max_auto_per_30d\":2}）。"
+            "读写站内与外部 MCP 共享的运营备忘（偏好/规则/跟进/站点事实）；"
+            "写入 kind='directive' + ttl_hours 可下发全站限时行为口径；"
+            "写入 kind='rule', key='pretriage.quota_adjust' JSON 可配自动预审。"
         ),
         args_schema=OpsMemoryArgs,
     )

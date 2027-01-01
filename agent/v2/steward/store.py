@@ -43,9 +43,11 @@ CREATE TABLE IF NOT EXISTS steward_memory (
     confidence      REAL NOT NULL DEFAULT 1.0,
     source          TEXT NOT NULL DEFAULT 'explicit_admin',
     active          BOOLEAN NOT NULL DEFAULT TRUE,
+    expires_at      TIMESTAMPTZ,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (owner_uid, kind, key)
 );
+ALTER TABLE steward_memory ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS steward_proposal (
     id              TEXT PRIMARY KEY,
@@ -110,6 +112,8 @@ class StewardStore(Protocol):
         kind: MemoryKind | None = None,
         active_only: bool = True,
     ) -> list[MemoryItem]: ...
+
+    async def list_active_directives(self, *, limit: int = 6) -> list[MemoryItem]: ...
 
     async def delete_memory(self, owner_uid: int, *, kind: MemoryKind, key: str) -> bool: ...
 
@@ -194,14 +198,28 @@ class InMemoryStewardStore:
         kind: MemoryKind | None = None,
         active_only: bool = True,
     ) -> list[MemoryItem]:
+        now = utc_now_iso()
         rows = [
             m
             for m in self._memory.values()
             if m.owner_uid == owner_uid
             and (kind is None or m.kind == kind)
             and (not active_only or m.active)
+            and (not active_only or not m.expires_at or m.expires_at > now)
         ]
         return sorted(rows, key=lambda x: x.updated_at, reverse=True)
+
+    async def list_active_directives(self, *, limit: int = 6) -> list[MemoryItem]:
+        now = utc_now_iso()
+        rows = [
+            m
+            for m in self._memory.values()
+            if m.kind == "directive"
+            and m.active
+            and (not m.expires_at or m.expires_at > now)
+        ]
+        rows.sort(key=lambda x: x.updated_at, reverse=True)
+        return rows[: max(1, limit)]
 
     async def delete_memory(self, owner_uid: int, *, kind: MemoryKind, key: str) -> bool:
         return self._memory.pop((owner_uid, kind, key), None) is not None
@@ -291,6 +309,7 @@ def _row_to_memory(row: dict[str, Any]) -> MemoryItem:
         confidence=float(row.get("confidence", 1.0)),
         source=row.get("source") or "explicit_admin",
         active=bool(row.get("active", True)),
+        expires_at=_iso_opt(row.get("expires_at")),
         updated_at=_iso(row.get("updated_at")),
     )
 
@@ -386,14 +405,16 @@ class PostgresStewardStore:
     async def upsert_memory(self, item: MemoryItem) -> MemoryItem:
         sql = """
             INSERT INTO steward_memory (
-                owner_uid, kind, key, content, meta, confidence, source, active, updated_at
-            ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, now())
+                owner_uid, kind, key, content, meta, confidence,
+                source, active, expires_at, updated_at
+            ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s::timestamptz, now())
             ON CONFLICT (owner_uid, kind, key) DO UPDATE
                 SET content = EXCLUDED.content,
                     meta = EXCLUDED.meta,
                     confidence = EXCLUDED.confidence,
                     source = EXCLUDED.source,
                     active = EXCLUDED.active,
+                    expires_at = EXCLUDED.expires_at,
                     updated_at = now()
             RETURNING *
         """
@@ -410,6 +431,7 @@ class PostgresStewardStore:
                     item.confidence,
                     item.source,
                     item.active,
+                    item.expires_at,
                 ),
             )
             row = await cur.fetchone()
@@ -429,9 +451,24 @@ class PostgresStewardStore:
             params.append(kind)
         if active_only:
             clauses.append("active = TRUE")
+            clauses.append("(expires_at IS NULL OR expires_at > now())")
         sql = f"SELECT * FROM steward_memory WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC"
         async with self._pool.connection() as conn:
             cur = await conn.execute(sql, tuple(params))
+            rows = await cur.fetchall()
+        return [_row_to_memory(r) for r in rows]
+
+    async def list_active_directives(self, *, limit: int = 6) -> list[MemoryItem]:
+        sql = """
+            SELECT * FROM steward_memory
+            WHERE kind = 'directive'
+              AND active = TRUE
+              AND (expires_at IS NULL OR expires_at > now())
+            ORDER BY updated_at DESC
+            LIMIT %s
+        """
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(sql, (max(1, limit),))
             rows = await cur.fetchall()
         return [_row_to_memory(r) for r in rows]
 

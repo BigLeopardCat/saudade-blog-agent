@@ -530,6 +530,47 @@ export function createSettingsPanel(ctx, engine) {
         return item;
     };
 
+    const setActiveNav = (sectionId) => {
+        if (!sectionId || activeSection === sectionId) return;
+        activeSection = sectionId;
+        navEl.querySelectorAll('.vsc-nav-item').forEach(node => {
+            if (node instanceof HTMLElement) {
+                node.classList.toggle('is-active', node.dataset.section === sectionId);
+            }
+        });
+    };
+
+    let scrollLockUntil = 0;
+    const syncActiveNavFromScroll = () => {
+        if (Date.now() < scrollLockUntil) return;
+        const sections = [...contentEl.querySelectorAll('[data-section-id]')].filter(
+            (el) => el instanceof HTMLElement && el.offsetHeight > 0
+        );
+        if (!sections.length) return;
+        const maxScroll = contentEl.scrollHeight - contentEl.clientHeight;
+        if (maxScroll > 8 && contentEl.scrollTop >= maxScroll - 16) {
+            const last = sections[sections.length - 1];
+            if (last instanceof HTMLElement && last.dataset.sectionId) {
+                setActiveNav(last.dataset.sectionId);
+            }
+            return;
+        }
+        const contentRect = contentEl.getBoundingClientRect();
+        let current = sections[0];
+        for (const sec of sections) {
+            const topRel = sec.getBoundingClientRect().top - contentRect.top;
+            if (topRel <= 40) {
+                current = sec;
+            } else {
+                break;
+            }
+        }
+        if (current instanceof HTMLElement && current.dataset.sectionId) {
+            setActiveNav(current.dataset.sectionId);
+        }
+    };
+    contentEl.addEventListener('scroll', syncActiveNavFromScroll, { passive: true });
+
     const render = () => {
         syncTheme();
         statusEl.textContent = statusText;
@@ -565,6 +606,7 @@ export function createSettingsPanel(ctx, engine) {
             btn.dataset.section = item.id;
             btn.textContent = item.label;
             btn.addEventListener('click', () => {
+                scrollLockUntil = Date.now() + 450;
                 activeSection = item.id;
                 navEl.querySelectorAll('.vsc-nav-item').forEach(node => {
                     if (node instanceof HTMLElement) {

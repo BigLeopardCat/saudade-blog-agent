@@ -9,7 +9,7 @@ import logging
 import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -26,8 +26,35 @@ SCHEDULER_TIMEZONE = "Asia/Shanghai"
 MIN_INTERVAL_SECONDS = 300
 MAX_SCHEDULES_PER_OWNER = 20
 
-ScheduleKind = Literal["reminder", "site_digest", "custom_brief"]
-VALID_SCHEDULE_KINDS: frozenset[str] = frozenset({"reminder", "site_digest", "custom_brief"})
+ReadScheduleKind = Literal["reminder", "site_digest", "custom_brief"]
+ActionScheduleKind = Literal[
+    "publish_announcement",
+    "cleanup_notifications",
+    "mark_notifications_read",
+    "publish_talk",
+    "publish_article",
+]
+ScheduleKind = Literal[
+    "reminder",
+    "site_digest",
+    "custom_brief",
+    "publish_announcement",
+    "cleanup_notifications",
+    "mark_notifications_read",
+    "publish_talk",
+    "publish_article",
+]
+READ_SCHEDULE_KINDS: frozenset[str] = frozenset({"reminder", "site_digest", "custom_brief"})
+ACTION_SCHEDULE_KINDS: frozenset[str] = frozenset(
+    {
+        "publish_announcement",
+        "cleanup_notifications",
+        "mark_notifications_read",
+        "publish_talk",
+        "publish_article",
+    }
+)
+VALID_SCHEDULE_KINDS: frozenset[str] = READ_SCHEDULE_KINDS | ACTION_SCHEDULE_KINDS
 _SHANGHAI = ZoneInfo(SCHEDULER_TIMEZONE)
 
 
@@ -68,6 +95,50 @@ class ScheduleBackend(Protocol):
     def destroy(self) -> None: ...
 
 
+def _compute_next_run_at(
+    *,
+    cron: str,
+    status: str,
+    one_shot: bool,
+    run_at: str | None,
+) -> str | None:
+    if status.upper() != "ACTIVE":
+        return None
+    if one_shot and run_at:
+        return run_at
+    if not cron:
+        return None
+    try:
+        it = croniter(cron, datetime.now(_SHANGHAI))
+        nxt = it.get_next(datetime)
+        return nxt.isoformat(timespec="seconds") if isinstance(nxt, datetime) else str(nxt)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _summarize_action(kind: str, task_prompt: str, payload: Mapping[str, Any] | None) -> str:
+    p = payload if isinstance(payload, Mapping) else {}
+    if kind == "publish_announcement":
+        title = str(p.get("title") or "").strip()
+        return f"定时发布全站公告《{title}》" if title else "定时发布全站公告"
+    if kind == "cleanup_notifications":
+        days = int(p.get("older_than_days") or 0)
+        scope = "含未读" if p.get("include_unread") else "仅已读"
+        age = f"{days} 天前" if days > 0 else "全部"
+        return f"自动清理{age}非公告/非标星通知（{scope}）"
+    if kind == "mark_notifications_read":
+        days = int(p.get("older_than_days") or 0)
+        age = f"{days} 天前" if days > 0 else "全部"
+        return f"自动将{age}非公告未读通知标为已读"
+    if kind == "publish_talk":
+        content = str(p.get("content") or "").strip()[:60]
+        return f"定时发布说说：{content}" if content else "定时发布说说"
+    if kind == "publish_article":
+        aid = int(p.get("article_id") or 0)
+        return f"定时公开文章 #{aid}" if aid > 0 else "定时公开文章"
+    return task_prompt
+
+
 @dataclass(frozen=True)
 class ScheduleRecord:
     """Sanitized administrator schedule view shared by tools and `/automations`."""
@@ -82,15 +153,32 @@ class ScheduleRecord:
     timezone: str
     last_fired_at: str | None
     version: str
+    one_shot: bool = False
+    run_at: str | None = None
+    next_run_at: str | None = None
+    action_payload: dict[str, Any] | None = None
 
     def to_panel_dict(self) -> dict[str, Any]:
+        next_at = self.next_run_at or _compute_next_run_at(
+            cron=self.cron,
+            status=self.status,
+            one_shot=self.one_shot,
+            run_at=self.run_at,
+        )
+        instruction = _summarize_action(self.kind, self.task_prompt, self.action_payload)
         return {
+            "id": self.schedule_id,
             "schedule_id": self.schedule_id,
+            "title": self.name,
             "name": self.name,
-            "cron": self.cron,
-            "kind": self.kind,
+            "instruction": instruction,
             "task_prompt": self.task_prompt,
-            "status": self.status,
+            "kind": self.kind,
+            "cron": "" if self.one_shot else self.cron,
+            "one_shot": self.one_shot,
+            "run_at": self.run_at,
+            "next_run_at": next_at,
+            "status": self.status.lower(),
             "timezone": self.timezone,
             "last_fired_at": self.last_fired_at,
             "version": self.version,
@@ -132,6 +220,32 @@ def validate_cron(expr: str) -> tuple[bool, str]:
     return True, cleaned
 
 
+def validate_run_at(raw: str, *, now: datetime | None = None) -> tuple[bool, str, str]:
+    """Validate a one-shot timestamp (Asia/Shanghai) and return `(ok, iso_or_err, cron)`."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return False, "一次性执行时间不能为空。", ""
+    normalized = cleaned.replace(" ", "T", 1) if " " in cleaned and "T" not in cleaned else cleaned
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return (
+            False,
+            "一次性执行时间格式无效，请使用 `YYYY-MM-DD HH:MM`（如 `2027-01-02 09:00`）。",
+            "",
+        )
+    dt = dt.replace(tzinfo=_SHANGHAI) if dt.tzinfo is None else dt.astimezone(_SHANGHAI)
+    ref = (now or datetime.now(_SHANGHAI)).astimezone(_SHANGHAI)
+    if dt <= ref + timedelta(seconds=30):
+        return False, "一次性执行时间必须晚于当前时间至少 1 分钟。", ""
+    if dt > ref + timedelta(days=365):
+        return False, "一次性执行时间不能超过未来 365 天。", ""
+    cron_expr = f"{dt.minute} {dt.hour} {dt.day} {dt.month} *"
+    return True, dt.isoformat(timespec="seconds"), cron_expr
+
+
 def _compute_version(raw: Mapping[str, Any], ctx: Mapping[str, Any]) -> str:
     payload = json.dumps(
         {
@@ -141,6 +255,8 @@ def _compute_version(raw: Mapping[str, Any], ctx: Mapping[str, Any]) -> str:
             "name": ctx.get("name", ""),
             "kind": ctx.get("kind", ""),
             "task_prompt": ctx.get("task_prompt", ""),
+            "one_shot": bool(ctx.get("one_shot", False)),
+            "run_at": ctx.get("run_at") or "",
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -168,17 +284,29 @@ def _parse_record(raw: Any) -> ScheduleRecord | None:
     )
     status = str(raw.get("status") or "ACTIVE").upper()
     last_fired = raw.get("last_fired_at")
+    one_shot = bool(ctx.get("one_shot", False))
+    run_at_raw = ctx.get("run_at")
+    run_at = str(run_at_raw) if isinstance(run_at_raw, str) and run_at_raw.strip() else None
+    cron = str(raw.get("schedule") or "")
+    raw_payload = ctx.get("action_payload")
+    action_payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else None
     return ScheduleRecord(
         schedule_id=schedule_id,
         owner_id=owner_raw,
         name=str(ctx.get("name") or schedule_id),
-        cron=str(raw.get("schedule") or ""),
+        cron=cron,
         kind=kind,
         task_prompt=str(ctx.get("task_prompt") or ""),
         status=status,
         timezone=str(raw.get("cron_timezone") or SCHEDULER_TIMEZONE),
         last_fired_at=str(last_fired) if last_fired else None,
         version=_compute_version(raw, ctx),
+        one_shot=one_shot,
+        run_at=run_at,
+        next_run_at=_compute_next_run_at(
+            cron=cron, status=status, one_shot=one_shot, run_at=run_at
+        ),
+        action_payload=action_payload,
     )
 
 
@@ -237,9 +365,11 @@ class DbosSchedulerService:
         *,
         owner_id: int,
         name: str,
-        cron: str,
-        task_prompt: str,
+        cron: str = "",
+        task_prompt: str = "",
         kind: ScheduleKind = "reminder",
+        run_at: str = "",
+        action_payload: Mapping[str, Any] | None = None,
     ) -> tuple[ScheduleRecord | None, str | None]:
         clean_name = name.strip()
         clean_prompt = task_prompt.strip()
@@ -251,27 +381,42 @@ class DbosSchedulerService:
             return None, "任务说明不能超过 500 字。"
         if kind == "reminder" and not clean_prompt:
             clean_prompt = clean_name
-        ok, cron_or_err = validate_cron(cron)
-        if not ok:
-            return None, cron_or_err
+
+        one_shot = False
+        resolved_run_at: str | None = None
+        if run_at.strip():
+            ok, iso_or_err, cron_expr = validate_run_at(run_at)
+            if not ok:
+                return None, iso_or_err
+            one_shot = True
+            resolved_run_at = iso_or_err
+        else:
+            ok, cron_expr = validate_cron(cron)
+            if not ok:
+                return None, cron_expr
 
         existing = await self.list_for_owner(owner_id)
         if len(existing) >= MAX_SCHEDULES_PER_OWNER:
             return None, f"最多同时维护 {MAX_SCHEDULES_PER_OWNER} 个定时任务，请先取消旧任务。"
 
+        payload_dict = dict(action_payload) if isinstance(action_payload, Mapping) else {}
         schedule_id = f"sc_{secrets.token_hex(16)}"
-        context = {
+        context: dict[str, Any] = {
             "owner_id": owner_id,
             "schedule_id": schedule_id,
             "name": clean_name,
             "kind": kind,
             "task_prompt": clean_prompt,
+            "one_shot": one_shot,
+            "run_at": resolved_run_at,
         }
+        if payload_dict:
+            context["action_payload"] = payload_dict
         await asyncio.to_thread(
             self._backend.create_schedule,
             schedule_name=schedule_id,
             workflow_name=SCHEDULED_WORKFLOW_NAME,
-            schedule=cron_or_err,
+            schedule=cron_expr,
             context=context,
             automatic_backfill=False,
             cron_timezone=SCHEDULER_TIMEZONE,
@@ -283,16 +428,25 @@ class DbosSchedulerService:
                 schedule_id=schedule_id,
                 owner_id=owner_id,
                 name=clean_name,
-                cron=cron_or_err,
+                cron=cron_expr,
                 kind=kind,
                 task_prompt=clean_prompt,
                 status="ACTIVE",
                 timezone=SCHEDULER_TIMEZONE,
                 last_fired_at=None,
                 version=_compute_version(
-                    {"schedule_name": schedule_id, "schedule": cron_or_err, "status": "ACTIVE"},
+                    {"schedule_name": schedule_id, "schedule": cron_expr, "status": "ACTIVE"},
                     context,
                 ),
+                one_shot=one_shot,
+                run_at=resolved_run_at,
+                next_run_at=_compute_next_run_at(
+                    cron=cron_expr,
+                    status="ACTIVE",
+                    one_shot=one_shot,
+                    run_at=resolved_run_at,
+                ),
+                action_payload=payload_dict or None,
             )
         return created, None
 

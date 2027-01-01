@@ -72,6 +72,7 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "admin_reply_comment": AutonomyLevel.NEVER,
     "generate_image": AutonomyLevel.NEVER,
     "cancel_schedule": AutonomyLevel.NEVER,
+    "schedule_action": AutonomyLevel.NEVER,
     "iot_send_command": AutonomyLevel.NEVER,
 }
 
