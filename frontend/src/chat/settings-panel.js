@@ -306,7 +306,8 @@ export function createSettingsPanel(ctx, engine) {
 
     // Dragging via title bar
     titlebar.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0 || e.target?.closest?.('button') || maximized) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (e.button !== 0 || target?.closest('button') || maximized) return;
         e.preventDefault();
         const startX = e.clientX;
         const startY = e.clientY;
@@ -330,15 +331,17 @@ export function createSettingsPanel(ctx, engine) {
         window.addEventListener('pointerup', onUp);
     });
     titlebar.addEventListener('dblclick', (e) => {
-        if (e.target?.closest?.('button')) return;
+        const target = e.target instanceof Element ? e.target : null;
+        if (target?.closest('button')) return;
         maximized = !maximized;
         applyRect();
     });
 
     // Edge / corner resizing
     win.addEventListener('pointerdown', (e) => {
-        const handle = e.target?.closest?.('.vsc-resize-handle');
-        if (!handle || e.button !== 0 || maximized) return;
+        const target = e.target instanceof Element ? e.target : null;
+        const handle = target?.closest('.vsc-resize-handle');
+        if (!(handle instanceof HTMLElement) || e.button !== 0 || maximized) return;
         e.preventDefault();
         const dir = handle.dataset.dir || 'se';
         const startX = e.clientX;
@@ -564,7 +567,9 @@ export function createSettingsPanel(ctx, engine) {
             btn.addEventListener('click', () => {
                 activeSection = item.id;
                 navEl.querySelectorAll('.vsc-nav-item').forEach(node => {
-                    node.classList.toggle('is-active', node.dataset.section === item.id);
+                    if (node instanceof HTMLElement) {
+                        node.classList.toggle('is-active', node.dataset.section === item.id);
+                    }
                 });
                 const target = contentEl.querySelector(`[data-section-id="${item.id}"]`);
                 target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
