@@ -918,21 +918,56 @@ async def _verify_article_navigation(
     config: RunnableConfig | None,
 ) -> tuple[bool, str]:
     art_match = re.match(r"^/article/([1-9]\d*)(?:[?#].*)?$", path)
-    if not art_match:
+    if art_match:
+        aid = int(art_match.group(1))
+        # Frontend `/article/<id>` ALWAYS loads from public notes (even for admins);
+        # private/draft articles 404 there and must be edited via `/dashboard/notes/newnote/<id>`.
+        res = await client.get(f"/api/v1/public/articles/{aid}", config=config)
+        if not res.ok and res.status in {400, 403, 404}:
+            if is_admin:
+                admin_res = await client.get(f"/api/v1/admin/articles/{aid}", config=config)
+                if admin_res.ok and isinstance(admin_res.data, dict):
+                    title = str(admin_res.data.get("title") or f"#{aid}").strip()
+                    st = str(admin_res.data.get("status") or "private").strip()
+                    return (
+                        False,
+                        f"文章 #{aid}（《{title}》）当前为非公开状态（{st}），"
+                        f"前台 `/article/{aid}` 会显示 404，未执行跳转。"
+                        f"如需编辑请跳转 `/dashboard/notes/newnote/{aid}`；"
+                        "如需带用户阅读公开文章，请立即调用 `search_articles` "
+                        "获取真实公开文章 ID 后再跳转。",
+                    )
+            return (
+                False,
+                f"文章 #{aid} 不存在或未公开发布，未执行跳转。"
+                "请立即调用 `search_articles` 确认真实公开文章编号后再跳转。",
+            )
+        if res.ok and isinstance(res.data, dict):
+            title = str(res.data.get("title") or "").strip()
+            if title:
+                return True, f"（《{title}》）"
         return True, ""
-    aid = int(art_match.group(1))
-    endpoint = f"/api/v1/admin/articles/{aid}" if is_admin else f"/api/v1/public/articles/{aid}"
-    res = await client.get(endpoint, config=config)
-    if not res.ok and res.status in {400, 403, 404}:
-        return (
-            False,
-            f"文章 #{aid} 不存在或不可访问，未执行跳转。"
-            "请先调用 `search_articles` 确认真实文章编号后再跳转。",
+
+    cat_match = re.match(r"^/category/([1-9]\d*)(?:[?#].*)?$", path)
+    if cat_match:
+        cid = int(cat_match.group(1))
+        res = await client.get(
+            "/api/v1/public/site-overview",
+            params={"include": "taxonomy"},
+            config=config,
         )
-    if res.ok and isinstance(res.data, dict):
-        title = str(res.data.get("title") or "").strip()
-        if title:
-            return True, f"（《{title}》）"
+        if res.ok and isinstance(res.data, dict):
+            raw_cats = res.data.get("categories")
+            if isinstance(raw_cats, list):
+                for cat in raw_cats:
+                    if isinstance(cat, dict) and cat.get("id") == cid:
+                        cname = str(cat.get("name") or "").strip()
+                        return True, f"（分类「{cname}」）" if cname else ""
+                return (
+                    False,
+                    f"分类 #{cid} 不存在，未执行跳转。"
+                    "请先调用 `browse_site(resource='taxonomy')` 查真实分类编号。",
+                )
     return True, ""
 
 

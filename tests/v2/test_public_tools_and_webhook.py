@@ -309,3 +309,68 @@ def test_host_base_url_strips_public_suffix_for_internal_loopback(
 
     monkeypatch.setattr(settings, "agent_admin_base", "")
     assert _host_base_url() == "http://127.0.0.1:3000"
+
+
+def test_navigate_blocks_private_article_even_for_admin_and_blocks_bad_category() -> None:
+    import asyncio
+
+    import httpx
+
+    from agent.v2.client import BlogV1Client
+    from agent.v2.tools.public import _verify_article_navigation
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/public/articles/1":
+            return httpx.Response(404, json={"code": "not_found", "message": "not found"})
+        if req.url.path == "/api/v1/admin/articles/1":
+            return httpx.Response(
+                200,
+                json={"data": {"id": 1, "title": "内部草稿", "status": "private"}},
+            )
+        if req.url.path == "/api/v1/public/articles/142":
+            return httpx.Response(
+                200,
+                json={"data": {"id": 142, "title": "Vibe Coding 实战", "status": "public"}},
+            )
+        if req.url.path == "/api/v1/public/site-overview":
+            return httpx.Response(
+                200,
+                json={"data": {"categories": [{"id": 3, "name": "工程与思考"}]}},
+            )
+        return httpx.Response(404, json={"code": "not_found"})
+
+    async def _run() -> None:
+        client = BlogV1Client(
+            base_url="http://blog.test",
+            transport=httpx.MockTransport(handler),
+        )
+        try:
+            ok_priv, msg_priv = await _verify_article_navigation(
+                client, "/article/1", is_admin=True, config=None
+            )
+            assert ok_priv is False
+            assert "非公开状态" in msg_priv
+            assert "/dashboard/notes/newnote/1" in msg_priv
+
+            ok_pub, msg_pub = await _verify_article_navigation(
+                client, "/article/142", is_admin=True, config=None
+            )
+            assert ok_pub is True
+            assert "Vibe Coding 实战" in msg_pub
+
+            ok_bad_cat, msg_bad_cat = await _verify_article_navigation(
+                client, "/category/999", is_admin=False, config=None
+            )
+            assert ok_bad_cat is False
+            assert "分类 #999 不存在" in msg_bad_cat
+
+            ok_good_cat, msg_good_cat = await _verify_article_navigation(
+                client, "/category/3", is_admin=False, config=None
+            )
+            assert ok_good_cat is True
+            assert "工程与思考" in msg_good_cat
+        finally:
+            await client.aclose()
+
+    asyncio.run(_run())
+

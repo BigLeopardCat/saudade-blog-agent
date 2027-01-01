@@ -536,6 +536,14 @@
             if (m.t === 'idle') {
               if (m.from === windowId) return;
               delete ctx.state.remoteRounds[m.roundId];
+              const dangling = m.roundId ? live[m.roundId] : null;
+              if (dangling && !dangling.finished) {
+                const txt = String(dangling.contentSpan?.textContent || '').trim();
+                if (!txt) {
+                  delete live[m.roundId];
+                  if (dangling.el?.parentNode) dangling.el.parentNode.removeChild(dangling.el);
+                }
+              }
               if (!Object.keys(ctx.state.remoteRounds).length) {
                 clearRemoteBusyTimer();
                 // 匹配清除本地存储标记（多窗口并发时只清自己那轮的）

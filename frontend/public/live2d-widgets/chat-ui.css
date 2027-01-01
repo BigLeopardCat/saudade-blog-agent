@@ -325,14 +325,26 @@
   grid-row: 1 / -1;
   top: auto;
   bottom: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  box-sizing: border-box;
   width: var(--drag-w);
-  padding: 4px 0;
+  padding: 6px 0 8px;
   gap: 8px;
   justify-content: flex-start;
   background: var(--chat-rail);
   border-radius: 17px 0 0 17px;
 }
 #waifu-chat .chat-rail-bot { gap: 6px; }
+#waifu-chat .chat-rail-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
 #waifu-chat :is([data-chat-host-action], [data-chat-host-panel]):empty { display: none; }
 #waifu-chat .chat-rail-btn {
   width: 28px;
@@ -1075,98 +1087,344 @@
   background: var(--chat-paper); color: var(--chat-ink); border: 1px solid var(--chat-line);
   border-radius: 14px; box-shadow: 0 12px 32px rgb(40 20 50 / 14%); overflow: hidden;
 }
-#waifu-chat .chat-task-panel[hidden],
-#waifu-chat .chat-settings-panel[hidden] { display: none; }
-#waifu-chat .chat-settings-panel {
-  position: absolute; z-index: 13; inset: calc(var(--drag-h) + 6px) 10px 10px auto;
-  width: min(440px, calc(100% - 20px)); min-height: 0; display: flex; flex-direction: column;
-  background: var(--chat-paper); color: var(--chat-ink); border: 1px solid var(--chat-line);
-  border-radius: 14px; box-shadow: 0 12px 32px rgb(40 20 50 / 16%); overflow: hidden;
-}
-#waifu-chat .chat-settings-panel > header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 14px; border-bottom: 1px solid var(--chat-line);
-}
-#waifu-chat .chat-settings-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-#waifu-chat .chat-settings-status { font-size: 11.5px; color: var(--chat-muted); }
-#waifu-chat .chat-settings-status[data-tone='ok'] { color: #16a34a; }
-#waifu-chat .chat-settings-status[data-tone='error'] { color: var(--chat-danger); }
-#waifu-chat .chat-settings-close {
-  cursor: pointer; border: 1px solid var(--chat-line); border-radius: 8px;
-  padding: 4px 10px; background: var(--chat-soft); color: var(--chat-ink);
-}
-#waifu-chat .chat-settings-body {
-  overflow: auto; min-height: 0; scrollbar-gutter: stable;
-  padding: 12px 14px 18px; display: flex; flex-direction: column; gap: 16px;
-}
-#waifu-chat .chat-settings-section { display: flex; flex-direction: column; gap: 8px; }
-#waifu-chat .chat-settings-section > h4 {
-  margin: 0; font-size: 12px; font-weight: 700; letter-spacing: 0.03em; color: var(--chat-muted);
-}
-#waifu-chat .chat-settings-toggle {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 8px 10px; border: 1px solid var(--chat-line); border-radius: 10px;
-  background: var(--chat-soft); cursor: pointer;
-}
-#waifu-chat .chat-settings-toggle-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-#waifu-chat .chat-settings-toggle-title { font-size: 13px; font-weight: 600; color: var(--chat-ink); }
-#waifu-chat .chat-settings-toggle-desc { font-size: 11.5px; color: var(--chat-muted); line-height: 1.4; }
-#waifu-chat .chat-settings-toggle input[type='checkbox'] {
-  width: 16px; height: 16px; accent-color: var(--chat-accent); flex: none; cursor: pointer;
-}
-#waifu-chat .chat-settings-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-#waifu-chat .chat-settings-preset {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
-  padding: 9px 10px; border: 1px solid var(--chat-line); border-radius: 10px;
-  background: var(--chat-soft); color: var(--chat-ink); cursor: pointer; transition: border-color .15s, background .15s;
-}
-#waifu-chat .chat-settings-preset:hover { border-color: var(--chat-accent); }
-#waifu-chat .chat-settings-preset.is-active {
-  border-color: var(--chat-accent); background: var(--chat-accent-soft);
-}
-#waifu-chat .chat-settings-preset-title { font-size: 12.5px; font-weight: 700; }
-#waifu-chat .chat-settings-preset-desc { font-size: 11px; color: var(--chat-muted); line-height: 1.38; }
-#waifu-chat .chat-settings-session-grants {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 7px 10px; border-radius: 9px; font-size: 12px;
-  background: var(--chat-accent-soft); color: var(--chat-ink); border: 1px solid var(--chat-line);
-}
-#waifu-chat .chat-settings-link-btn,
-#waifu-chat .chat-settings-reset-btn {
-  cursor: pointer; border: 1px solid var(--chat-line); border-radius: 7px;
-  padding: 4px 8px; font-size: 11.5px; background: var(--chat-paper); color: var(--chat-accent); flex: none;
-}
-#waifu-chat .chat-settings-reset-btn { margin-top: 8px; align-self: flex-start; }
-#waifu-chat .chat-settings-overrides {
-  border: 1px solid var(--chat-line); border-radius: 10px; padding: 8px 10px; background: var(--chat-soft);
-}
-#waifu-chat .chat-settings-overrides > summary {
-  cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--chat-ink); user-select: none;
-}
-#waifu-chat .chat-settings-group-title {
-  margin: 10px 0 4px; font-size: 11px; font-weight: 700; color: var(--chat-muted);
-}
-#waifu-chat .chat-settings-tool-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 7px 0; border-top: 1px solid var(--chat-line);
-}
-#waifu-chat .chat-settings-tool-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-#waifu-chat .chat-settings-tool-label { font-size: 12.5px; font-weight: 600; color: var(--chat-ink); }
-#waifu-chat .chat-settings-tool-desc { font-size: 11px; color: var(--chat-muted); line-height: 1.35; }
-#waifu-chat .chat-settings-select {
-  flex: none; border: 1px solid var(--chat-line); border-radius: 7px;
-  padding: 4px 7px; font-size: 11.5px; background: var(--chat-paper); color: var(--chat-ink); cursor: pointer;
-}
-#waifu-chat .chat-settings-lock-badge {
-  flex: none; font-size: 11px; font-weight: 600; padding: 3px 7px; border-radius: 999px;
-  background: color-mix(in srgb, var(--chat-danger) 12%, transparent); color: var(--chat-danger);
-}
-#waifu-chat .chat-settings-empty { margin: 2px 0 0; font-size: 12px; color: var(--chat-muted); }
+#waifu-chat .chat-task-panel[hidden] { display: none; }
 #waifu-chat .chat-nav-btn.session-allow {
   background: var(--chat-accent-soft); color: var(--chat-accent); border: 1px solid var(--chat-accent);
 }
 #waifu-chat .chat-nav-btn.session-allow:hover { filter: brightness(0.96); }
 #waifu-chat[data-hide-citations='true'] .chat-citations { display: none !important; }
+
+/* VS Code-style floating, draggable, resizable Settings window (mounted on document.body). */
+.vsc-settings-backdrop[hidden] { display: none !important; }
+.vsc-settings-backdrop {
+  --vsc-bg: #ffffff;
+  --vsc-chrome: #fff6fa;
+  --vsc-sidebar: #fcf8fb;
+  --vsc-surface: #fdf7fa;
+  --vsc-ink: #2b2233;
+  --vsc-muted: #6c5b78;
+  --vsc-line: rgba(214, 152, 186, 0.34);
+  --vsc-border: rgba(236, 114, 177, 0.52);
+  --vsc-accent: #e13b7c;
+  --vsc-accent-soft: rgba(225, 59, 124, 0.10);
+  --vsc-danger: #d1385b;
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  background: rgba(20, 12, 28, 0.28);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.vsc-settings-backdrop.is-dark {
+  --vsc-bg: #171522;
+  --vsc-chrome: #1f1a2d;
+  --vsc-sidebar: #1b1727;
+  --vsc-surface: #221d31;
+  --vsc-ink: #f1ecf7;
+  --vsc-muted: #a699b8;
+  --vsc-line: rgba(180, 146, 206, 0.22);
+  --vsc-border: rgba(236, 114, 177, 0.44);
+  --vsc-accent: #f472b6;
+  --vsc-accent-soft: rgba(244, 114, 182, 0.16);
+  --vsc-danger: #fb7185;
+  background: rgba(6, 5, 12, 0.55);
+}
+.vsc-settings-window {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  background: var(--vsc-bg);
+  color: var(--vsc-ink);
+  border: 1px solid var(--vsc-border);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(18, 10, 28, 0.28);
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.vsc-settings-window.is-maximized {
+  inset: 14px !important;
+  width: auto !important;
+  height: auto !important;
+}
+.vsc-settings-window.is-dragging { user-select: none; }
+.vsc-settings-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 10px 0 14px;
+  background: var(--vsc-chrome);
+  border-bottom: 1px solid var(--vsc-line);
+  cursor: move;
+  user-select: none;
+  flex: none;
+}
+.vsc-settings-title-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--vsc-ink);
+}
+.vsc-settings-title-left svg { color: var(--vsc-accent); flex: none; }
+.vsc-settings-status { font-size: 11.5px; color: var(--vsc-muted); margin-left: 6px; }
+.vsc-settings-status[data-tone='ok'] { color: #16a34a; }
+.vsc-settings-status[data-tone='error'] { color: var(--vsc-danger); }
+.vsc-settings-win-controls { display: inline-flex; align-items: center; gap: 4px; }
+.vsc-win-btn {
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: var(--vsc-muted); cursor: pointer;
+}
+.vsc-win-btn:hover { background: var(--vsc-accent-soft); color: var(--vsc-ink); }
+.vsc-win-btn.is-close:hover { background: var(--vsc-danger); color: #ffffff; }
+.vsc-settings-search-row {
+  padding: 12px 18px 10px;
+  background: var(--vsc-bg);
+  border-bottom: 1px solid var(--vsc-line);
+  flex: none;
+}
+.vsc-settings-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.vsc-settings-search {
+  width: 100%;
+  height: 34px;
+  padding: 0 88px 0 12px;
+  border: 1.5px solid var(--vsc-border);
+  border-radius: 7px;
+  background: var(--vsc-bg);
+  color: var(--vsc-ink);
+  font-size: 13px;
+  outline: none;
+  box-sizing: border-box;
+}
+.vsc-settings-search:focus {
+  border-color: var(--vsc-accent);
+  box-shadow: 0 0 0 2px var(--vsc-accent-soft);
+}
+.vsc-settings-match-count {
+  position: absolute;
+  right: 12px;
+  font-size: 11.5px;
+  color: var(--vsc-muted);
+  pointer-events: none;
+}
+.vsc-settings-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.vsc-settings-nav {
+  width: 184px;
+  flex: none;
+  overflow-y: auto;
+  padding: 12px 8px;
+  background: var(--vsc-sidebar);
+  border-right: 1px solid var(--vsc-line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vsc-nav-item {
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  border: 0;
+  border-left: 2.5px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--vsc-muted);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.vsc-nav-item:hover { background: var(--vsc-accent-soft); color: var(--vsc-ink); }
+.vsc-nav-item.is-active {
+  background: var(--vsc-accent-soft);
+  color: var(--vsc-ink);
+  font-weight: 600;
+  border-left-color: var(--vsc-accent);
+}
+.vsc-settings-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 16px 26px 32px;
+}
+.vsc-section { margin-bottom: 26px; }
+.vsc-section > h2 {
+  margin: 0 0 12px;
+  padding-bottom: 6px;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--vsc-ink);
+  border-bottom: 1px solid var(--vsc-line);
+}
+.vsc-setting-item {
+  padding: 11px 14px 12px 14px;
+  margin-bottom: 6px;
+  border-left: 2.5px solid transparent;
+  border-radius: 6px;
+  transition: border-color .14s, background .14s;
+}
+.vsc-setting-item:hover,
+.vsc-setting-item:focus-within {
+  border-left-color: var(--vsc-accent);
+  background: var(--vsc-surface);
+}
+.vsc-setting-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 13.5px;
+  margin-bottom: 5px;
+}
+.vsc-setting-cat { color: var(--vsc-muted); font-weight: 500; }
+.vsc-setting-code {
+  margin-left: 6px;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--vsc-accent-soft);
+  color: var(--vsc-accent);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.vsc-setting-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--vsc-muted);
+  line-height: 1.55;
+}
+.vsc-setting-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+.vsc-setting-check-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--vsc-accent);
+  flex: none;
+  cursor: pointer;
+}
+.vsc-setting-control { margin-top: 8px; }
+.vsc-select {
+  min-width: 240px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--vsc-border);
+  border-radius: 6px;
+  background: var(--vsc-bg);
+  color: var(--vsc-ink);
+  font-size: 12.5px;
+  cursor: pointer;
+  outline: none;
+}
+.vsc-select:focus {
+  border-color: var(--vsc-accent);
+  box-shadow: 0 0 0 2px var(--vsc-accent-soft);
+}
+.vsc-preset-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.vsc-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  padding: 10px 12px;
+  border: 1px solid var(--vsc-line);
+  border-radius: 8px;
+  background: var(--vsc-bg);
+  color: var(--vsc-ink);
+  cursor: pointer;
+  transition: border-color .14s, background .14s;
+}
+.vsc-preset-card:hover { border-color: var(--vsc-accent); }
+.vsc-preset-card.is-active {
+  border-color: var(--vsc-accent);
+  background: var(--vsc-accent-soft);
+}
+.vsc-preset-title { font-size: 13px; font-weight: 700; }
+.vsc-preset-desc { font-size: 11.5px; color: var(--vsc-muted); line-height: 1.45; }
+.vsc-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.vsc-accent-btn {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--vsc-accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.vsc-accent-btn:hover { filter: brightness(1.06); }
+.vsc-ghost-btn {
+  padding: 5px 11px;
+  border: 1px solid var(--vsc-border);
+  border-radius: 6px;
+  background: var(--vsc-bg);
+  color: var(--vsc-accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+.vsc-ghost-btn:hover { background: var(--vsc-accent-soft); }
+.vsc-lock-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vsc-danger) 12%, transparent);
+  color: var(--vsc-danger);
+}
+.vsc-setting-empty { font-size: 13px; color: var(--vsc-muted); padding: 8px 4px; }
+
+/* 8-direction resize handles */
+.vsc-resize-handle { position: absolute; z-index: 4; }
+.vsc-resize-handle.is-n { top: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.vsc-resize-handle.is-s { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.vsc-resize-handle.is-e { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.vsc-resize-handle.is-w { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.vsc-resize-handle.is-ne { top: -3px; right: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
+.vsc-resize-handle.is-nw { top: -3px; left: -3px; width: 12px; height: 12px; cursor: nwse-resize; }
+.vsc-resize-handle.is-se {
+  bottom: -2px; right: -2px; width: 14px; height: 14px; cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 52%, var(--vsc-border) 52%, var(--vsc-border) 66%, transparent 66%, transparent 76%, var(--vsc-border) 76%);
+  border-bottom-right-radius: 10px;
+}
+.vsc-resize-handle.is-sw { bottom: -3px; left: -3px; width: 12px; height: 12px; cursor: nesw-resize; }
+
+@media (max-width: 680px) {
+  .vsc-settings-window {
+    inset: 10px !important;
+    width: auto !important;
+    height: auto !important;
+  }
+  .vsc-settings-nav { display: none; }
+  .vsc-preset-grid { grid-template-columns: 1fr; }
+  .vsc-settings-content { padding: 14px 16px 24px; }
+}
 #waifu-chat .chat-task-panel > header { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--chat-line); }
 #waifu-chat .chat-task-panel button { cursor: pointer; border: 1px solid var(--chat-line); border-radius: 8px; padding: 5px 9px; background: var(--chat-soft); color: var(--chat-ink); }
 #waifu-chat .chat-task-list { overflow: auto; min-height: 0; scrollbar-gutter: stable; padding: 8px 12px 16px; }

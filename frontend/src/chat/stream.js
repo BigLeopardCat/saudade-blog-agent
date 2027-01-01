@@ -563,6 +563,7 @@ import { createSettingsPanel } from './settings-panel.js';
                         div.dataset.approvalAnchor = '1';
                         div.classList.add('chat-approval-anchor');
                         delete ctx.state.live[roundId];
+                        broadcast({ t: 'done', id: roundId, fullText: '', time: Date.now(), process: [], roundId });
                     }
                     else {
                         console.warn('[agent-chat] 空回复，跳过历史保存');

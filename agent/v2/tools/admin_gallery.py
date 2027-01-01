@@ -107,8 +107,10 @@ def _format_gallery_snapshot(data: dict[str, Any]) -> str:
     if data.get("next_cursor"):
         lines.append(f"\n（还有更多图片，下页游标 before={data['next_cursor']}）")
     lines.append(
-        "\n提示：向用户展示图片时请保留完整原始 URL，写成 Markdown 图片 `![标题](完整URL)` "
-        "并附可点击链接 `[查看原图](完整URL)`，勿去掉域名前缀、勿用反引号包裹 URL。"
+        "\n提示：向用户展示图片时，URL 必须**逐字原样照抄**上方 `URL:` 字段"
+        "（例如 `/api/public/media/...` 或完整的 `https://...`），写成 Markdown 图片 "
+        "`![标题](原样URL)` 并附 `[查看原图](原样URL)`；"
+        "严禁自行给 `/api/public/media/...` 拼接外部图床域名，也不要用反引号包裹 URL。"
     )
     return "\n".join(lines)
 
