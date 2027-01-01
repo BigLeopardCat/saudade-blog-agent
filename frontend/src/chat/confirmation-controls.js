@@ -108,6 +108,9 @@ export function bindConfirmationControls(ctx, approval, sendMessage, resizeInput
         if (ask.replay_safe === true || ask.v2)
             saveAsk(ask);
         if (ask.v2) {
+            if (value === 'yes_session' && Array.isArray(ask.relaxable_tools) && ask.relaxable_tools.length) {
+                ctx.settings?.grantSessionAllow?.(ask.convId ?? ctx.state.conv, ask.relaxable_tools);
+            }
             sendMessage({
                 silent: true,
                 approvalDecision: 'approve',

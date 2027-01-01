@@ -10,6 +10,7 @@ import { createRecovery } from './recovery.js';
 import { createCommandDispatcher } from './commands.js';
 import { readPageExcerpt } from './support-feedback.js';
 import { bindConfirmationControls } from './confirmation-controls.js';
+import { createSettingsPanel } from './settings-panel.js';
 (function (g) {
     'use strict';
     g.__waifuStream = function (ctx, engine) {
@@ -40,6 +41,9 @@ import { bindConfirmationControls } from './confirmation-controls.js';
         const scrollToBottom = engine.scrollToBottom;
         const broadcast = engine.broadcast;
         const approval = g.__waifuApproval(ctx, engine);
+        if (typeof approval?.handleBroadcast === 'function') {
+            ctx.state.approvalBroadcast = approval.handleBroadcast;
+        }
         const { reportConfirm, reportAskStage, saveAsk, dropAsk, askSettle, askExpire, askRollback, askUnknown, hideAsk, revealAskOther, setAskQuestion, syncAsk, restoreAsk } = approval;
         const pullHistory = engine.pullHistory;
         const saveHistory = engine.saveHistory;
@@ -210,6 +214,9 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                         const createUrl = useRunResume
                             ? '/api/v1/chat/runs/' + encodeURIComponent(opts.confirmAsk.run_id) + '/resume'
                             : '/api/v1/chat/runs';
+                        const sessionAllow = !useRunResume
+                            ? (ctx.settings?.getSessionAllow?.(roundConvId) || [])
+                            : [];
                         const createPayload = useRunResume
                             ? {
                                 proposal_id: opts.confirmAsk.proposal_id,
@@ -229,6 +236,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                     dark_mode: (window.__darkMode ? 'on' : 'off'),
                                 },
                                 ...(imgs.length ? { images: imgs } : {}),
+                                ...(sessionAllow.length ? { session_allow: sessionAllow } : {}),
                             };
                         const createResp = await fetch(createUrl, {
                             method: 'POST',
@@ -310,9 +318,30 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             goneErr.skipFailedPersist = true;
                             throw goneErr;
                         }
+                        if (useRunResume && resp.status === 409) {
+                            // Already resolved in another tab or expired: settle stale card locally,
+                            // never broadcast an error bubble to tabs that already succeeded.
+                            ctx.state.confirmRound = null;
+                            if (ctx.state.pendingAsk?.id === opts.confirmAsk?.id) ctx.state.pendingAsk = null;
+                            askSettle('此操作已在其他窗口处理完成，请查看后续结果。', 'settled', 'closed', opts.confirmAsk, { broadcast: false });
+                            reply.typingEl?.remove();
+                            div?.remove();
+                            delete ctx.state.live[roundId];
+                            setTimeout(pullHistory, 0);
+                            return false;
+                        }
+                        if (useRunResume && resp.status === 429) {
+                            // Rate-limited before execution: roll card back cleanly without polluting sibling tabs.
+                            ctx.state.confirmRound = null;
+                            reply.typingEl?.remove();
+                            div?.remove();
+                            delete ctx.state.live[roundId];
+                            opts.onDropped?.('请求过于频繁，请稍后再点一次');
+                            return false;
+                        }
                         if (resp.status === 409 && errCode === 'confirm_already_used') {
                             ctx.state.confirmRound = null;
-                            askSettle('这张卡片已经用过一次了（同一张只兑现一次），这次没有重复执行', undefined, 'used');
+                            askSettle('这张卡片已经用过一次了（同一张只兑现一次），这次没有重复执行', undefined, 'used', opts.confirmAsk, { broadcast: false });
                             const usedErr = new Error('这张确认卡片已经用过一次了，这次没有重复执行');
                             usedErr.userText = '这张确认卡片已经用过一次了（同一张只兑现一次），这次没有重复执行。';
                             throw usedErr;
@@ -388,17 +417,24 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                                         });
                                     }
                                 });
+                                const relaxableTools = Array.isArray(data.relaxable_tools)
+                                    ? data.relaxable_tools.filter(t => typeof t === 'string' && t)
+                                    : [];
+                                const allRelaxable = Boolean(data.all_relaxable && relaxableTools.length);
                                 const askCard = {
                                     id: 'v2-' + (data.proposal_id || items[0]?.call_id || roundId),
                                     token: data.proposal_id || ('hitl-v2-' + roundId),
                                     v2: true,
                                     run_id: roundState.runId || '',
                                     proposal_id: data.proposal_id || '',
+                                    tools: Array.isArray(data.tools) ? data.tools : [],
+                                    relaxable_tools: relaxableTools,
                                     anchor_id: div?.dataset.mid || roundId,
                                     anchor_turn_id: roundState.turnId,
                                     q: data.title || '以下高风险操作需要你确认后才执行：',
                                     opts: [
                                         { value: 'yes', label: '确认执行' },
+                                        ...(allRelaxable ? [{ value: 'yes_session', label: '确认且本会话免问' }] : []),
                                         { value: 'no', label: '取消操作' },
                                     ],
                                     details: { fields },
@@ -595,7 +631,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             };
                             if (failMeta.traceId && div) div.dataset.traceId = failMeta.traceId;
                             renderFailed(contentSpan, errMsg, reply.text, failMeta);
-                            broadcast({ t: 'error', msg: errMsg, roundId });
+                            if (!silent) broadcast({ t: 'error', msg: errMsg, roundId, silent: false });
                             preservePartialReply(ctx, engine, roundId, reply, div);
                             try {
                                 execAgentCommands(programCmds, null);
@@ -626,7 +662,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                             ctx.state.confirmRound.failed = '本轮以网络错误收尾';
                         }
                         renderFailed(contentSpan, errMsg, reply.text, failMeta);
-                        broadcast({ t: 'error', msg: errMsg, roundId });
+                        if (!silent) broadcast({ t: 'error', msg: errMsg, roundId, silent: false });
                         preservePartialReply(ctx, engine, roundId, reply, div);
                         try {
                             execAgentCommands(programCmds, null);
@@ -744,6 +780,7 @@ import { bindConfirmationControls } from './confirmation-controls.js';
                 }) : null;
             bindToolbar(ctx, engine);
             bindPanelGeometry(chatPanel);
+            createSettingsPanel(ctx, engine);
             sendBtn.addEventListener('click', () => {
                 if (ctx.state.isSending) {
                     if (ctx.state.steeringReady && input.value.trim() && !ctx.state.stoppedByUser)

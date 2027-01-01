@@ -38,7 +38,13 @@ from agent.v2.middleware import (
     mask_tool_content,
     strip_stale_inline_images,
 )
-from agent.v2.policy import build_proposal, classify_risk
+from agent.v2.policy import (
+    ApprovalPolicy,
+    build_proposal,
+    classify_risk,
+    is_immutable_confirm_tool,
+    requires_confirmation,
+)
 from agent.v2.prompt import build_system_prompt
 from agent.v2.registry import ToolRegistry
 from agent.v2.state import RiskTier, Role, RunContext
@@ -276,6 +282,32 @@ def build_hitl_resume_command(
     return Command(resume={"decisions": decisions})
 
 
+def _make_approval_predicate(tool_name: str, *, strict_mode: bool) -> Any:
+    """Build a runtime `when` predicate evaluating per-run `RunContext.approval_policy`."""
+
+    def _should_confirm(req: Any) -> bool:
+        runtime_obj = getattr(req, "runtime", None)
+        ctx = getattr(runtime_obj, "context", None)
+        raw_policy = getattr(ctx, "approval_policy", None)
+        policy = (
+            raw_policy
+            if isinstance(raw_policy, ApprovalPolicy)
+            else ApprovalPolicy.from_mapping(raw_policy)
+            if isinstance(raw_policy, dict)
+            else None
+        )
+        tool_call = getattr(req, "tool_call", None)
+        args = tool_call.get("args") if isinstance(tool_call, dict) else None
+        return requires_confirmation(
+            tool_name,
+            args=args if isinstance(args, dict) else None,
+            policy=policy,
+            strict_mode=strict_mode,
+        )
+
+    return _should_confirm
+
+
 def _resolve_interrupt_map(
     tools: Sequence[BaseTool],
     role: Role,
@@ -283,13 +315,25 @@ def _resolve_interrupt_map(
     strict_approval: bool,
     registry: ToolRegistry | None,
 ) -> dict[str, bool | InterruptOnConfig]:
-    if registry is not None:
-        return dict(registry.interrupt_map(role, strict_mode=strict_approval))
     interrupt_on: dict[str, bool | InterruptOnConfig] = {}
     for tool in tools:
-        tier = classify_risk(tool.name, strict_mode=strict_approval)
-        if tier is RiskTier.TIER_2_HIGH_WRITE:
+        spec = registry.spec_for(tool.name) if registry is not None else None
+        if spec is not None and role not in spec.roles:
+            continue
+        base_tier = (
+            spec.risk
+            if spec is not None
+            else classify_risk(tool.name, strict_mode=False)
+        )
+        if base_tier is RiskTier.TIER_0_READ:
+            continue
+        if is_immutable_confirm_tool(tool.name):
             interrupt_on[tool.name] = True
+            continue
+        interrupt_on[tool.name] = InterruptOnConfig(
+            allowed_decisions=["approve", "edit", "reject"],
+            when=_make_approval_predicate(tool.name, strict_mode=strict_approval),
+        )
     return interrupt_on
 
 

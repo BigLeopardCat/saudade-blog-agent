@@ -16,9 +16,33 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from agent.v2.state import RiskTier
+
+ApprovalPreset = Literal["strict", "balanced", "trust"]
+ApprovalOverride = Literal["ask", "auto"]
+
+VALID_APPROVAL_PRESETS: frozenset[str] = frozenset({"strict", "balanced", "trust"})
+
+# Server-side immutable safety floor: these tools ALWAYS require explicit human confirmation
+# and can NEVER be downgraded to auto-approve by user settings or session grants.
+IMMUTABLE_CONFIRM_TOOLS: frozenset[str] = frozenset({
+    "admin_delete_records",
+    "admin_sanction_account",
+    "admin_publish_announcement",
+    "generate_image",
+    "iot_send_command",
+})
+
+# Tier 2 tools that are safe to relax when the user explicitly opts into `trust` preset,
+# a per-tool `auto` override, or a single-session grant (e.g. multi-page inbox cleanup).
+RELAXABLE_TIER2_TOOLS: frozenset[str] = frozenset({
+    "my_delete_notifications",
+    "my_delete_messages",
+    "cancel_schedule",
+    "admin_reply_comment",
+})
 
 # Static baseline tier for every built-in v2 tool.
 # Unknown tools fail closed to TIER_2_HIGH_WRITE so newly added write tools
@@ -116,6 +140,120 @@ _READ_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
 }
 
 
+def is_immutable_confirm_tool(tool_name: str) -> bool:
+    """Return True if a tool is locked to always-confirm (immutable floor or unknown tool)."""
+    if tool_name in IMMUTABLE_CONFIRM_TOOLS:
+        return True
+    return tool_name not in TOOL_BASE_TIER
+
+
+def is_relaxable_tool(tool_name: str) -> bool:
+    """Return True if a known write tool may be relaxed to auto-approve by user policy."""
+    base = TOOL_BASE_TIER.get(tool_name)
+    if base is None or base is RiskTier.TIER_0_READ:
+        return False
+    return tool_name not in IMMUTABLE_CONFIRM_TOOLS
+
+
+@dataclass(frozen=True)
+class ApprovalPolicy:
+    """Server-validated per-run HITL approval policy (preset, overrides, session allow)."""
+
+    preset: ApprovalPreset = "balanced"
+    overrides: tuple[tuple[str, ApprovalOverride], ...] = ()
+    session_allow: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any] | None) -> ApprovalPolicy:
+        """Parse and fail-closed clamp an untrusted/persisted policy payload."""
+        if not isinstance(raw, Mapping):
+            return cls()
+        raw_preset = str(raw.get("preset") or "balanced").strip().lower()
+        preset: ApprovalPreset = (
+            raw_preset  # type: ignore[assignment]
+            if raw_preset in VALID_APPROVAL_PRESETS
+            else "balanced"
+        )
+        overrides_map: dict[str, ApprovalOverride] = {}
+        raw_overrides = raw.get("overrides")
+        if isinstance(raw_overrides, Mapping):
+            for k, v in raw_overrides.items():
+                tool = str(k).strip()
+                mode = str(v).strip().lower()
+                if tool not in TOOL_BASE_TIER or TOOL_BASE_TIER[tool] is RiskTier.TIER_0_READ:
+                    continue
+                if mode == "ask":
+                    overrides_map[tool] = "ask"
+                elif mode == "auto" and not is_immutable_confirm_tool(tool):
+                    overrides_map[tool] = "auto"
+        session_set: set[str] = set()
+        raw_session = raw.get("session_allow")
+        if isinstance(raw_session, (list, tuple, set, frozenset)):
+            for item in raw_session:
+                tool = str(item).strip()
+                if is_relaxable_tool(tool):
+                    session_set.add(tool)
+        return cls(
+            preset=preset,
+            overrides=tuple(sorted(overrides_map.items())),
+            session_allow=frozenset(session_set),
+        )
+
+    def override_for(self, tool_name: str) -> ApprovalOverride | None:
+        for name, mode in self.overrides:
+            if name == tool_name:
+                return mode
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "preset": self.preset,
+            "overrides": dict(self.overrides),
+            "session_allow": sorted(self.session_allow),
+        }
+
+
+def requires_confirmation(
+    tool_name: str,
+    args: Mapping[str, Any] | None = None,
+    *,
+    policy: ApprovalPolicy | None = None,
+    strict_mode: bool = False,
+) -> bool:
+    """Evaluate whether a tool call requires human confirmation under `policy`.
+
+    Enforces fail-closed precedence:
+    1. Tier 0 reads & read-only sub-actions never interrupt.
+    2. Unknown tools and `IMMUTABLE_CONFIRM_TOOLS` always interrupt (cannot be relaxed).
+    3. Validated `session_allow` auto-approves relaxable tools for the current session.
+    4. Per-tool `overrides` (`ask` / `auto`) override the preset for relaxable tools.
+    5. Preset fallback: `strict` (or `strict_mode`) interrupts all writes; `balanced`
+       interrupts Tier 2 only; `trust` auto-approves all non-immutable known tools.
+    """
+    base = TOOL_BASE_TIER.get(tool_name)
+    if base is RiskTier.TIER_0_READ:
+        return False
+    params = args or {}
+    action = str(params.get("action") or "").strip().lower()
+    if base is not None and action in _READ_ONLY_SUBACTIONS.get(tool_name, frozenset()):
+        return False
+    if is_immutable_confirm_tool(tool_name):
+        return True
+    effective = policy if policy is not None else ApprovalPolicy()
+    if tool_name in effective.session_allow:
+        return False
+    override = effective.override_for(tool_name)
+    if override == "ask":
+        return True
+    if override == "auto":
+        return False
+    if strict_mode or effective.preset == "strict":
+        return True
+    if effective.preset == "trust":
+        return False
+    return base is RiskTier.TIER_2_HIGH_WRITE
+
+
 def classify_risk(
     tool_name: str,
     args: Mapping[str, Any] | None = None,
@@ -167,11 +305,16 @@ class ApprovalProposal:
     proposal_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        tool_names = list(dict.fromkeys(item.tool for item in self.items if item.tool))
+        relaxable = [t for t in tool_names if is_relaxable_tool(t)]
         return {
             "kind": "hitl_approval",
             "proposal_id": self.proposal_id,
             "title": self.title,
             "items": [item.to_dict() for item in self.items],
+            "tools": tool_names,
+            "relaxable_tools": relaxable,
+            "all_relaxable": bool(tool_names) and len(relaxable) == len(tool_names),
         }
 
 

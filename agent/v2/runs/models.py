@@ -117,6 +117,7 @@ class CreateRunRequest(BaseModel):
     images: list[str] | None = None
     client_turn_id: str | None = Field(default=None, max_length=64)
     multitask_strategy: MultitaskStrategy = MultitaskStrategy.REJECT
+    approval_policy: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _require_text_or_images(self) -> CreateRunRequest:

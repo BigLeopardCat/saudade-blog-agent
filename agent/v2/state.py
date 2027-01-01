@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from langchain_core.messages import AnyMessage
@@ -14,6 +14,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import add_messages
 from langgraph.runtime import get_runtime
 from typing_extensions import TypedDict
+
+if TYPE_CHECKING:
+    from agent.v2.policy import ApprovalPolicy
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -104,6 +107,7 @@ class RunContext:
     admin_memories: tuple[str, ...] = ()
     escalation_receipts: tuple[str, ...] = ()
     injected_escalation_ids: tuple[int, ...] = ()
+    approval_policy: ApprovalPolicy | None = None
     now: datetime | None = None
 
     @classmethod
@@ -118,6 +122,7 @@ class RunContext:
         admin_memories: tuple[str, ...] = (),
         escalation_receipts: tuple[str, ...] = (),
         injected_escalation_ids: tuple[int, ...] = (),
+        approval_policy: ApprovalPolicy | None = None,
         now: datetime | None = None,
     ) -> RunContext:
         return cls(
@@ -132,6 +137,7 @@ class RunContext:
             admin_memories=admin_memories,
             escalation_receipts=escalation_receipts,
             injected_escalation_ids=injected_escalation_ids,
+            approval_policy=approval_policy,
             now=now if now is not None else datetime.now(_SHANGHAI),
         )
 

@@ -11,7 +11,13 @@ from typing import Any
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from agent.v2.policy import ApprovalItem, ApprovalProposal, compute_proposal_id
+from agent.v2.policy import (
+    ApprovalItem,
+    ApprovalPolicy,
+    ApprovalProposal,
+    compute_proposal_id,
+    requires_confirmation,
+)
 from agent.v2.state import RiskTier, Role
 
 
@@ -121,14 +127,22 @@ class ToolRegistry:
             return RiskTier.TIER_2_HIGH_WRITE
         return spec.risk
 
-    def interrupt_map(self, role: Role, *, strict_mode: bool = False) -> dict[str, bool]:
-        """Build `interrupt_on` mapping directly consumable by `HumanInTheLoopMiddleware`."""
+    def interrupt_map(
+        self,
+        role: Role,
+        *,
+        strict_mode: bool = False,
+        policy: ApprovalPolicy | None = None,
+    ) -> dict[str, bool]:
+        """Build effective `interrupt_on` mapping for a role under `policy`."""
         result: dict[str, bool] = {}
         for spec in self._specs:
-            if role not in spec.roles:
+            if role not in spec.roles or spec.risk is RiskTier.TIER_0_READ:
                 continue
-            tier = self.risk_for(spec.name, strict_mode=strict_mode)
-            if tier is RiskTier.TIER_2_HIGH_WRITE:
+            if policy is None:
+                if self.risk_for(spec.name, strict_mode=strict_mode) is RiskTier.TIER_2_HIGH_WRITE:
+                    result[spec.name] = True
+            elif requires_confirmation(spec.name, policy=policy, strict_mode=strict_mode):
                 result[spec.name] = True
         return result
 

@@ -40,7 +40,41 @@
       } catch (e) { return ''; }
     };
     let currentAsk = null, restoring = null, revision = 0;
+    const lastV2CheckAt = Object.create(null);
+    const V2_CHECK_COOLDOWN_MS = 1500;
     const owners = new Map();
+    const serializeAsk = (ask) => {
+      if (!ask) return null;
+      return {
+        id: ask.id,
+        token: ask.token,
+        task_id: ask.task_id,
+        q: ask.q,
+        exp: ask.exp,
+        v2: !!ask.v2,
+        opts: Array.isArray(ask.opts) ? ask.opts : undefined,
+        run_id: ask.run_id || '',
+        proposal_id: ask.proposal_id || '',
+        tools: Array.isArray(ask.tools) ? ask.tools : undefined,
+        relaxable_tools: Array.isArray(ask.relaxable_tools) ? ask.relaxable_tools : undefined,
+        notices: ask.notices,
+        details: ask.details,
+        image_review: ask.image_review,
+        cover_review: ask.cover_review,
+        article_ids_to_refresh: ask.article_ids_to_refresh,
+        selected: Array.isArray(ask.selected) ? ask.selected : undefined,
+        anchor_id: ask.anchor_id,
+        anchor_turn_id: ask.anchor_turn_id,
+        replay_safe: ask.replay_safe,
+      };
+    };
+    const broadcastAsk = (payload) => {
+      try {
+        if (typeof engine.broadcast === 'function') {
+          engine.broadcast(Object.assign({}, payload, { from: engine.windowId }));
+        }
+      } catch (_) {}
+    };
     try { for (const key of Object.keys(localStorage))
       if (key.startsWith('chat_ask_')) localStorage.removeItem(key); } catch (_) {}
     const actor = () => {
@@ -70,6 +104,8 @@
         opts: Array.isArray(ask.opts) ? ask.opts : old?.opts,
         run_id: ask.run_id || old?.run_id || '',
         proposal_id: ask.proposal_id || old?.proposal_id || '',
+        tools: Array.isArray(ask.tools) ? ask.tools : old?.tools,
+        relaxable_tools: Array.isArray(ask.relaxable_tools) ? ask.relaxable_tools : old?.relaxable_tools,
         notices: ask.notices,
         details: ask.details,
         image_review: ask.image_review,
@@ -153,8 +189,10 @@
       askOther.classList.remove('active');
       if (askOtherInput) askOtherInput.value = '';
     };
-    const askSettle = (note, state, result, ask = currentAsk) => {
+    const askSettle = (note, state, result, ask = currentAsk, opts = {}) => {
       if (!ask) return;
+      const shouldBroadcast = opts.broadcast !== false;
+      const shouldPersist = opts.persist !== false;
       revision++;
       const selected = askBox.dataset.askId === ask.id;
       if (selected) {
@@ -166,16 +204,27 @@
         askBox.dataset.askState = state || 'settled'; askBox.dataset.result = result || '';
       }
       if (result) reportAskStage('settle', { id: ask.id, result });
-      if ((state || 'settled') !== 'settled') return;
-      saveAsk(ask);
-      const view = read(ask.convId), row = view.records.find(item => item.id === ask.id);
-      if (row) { row.note = note; row.result = result; }
-      // Finishing an earlier approval must never consume its replacement card.
-      if (view.active === ask.id) view.active = null;
-      if (ctx.state.pendingAsk && ctx.state.pendingAsk.id !== ask.id)
-        view.active = ctx.state.pendingAsk.id;
-      write(ask.convId, view); renderRecord(ask, note);
+      if ((state || 'settled') !== 'settled') {
+        if (shouldBroadcast && state === 'pending') {
+          broadcastAsk({ t: 'ask_busy', askId: ask.id, note: note || '正在其他窗口处理中…', convId: ask.convId });
+        }
+        return;
+      }
+      if (shouldPersist) {
+        saveAsk(ask);
+        const view = read(ask.convId), row = view.records.find(item => item.id === ask.id);
+        if (row) { row.note = note; row.result = result; }
+        // Finishing an earlier approval must never consume its replacement card.
+        if (view.active === ask.id) view.active = null;
+        if (ctx.state.pendingAsk && ctx.state.pendingAsk.id !== ask.id)
+          view.active = ctx.state.pendingAsk.id;
+        write(ask.convId, view);
+      }
+      renderRecord(ask, note);
       if (selected) askBox.classList.remove('active');
+      if (shouldBroadcast) {
+        broadcastAsk({ t: 'ask_settle', askId: ask.id, note, result, convId: ask.convId });
+      }
     };
     let askTimer = null;
     const askExpire = () => {
@@ -197,14 +246,17 @@
       if (left <= 0) { askExpire(); return; }
       askTimer = setTimeout(askExpire, left);
     };
-    const askRollback = (ask, why) => {
+    const askRollback = (ask, why, opts = {}) => {
       if (!ask || !askBox || !askBox.classList.contains('active')) return;
       if (ask.convId !== ctx.state.conv || currentAsk?.id !== ask.id) return;
       ctx.state.pendingAsk = ask;
       reportAskStage('settle', { id: askIdOf(), result: 'rollback', why });
       askBox.dataset.askState = '';
-      syncAsk();
+      syncAsk({ persist: opts.persist !== false, broadcast: false });
       setAskQuestion(ask.q, '（上一次没发出去：' + why + '，可以再点一次）');
+      if (opts.broadcast !== false) {
+        broadcastAsk({ t: 'ask_rollback', askId: ask.id, ask: serializeAsk(ask), convId: ask.convId });
+      }
     };
     const askUnknown = (why, ask) => {
       if (!ask || ask.convId !== ctx.state.conv) return;
@@ -250,7 +302,9 @@
         askQuestion.appendChild(el);
       }
     };
-    const syncAsk = () => {
+    const syncAsk = (opts = {}) => {
+      const shouldPersist = opts.persist !== false;
+      const shouldBroadcast = opts.broadcast !== false;
       const ask = ctx.state.pendingAsk;
       if (!ask) return;
       if (!askBox) {
@@ -267,7 +321,7 @@
           && askBox.parentNode === messages
           && !!askBtns.querySelector('button[data-ask-value]')
           && positioned) {
-        saveAsk(ask);
+        if (shouldPersist) saveAsk(ask);
         askBtns.querySelectorAll('button[data-ask-value]').forEach(button => { button.disabled = busy || (askBox.dataset.imageDirty === 'true' && button.dataset.askValue !== 'no'); });
         askBtns.querySelectorAll('input[type="checkbox"]').forEach(input => { input.disabled = busy; });
         const submit = askBtns.querySelector('button[data-ask-submit]');
@@ -332,7 +386,7 @@
         b.type = 'button';
         b.disabled = busy;
         b.className = 'chat-nav-btn '
-                      + (op.value === 'no' ? 'no' : (op.value === 'other' ? 'other' : 'yes'));
+                      + (op.value === 'no' ? 'no' : (op.value === 'other' ? 'other' : (op.value === 'yes_session' ? 'session-allow' : 'yes')));
         ui.text(b, op.label || '确定');
         b.setAttribute('data-ask-value', op.value || 'yes');
         if (choices.length && op.value === 'yes') {submit = b; b.setAttribute('data-ask-submit', '');}
@@ -341,12 +395,15 @@
       if (updateSelection) updateSelection();
       if (anchor) messages.insertBefore(askBox, anchor.nextSibling);
       else messages.appendChild(askBox);
-      saveAsk(ask);
+      if (shouldPersist) saveAsk(ask);
       askBox.classList.add('active');
       delete askBox.dataset.result;
       askBox.dataset.askState = 'live';   // 可点（见 askSettle/askRollback 的状态语义）
       reportAskStage('card', { id: String(ask.id || '') });
       askArmTimer(ask);                   // 到期自动结算（帧里有 exp 才起，见 askArmTimer）
+      if (shouldBroadcast && ask.v2) {
+        broadcastAsk({ t: 'ask_show', ask: serializeAsk(ask), convId: ask.convId });
+      }
       scrollToBottom(messages, false, true);
     };
 
@@ -384,34 +441,127 @@
       syncAsk();
       return true;
     };
+    const handleBroadcast = (m) => {
+      if (!m || m.from === engine.windowId) return false;
+      if (m.t === 'ask_show' && m.ask && m.ask.id) {
+        const conv = ctx.state.conv;
+        if (m.convId !== undefined && m.convId !== null && conv !== null && String(m.convId) !== String(conv)) return true;
+        const row = read(conv).records.find(item => item.id === m.ask.id);
+        if (row?.result) return true;
+        if (ctx.state.pendingAsk?.id === m.ask.id && askBox?.classList.contains('active') && askBox.dataset.askState === 'live') {
+          return true;
+        }
+        revision++;
+        currentAsk = { ...m.ask, convId: conv };
+        ctx.state.pendingAsk = currentAsk;
+        syncAsk({ persist: false, broadcast: false });
+        return true;
+      }
+      if (m.t === 'ask_busy' && m.askId) {
+        const target = (currentAsk && currentAsk.id === m.askId) ? currentAsk
+          : (ctx.state.pendingAsk && ctx.state.pendingAsk.id === m.askId ? ctx.state.pendingAsk : null);
+        if (target) {
+          ctx.state.pendingAsk = null;
+          askSettle(m.note || '正在其他窗口处理中…', 'pending', 'remote_busy', target, { broadcast: false, persist: false });
+        }
+        return true;
+      }
+      if (m.t === 'ask_settle' && m.askId) {
+        const target = (currentAsk && currentAsk.id === m.askId) ? currentAsk
+          : (ctx.state.pendingAsk && ctx.state.pendingAsk.id === m.askId ? ctx.state.pendingAsk
+            : (askBox?.dataset.askId === m.askId ? { id: m.askId, convId: ctx.state.conv, q: '' } : null));
+        if (ctx.state.pendingAsk?.id === m.askId) ctx.state.pendingAsk = null;
+        if (target) {
+          askSettle(m.note || '此操作已在其他窗口处理完成，请查看后续结果。', 'settled', m.result || 'closed', target, { broadcast: false, persist: false });
+        } else if (askBox && askBox.dataset.askId === m.askId) {
+          askBox.classList.remove('active');
+        }
+        return true;
+      }
+      if (m.t === 'ask_rollback' && m.ask && m.ask.id) {
+        const conv = ctx.state.conv;
+        if (m.convId !== undefined && m.convId !== null && conv !== null && String(m.convId) !== String(conv)) return true;
+        currentAsk = { ...m.ask, convId: conv };
+        ctx.state.pendingAsk = currentAsk;
+        if (askBox) askBox.dataset.askState = '';
+        syncAsk({ persist: false, broadcast: false });
+        return true;
+      }
+      return false;
+    };
     const restoreAsk = async (force = false) => {
       restoreRecords();
       if (ctx.state.isSending || ctx.state.confirmRound || ctx.state.approvalBusy) return;
-      if (ctx.state.pendingAsk && !force) { syncAsk(); return; }
+      const conv = ctx.state.conv, owner = actor(), token = localStorage.getItem('tokenKey');
+      const view = read(conv);
+      const activeRow = view.active ? view.records.find(row => row.id === view.active) : null;
+      if (ctx.state.pendingAsk && !force) { syncAsk({ persist: false, broadcast: false }); return; }
+      // Fast local convergence: another tab already settled this v2 card in localStorage.
       if (ctx.state.pendingAsk?.v2) {
-        const v2Ask = ctx.state.pendingAsk;
-        const token = localStorage.getItem('tokenKey');
-        if (!v2Ask.run_id || !token) { syncAsk(); return; }
+        const localRec = view.records.find(row => row.id === ctx.state.pendingAsk.id);
+        if (localRec?.result && view.active !== ctx.state.pendingAsk.id) {
+          const settledAsk = { ...ctx.state.pendingAsk, convId: conv };
+          ctx.state.pendingAsk = null;
+          askSettle(localRec.note || '此操作已在其他窗口处理完成，请查看后续结果。', 'settled',
+                    localRec.result || 'closed', settledAsk, { broadcast: false, persist: false });
+          askBox.classList.remove('active');
+          return;
+        }
+      }
+      const v2Ask = ctx.state.pendingAsk?.v2
+        ? ctx.state.pendingAsk
+        : (activeRow?.v2 && !activeRow.result ? { ...activeRow, convId: conv } : null);
+      if (v2Ask) {
+        if (!v2Ask.run_id || !token) {
+          if (ctx.state.pendingAsk) syncAsk({ persist: false, broadcast: false });
+          return;
+        }
+        const v2Key = 'v2:' + v2Ask.run_id;
+        const now = Date.now();
+        if (restoring === v2Key || (now - (lastV2CheckAt[v2Ask.run_id] || 0)) < V2_CHECK_COOLDOWN_MS) {
+          if (!ctx.state.pendingAsk && activeRow?.v2) {
+            currentAsk = { ...v2Ask, convId: conv };
+            ctx.state.pendingAsk = currentAsk;
+            syncAsk({ persist: false, broadcast: false });
+          }
+          return;
+        }
+        restoring = v2Key;
+        lastV2CheckAt[v2Ask.run_id] = now;
         try {
           const runResp = await fetch(`/api/v1/chat/runs/${encodeURIComponent(v2Ask.run_id)}`, {
             headers: { Authorization: 'Bearer ' + token },
             signal: AbortSignal.timeout(8000),
           });
-          if (!runResp.ok) { syncAsk(); return; }
+          if (!runResp.ok) {
+            if (ctx.state.pendingAsk) syncAsk({ persist: false, broadcast: false });
+            return;
+          }
           const runBody = await runResp.json();
           const st = runBody?.status || runBody?.data?.status || '';
           if (st && st !== 'interrupted') {
-            askSettle('此操作已不再等待确认，请查看后续结果。', undefined,
-                      'closed', { ...v2Ask, convId: ctx.state.conv });
+            const shouldPersist = read(conv).active === v2Ask.id;
             ctx.state.pendingAsk = null;
+            askSettle('此操作已不再等待确认，请查看后续结果。', 'settled',
+                      'closed', { ...v2Ask, convId: conv }, { broadcast: false, persist: shouldPersist });
             askBox.classList.remove('active');
           } else {
-            syncAsk();
+            currentAsk = { ...v2Ask, convId: conv };
+            ctx.state.pendingAsk = currentAsk;
+            syncAsk({ persist: false, broadcast: false });
           }
-        } catch (_) { syncAsk(); }
+        } catch (_) {
+          if (ctx.state.pendingAsk) syncAsk({ persist: false, broadcast: false });
+        } finally {
+          if (restoring === v2Key) restoring = null;
+        }
         return;
       }
-      const conv = ctx.state.conv, owner = actor(), token = localStorage.getItem('tokenKey');
+      // Pure v2 conversation with no active confirmation: never hit retired legacy v1 endpoint.
+      if (!activeRow && view.records.some(row => row.v2)) {
+        if (askBox && askBox.classList.contains('active')) askBox.classList.remove('active');
+        return;
+      }
       if (!owner || !conv || restoring === owner + ':' + conv) return;
       const key = owner + ':' + conv, version = ++revision;
       restoring = key;
@@ -427,10 +577,10 @@
           if (body.confirmation.task_id !== body.task_id) return;
           receive(body.confirmation, conv, null, true); syncAsk();
         } else {
-          const view = read(conv), prior = ctx.state.pendingAsk
-            || view.records.find(row => row.id === view.active);
+          const latestView = read(conv), prior = ctx.state.pendingAsk
+            || latestView.records.find(row => row.id === latestView.active);
           if (prior) askSettle('此操作已不再等待确认，请查看后续结果。', undefined,
-                              'closed', { ...prior, convId: conv });
+                              'closed', { ...prior, convId: conv }, { broadcast: false });
           ctx.state.pendingAsk = null;
           askBox.classList.remove('active');
         }
@@ -445,7 +595,7 @@
       revision++; currentAsk = null; restoring = null; owners.clear();
       clearTimeout(askTimer); askTimer = null;
     });
-    return { reportConfirm, reportAskStage, saveAsk, dropAsk, askSettle, askExpire, askRollback, askUnknown, hideAsk, revealAskOther, setAskQuestion, syncAsk, restoreAsk, receive, replaceAsk,
+    return { reportConfirm, reportAskStage, saveAsk, dropAsk, askSettle, askExpire, askRollback, askUnknown, hideAsk, revealAskOther, setAskQuestion, syncAsk, restoreAsk, receive, replaceAsk, handleBroadcast,
       invalidate: () => { revision++; } };
   };
 })(typeof window !== 'undefined' ? window : globalThis);

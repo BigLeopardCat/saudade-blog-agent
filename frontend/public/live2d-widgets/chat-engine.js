@@ -87,7 +87,12 @@
       // Layout changes may follow the reader, but only incoming content marks unread.
       const scrollToBottom = (el, force, contentChanged = false) => {
         const intent = interaction;
+        const autoScrollEnabled = ctx.settings?.getPreferences?.()?.ui?.auto_scroll !== false;
         if (force) { userAtBottom = true; setUnread(false); }
+        else if (!autoScrollEnabled) {
+          if (contentChanged && !atBottom()) setUnread(true);
+          return;
+        }
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (force && intent !== interaction) return;
           if (!userAtBottom) {
@@ -509,6 +514,18 @@
             if (m.convId !== undefined && m.convId !== null && ctx.state.conv !== null
                 && m.convId !== ctx.state.conv) return;
             if (m.convId !== undefined && m.convId !== null && ctx.state.convNeedCreate) return;
+            if (m.t === 'ask_show' || m.t === 'ask_busy' || m.t === 'ask_settle' || m.t === 'ask_rollback') {
+              if (typeof ctx.state.approvalBroadcast === 'function') {
+                ctx.state.approvalBroadcast(m);
+              }
+              return;
+            }
+            if (m.t === 'prefs_sync' || m.t === 'session_allow_sync') {
+              if (typeof ctx.state.settingsBroadcast === 'function') {
+                ctx.state.settingsBroadcast(m);
+              }
+              return;
+            }
             if (m.t === 'sending') {
               if (m.from === windowId) return; // 回环跳过（同 user 帧）
               ctx.state.remoteRounds[m.roundId] = true;
@@ -543,6 +560,7 @@
               return;
             }
             if (!m.roundId) return;
+            if (m.t === 'error' && m.silent) return;
             const h = remoteLive(m.roundId);
             if (m.t === 'token') {
               if (h.finished) return;
@@ -602,6 +620,10 @@
               delete live[m.roundId];
               scrollToBottom(messages);
             } else if (m.t === 'error') {
+              if (m.silent) {
+                delete live[m.roundId];
+                return;
+              }
               h.finished = true;
               h.el.dataset.finished = '1';
               h.contentSpan.classList.remove('msg-streaming');

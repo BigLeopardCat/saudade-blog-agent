@@ -26,6 +26,7 @@ from agent.v2.graph import (
 )
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
 from agent.v2.middleware import build_stable_turn_message, turn_tool_dedup_scope
+from agent.v2.policy import ApprovalPolicy
 from agent.v2.runs.models import (
     ActiveRunConflictError,
     ActorKind,
@@ -470,12 +471,14 @@ class RunManager:
                     parts=parts,
                 )
             )
-        usage = {
+        usage: dict[str, Any] = {
             "input_tokens": trace.input_tokens,
             "output_tokens": trace.output_tokens,
             "cache_read_tokens": trace.cache_read_tokens,
             "rounds": trace.rounds,
         }
+        if isinstance(run.usage, dict) and "approval_policy" in run.usage:
+            usage["approval_policy"] = run.usage["approval_policy"]
         finished = utc_now_iso()
         if exec_state.interrupted and exec_state.proposal is not None:
             updated = await self.store.update_run(
@@ -547,6 +550,7 @@ class RunManager:
         cancel_flag: asyncio.Event,
         page_context: dict[str, Any] | None = None,
         chat_quota: dict[str, Any] | None = None,
+        approval_policy: ApprovalPolicy | None = None,
     ) -> None:
         trace = TurnTrace(
             thread_id=run.thread_id,
@@ -584,6 +588,7 @@ class RunManager:
                 actor_kind=run.actor_kind.value,
                 page_context=page_context,
                 chat_quota=chat_quota,
+                approval_policy=approval_policy,
             )
             if self._context_enricher is not None:
                 run_context = await self._context_enricher(caller, run_context)
@@ -655,6 +660,7 @@ class RunManager:
         slot_lease: Any = None,
         page_context: dict[str, Any] | None = None,
         chat_quota: dict[str, Any] | None = None,
+        approval_policy: ApprovalPolicy | None = None,
     ) -> None:
         cancel_flag = asyncio.Event()
         self._cancel_flags[run.run_id] = cancel_flag
@@ -669,6 +675,7 @@ class RunManager:
                 cancel_flag=cancel_flag,
                 page_context=page_context,
                 chat_quota=chat_quota,
+                approval_policy=approval_policy,
             ),
             name=f"agent-run-{run.run_id}",
         )
@@ -684,6 +691,7 @@ class RunManager:
     ) -> tuple[RunRecord, bool]:
         validated_images = validate_image_data_uris(req.images)
         await self._maybe_interrupt_active(caller.thread_id, req.multitask_strategy)
+        policy = ApprovalPolicy.from_mapping(req.approval_policy)
         candidate = RunRecord(
             run_id=_new_run_id(),
             thread_id=caller.thread_id,
@@ -692,6 +700,7 @@ class RunManager:
             trigger=trigger,
             status=RunStatus.QUEUED,
             client_turn_id=req.client_turn_id,
+            usage={"approval_policy": policy.to_dict()},
         )
         slot_lease = self._acquire_slot()
         try:
@@ -735,6 +744,7 @@ class RunManager:
                 slot_lease=slot_lease,
                 page_context=req.page_context,
                 chat_quota=req.chat_quota,
+                approval_policy=policy,
             )
         except BaseException:
             with contextlib.suppress(Exception):
@@ -769,6 +779,9 @@ class RunManager:
             validated_edit = validate_edited_action(raw_interrupt, req.edited_action)
         action_count = count_interrupt_actions(raw_interrupt) if raw_interrupt is not None else 1
 
+        parent_policy = ApprovalPolicy.from_mapping(
+            parent.usage.get("approval_policy") if isinstance(parent.usage, dict) else None
+        )
         slot_lease = self._acquire_slot()
         claimed = False
         try:
@@ -783,6 +796,7 @@ class RunManager:
                 trigger=RunTrigger.RESUME,
                 status=RunStatus.QUEUED,
                 parent_run_id=parent_run_id,
+                usage={"approval_policy": parent_policy.to_dict()},
             )
             stored, _ = await self.store.create_run(candidate)
         except BaseException:
@@ -805,6 +819,7 @@ class RunManager:
             message_preview=f"decision={req.decision}",
             hitl_decision=req.decision,
             slot_lease=slot_lease,
+            approval_policy=parent_policy,
         )
         return stored
 
