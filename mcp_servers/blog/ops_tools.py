@@ -113,10 +113,11 @@ class OpsFeedbackDigestArgs(BaseModel):
 
 
 class OpsProposalsArgs(BaseModel):
-    action: Literal["list", "create", "approve", "dismiss", "edit"] = Field(
+    action: Literal["list", "create", "approve", "dismiss", "edit", "draft_pending"] = Field(
         ...,
         description=(
             "运营改进提案操作：list（查看）、create（新建规划/修 bug 提案）、"
+            "draft_pending（为待回复工单/待审评论生成 RAG 依据 L3 回复草稿，不自动发送）、"
             "approve/dismiss/edit（流转待决提案）。"
         ),
     )
@@ -685,7 +686,7 @@ async def _run_ops_feedback_digest(
 async def _run_ops_proposals(
     store: StewardStore,
     *,
-    action: Literal["list", "create", "approve", "dismiss", "edit"],
+    action: Literal["list", "create", "approve", "dismiss", "edit", "draft_pending"],
     status: Literal["pending", "approved", "edited", "dismissed", "expired", "all"],
     proposal_id: str,
     priority: ProposalPriority,
@@ -695,8 +696,36 @@ async def _run_ops_proposals(
     feedback: str,
     limit: int,
     config: RunnableConfig | None,
+    client: BlogV1Client | None = None,
 ) -> str:
     uid = resolve_caller_uid(config) or 1
+    if action == "draft_pending":
+        if client is None:
+            return "当前环境未连接主站 API，无法拉取待处理工单与评论。"
+        from agent.v2.steward.drafter import draft_pending_proposals
+
+        batch = await draft_pending_proposals(
+            client,
+            store,
+            owner_uid=uid,
+            max_drafts=min(max(1, limit), 5),
+            config=config,
+        )
+        if not batch.created_proposals:
+            return (
+                f"已扫描 {batch.scanned} 条待处理项：新建 L3 草稿 0 条"
+                f"（去重跳过 {batch.skipped_duplicate}、注入拦截 {batch.blocked_unsafe}、"
+                f"生成失败 {batch.failed}）。"
+            )
+        lines = [
+            f"### 已生成 {len(batch.created_proposals)} 条 L3 回复草稿提案"
+            f"（未自动发送；扫描 {batch.scanned} | 去重 {batch.skipped_duplicate}"
+            f" | 拦截 {batch.blocked_unsafe}）"
+        ]
+        for p in batch.created_proposals:
+            lines.append(f"- `{p.id}` [{p.category}] **{p.title}**\n  {p.rationale[:360]}")
+        return "\n".join(lines)
+
     if action == "list":
         filter_status: ProposalStatus | None = None if status == "all" else status
         rows = await store.list_proposals(uid, status=filter_status, limit=limit)
@@ -874,7 +903,7 @@ def build_ops_tools(
         )
 
     async def ops_proposals(
-        action: Literal["list", "create", "approve", "dismiss", "edit"],
+        action: Literal["list", "create", "approve", "dismiss", "edit", "draft_pending"],
         config: RunnableConfig,
         status: Literal["pending", "approved", "edited", "dismissed", "expired", "all"] = "pending",
         proposal_id: str = "",
@@ -897,6 +926,7 @@ def build_ops_tools(
             feedback=feedback,
             limit=limit,
             config=config,
+            client=client,
         )
 
     async def ops_list_escalations(
@@ -952,8 +982,9 @@ def build_ops_tools(
             coroutine=ops_proposals,
             name="ops_proposals",
             description=(
-                "管理博客缺陷修复与功能演进提案（steward_proposal）：查看、新建、"
-                "批准或驳回结构化运营改进提案。"
+                "管理博客缺陷修复、功能规划与 L3 回复草稿提案（steward_proposal）："
+                "查看、新建、调用 draft_pending 为待回复工单/评论生成 RAG 依据草稿（不自动发送），"
+                "以及批准或驳回提案。"
             ),
             args_schema=OpsProposalsArgs,
         ),

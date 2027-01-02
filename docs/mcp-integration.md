@@ -82,7 +82,8 @@ MCP_BLOG_ALLOW_DESTRUCTIVE=false
 
 - 将 `"enabled"` 设为 `false` 或删除该条目即可立即恢复全量人工审批；
 - 每次自动放行或站长手动审批均会写入 `ops_audit_log`（归类为 `support`）；
-- 同样支持通过 `ops_memory(action="set", kind="directive", key=..., content=..., ttl_hours=...)` 向站内 Agent 下发带自动过期的临时行为指导，写入或删除会通过 `on_memory_changed` 回调实时失效运行期指令缓存。
+- 同样支持通过 `ops_memory(action="set", kind="directive", key=..., content=..., ttl_hours=...)` 向站内 Agent 下发带自动过期的临时行为指导，写入或删除会通过 `on_memory_changed` 回调实时失效运行期指令缓存；
+- 调用 `ops_proposals(action="draft_pending")` 可触发 **Steward L3 离线草稿引擎**（只读不自动发送）：自动拉取待回复工单与待审评论、拦截注入载荷、结合站内混合 RAG 检索相关文章并草拟回复提案，交由站长在 MCP 或后台审阅后决定是否发送。
 
 ### 3.3 行业标准二进制图片上传（零 Base64 瓶颈）
 

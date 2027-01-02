@@ -105,10 +105,12 @@ class RunContext:
     page_context: Mapping[str, Any] | None = None
     chat_quota: Mapping[str, Any] | None = None
     admin_memories: tuple[str, ...] = ()
+    user_memories: tuple[str, ...] = ()
     site_directives: tuple[str, ...] = ()
     escalation_receipts: tuple[str, ...] = ()
     injected_escalation_ids: tuple[int, ...] = ()
     approval_policy: ApprovalPolicy | None = None
+    query_preview: str = ""
     now: datetime | None = None
 
     @classmethod
@@ -121,10 +123,12 @@ class RunContext:
         page_context: Mapping[str, Any] | None = None,
         chat_quota: Mapping[str, Any] | None = None,
         admin_memories: tuple[str, ...] = (),
+        user_memories: tuple[str, ...] = (),
         site_directives: tuple[str, ...] = (),
         escalation_receipts: tuple[str, ...] = (),
         injected_escalation_ids: tuple[int, ...] = (),
         approval_policy: ApprovalPolicy | None = None,
+        query_preview: str = "",
         now: datetime | None = None,
     ) -> RunContext:
         return cls(
@@ -137,10 +141,12 @@ class RunContext:
             page_context=page_context,
             chat_quota=chat_quota,
             admin_memories=admin_memories,
+            user_memories=user_memories,
             site_directives=site_directives,
             escalation_receipts=escalation_receipts,
             injected_escalation_ids=injected_escalation_ids,
             approval_policy=approval_policy,
+            query_preview=query_preview,
             now=now if now is not None else datetime.now(_SHANGHAI),
         )
 

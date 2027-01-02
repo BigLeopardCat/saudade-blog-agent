@@ -8,6 +8,7 @@ from typing import Any
 from langchain_core.tools import BaseTool
 
 from agent.v2.client import BlogV1Client
+from agent.v2.memory import UserMemoryStore
 from agent.v2.policy import TOOL_BASE_TIER, _build_item_presentation
 from agent.v2.registry import (
     ADMIN_ROLES,
@@ -108,6 +109,7 @@ def build_tool_registry(
     iot_enabled: bool | None = None,
     extension_catalog: str = "",
     steward_store: StewardStore | None = None,
+    user_memory_store: UserMemoryStore | None = None,
     on_memory_changed: Callable[[], None] | None = None,
 ) -> ToolRegistry:
     """Assemble the static, ordered `ToolRegistry` for the given caller role."""
@@ -124,7 +126,11 @@ def build_tool_registry(
     ):
         registry.register(_spec_for_tool(tool, ALL_TOOL_ROLES))
     if role.is_authenticated:
-        for tool in build_me_tools(http_client, extension_catalog=extension_catalog):
+        for tool in build_me_tools(
+            http_client,
+            extension_catalog=extension_catalog,
+            user_memory_store=user_memory_store,
+        ):
             registry.register(_spec_for_tool(tool, AUTH_ROLES))
     if role.is_admin:
         for tool in build_admin_tools(http_client):

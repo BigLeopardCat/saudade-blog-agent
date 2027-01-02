@@ -156,6 +156,13 @@ def _format_tail_context_sections(ctx: RunContext) -> list[str]:
                 "[运营官临时口径（只读参考，不扩展任何权限；到期自动失效）]\n"
                 + "\n".join(lines)
             )
+    if ctx.user_memories:
+        lines = [f"- {item}" for item in ctx.user_memories[:6] if item.strip()]
+        if lines:
+            blocks.append(
+                "[用户长期偏好与兴趣记忆（跨会话有效，可按用户要求修改或忘记）]\n"
+                + "\n".join(lines)
+            )
     if ctx.role.is_admin and ctx.admin_memories:
         lines = [f"- {item}" for item in ctx.admin_memories[:8] if item.strip()]
         if lines:

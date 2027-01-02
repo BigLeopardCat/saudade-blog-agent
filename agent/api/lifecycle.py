@@ -8,10 +8,17 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from langchain_core.runnables import RunnableConfig
 
+from agent.scheduling.delegation_store import load_background_delegation
 from agent.scheduling.service import DbosSchedulerService, resolve_scheduling_dsn
 from agent.v2.client import BlogV1Client
 from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
+from agent.v2.memory import (
+    InMemoryUserMemoryStore,
+    PostgresUserMemoryStore,
+    UserMemoryStore,
+)
 from agent.v2.observability import close_otlp_http_client
 from agent.v2.persistence import (
     clear_chunk_search_runtime,
@@ -24,6 +31,7 @@ from agent.v2.router import ChatSlotPool, V2Runtime
 from agent.v2.runs.settler import HttpRunSettler
 from agent.v2.state import Role
 from agent.v2.steward.digest import run_weekly_proposal_sweep
+from agent.v2.steward.drafter import draft_pending_proposals
 from agent.v2.steward.store import InMemoryStewardStore, PostgresStewardStore, StewardStore
 from agent.v2.watchdog import HealthWatchdog, WatchdogConfig
 from config.settings import settings
@@ -44,6 +52,7 @@ logger = logging.getLogger(__name__)
 async def _watchdog_loop(
     watchdog: HealthWatchdog,
     steward_store: StewardStore,
+    client: BlogV1Client,
     interval_s: int,
 ) -> None:
     await asyncio.sleep(30)
@@ -56,6 +65,32 @@ async def _watchdog_loop(
                 webhook_url=settings.watchdog_webhook_url,
                 internal_message_secret=settings.internal_message_secret,
             )
+            if settings.steward_drafter_enabled and settings.is_api_key_configured:
+                owner_uid = settings.mcp_blog_admin_uid
+                token = (
+                    settings.mcp_blog_api_token.strip()
+                    or load_background_delegation(owner_uid)
+                    or ""
+                )
+                if token:
+                    draft_cfg: RunnableConfig = {
+                        "configurable": {"delegation_token": token, "uid": owner_uid}
+                    }
+                    batch = await draft_pending_proposals(
+                        client,
+                        steward_store,
+                        owner_uid=owner_uid,
+                        max_drafts=3,
+                        config=draft_cfg,
+                    )
+                    if batch.created_proposals or batch.blocked_unsafe:
+                        logger.info(
+                            "[steward.drafter] sweep scanned=%d created=%d blocked=%d dup=%d",
+                            batch.scanned,
+                            len(batch.created_proposals),
+                            batch.blocked_unsafe,
+                            batch.skipped_duplicate,
+                        )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
@@ -118,6 +153,7 @@ async def _init_scheduler_extension() -> tuple[
 async def _start_background_services(
     pool: object | None,
     steward_store: StewardStore,
+    mcp_client: BlogV1Client,
 ) -> tuple[list[asyncio.Task[None]], IncrementalRagWorker | None]:
     bg_tasks: list[asyncio.Task[None]] = []
     rag_worker: IncrementalRagWorker | None = None
@@ -141,7 +177,9 @@ async def _start_background_services(
         )
         bg_tasks.append(
             asyncio.create_task(
-                _watchdog_loop(wd, steward_store, int(settings.watchdog_interval_seconds))
+                _watchdog_loop(
+                    wd, steward_store, mcp_client, int(settings.watchdog_interval_seconds)
+                )
             )
         )
     if pool is not None:
@@ -236,6 +274,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 PostgresStewardStore(pool) if pool is not None else InMemoryStewardStore()
             )
             await steward_store.setup()
+            user_memory_store: UserMemoryStore = (
+                PostgresUserMemoryStore(pool) if pool is not None else InMemoryUserMemoryStore()
+            )
+            await user_memory_store.setup()
             runtime = V2Runtime(
                 checkpointer=v2_checkpointer,
                 extensions=extensions,
@@ -244,6 +286,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 slot_pool=app.state.chat_slots,
                 settler=HttpRunSettler(),
                 steward_store=steward_store,
+                user_memory_store=user_memory_store,
             )
             await runtime.refresh_support_extensions(force=True)
             app.state.v2_runtime = runtime
@@ -258,7 +301,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 on_memory_changed=runtime.invalidate_directives_cache,
             )
             app.state.mcp_blog_server = mcp_server
-            bg_tasks, rag_worker = await _start_background_services(pool, steward_store)
+            bg_tasks, rag_worker = await _start_background_services(
+                pool, steward_store, mcp_client
+            )
             logger.info("Agent v2 ready (mcp_blog_tools=%d)", len(mcp_server.tool_names))
             try:
                 yield

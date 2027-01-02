@@ -9,9 +9,15 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from agent.api.authentication import verify_assertion_claims
 from agent.scheduling.delegation_store import save_background_delegation
+from agent.v2.memory import (
+    VALID_MEMORY_NAMESPACES,
+    MemoryNamespace,
+    UserMemoryStore,
+)
 from agent.v2.runs.manager import RunManager
 from agent.v2.runs.models import (
     ActiveRunConflictError,
@@ -246,3 +252,78 @@ async def delete_thread(thread_id: str, request: Request) -> dict[str, bool]:
     manager = _get_run_manager(request)
     await manager.delete_thread(thread_id)
     return {"deleted": True}
+
+
+class UpsertMemoryRequest(BaseModel):
+    namespace: MemoryNamespace = "preference"
+    mem_key: str = Field(..., min_length=1, max_length=64)
+    content: str = Field(..., min_length=1, max_length=220)
+
+
+def _get_user_memory_store(request: Request) -> UserMemoryStore:
+    runtime = getattr(request.app.state, "v2_runtime", None)
+    store = getattr(runtime, "user_memory_store", None) if runtime is not None else None
+    if store is None:
+        raise HTTPException(status_code=503, detail="长期记忆存储未启用")
+    return store  # type: ignore[no-any-return]
+
+
+@runs_router.get("/memories")
+async def list_user_memories(
+    request: Request,
+    namespace: str | None = Query(default=None),
+) -> dict[str, Any]:
+    caller = _authenticate_caller(request)
+    if not caller.role.is_authenticated or caller.uid <= 0:
+        raise HTTPException(status_code=403, detail="访客不支持长期记忆管理")
+    ns_filter: MemoryNamespace | None = None
+    if namespace:
+        cleaned = namespace.strip().lower()
+        if cleaned not in VALID_MEMORY_NAMESPACES:
+            raise HTTPException(status_code=400, detail="无效的记忆分类")
+        ns_filter = cleaned  # type: ignore[assignment]
+    store = _get_user_memory_store(request)
+    items = await store.list_for_user(caller.uid, namespace=ns_filter)
+    return {"items": [item.model_dump(mode="json") for item in items]}
+
+
+@runs_router.put("/memories")
+async def upsert_user_memory(
+    body: UpsertMemoryRequest,
+    request: Request,
+) -> dict[str, Any]:
+    caller = _authenticate_caller(request)
+    if not caller.role.is_authenticated or caller.uid <= 0:
+        raise HTTPException(status_code=403, detail="访客不支持长期记忆管理")
+    store = _get_user_memory_store(request)
+    try:
+        saved = await store.upsert(
+            caller.uid,
+            namespace=body.namespace,
+            mem_key=body.mem_key,
+            content=body.content,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"item": saved.model_dump(mode="json")}
+
+
+@runs_router.delete("/memories/{namespace}/{mem_key}")
+async def delete_user_memory(
+    namespace: str,
+    mem_key: str,
+    request: Request,
+) -> dict[str, Any]:
+    caller = _authenticate_caller(request)
+    if not caller.role.is_authenticated or caller.uid <= 0:
+        raise HTTPException(status_code=403, detail="访客不支持长期记忆管理")
+    cleaned_ns = namespace.strip().lower()
+    if cleaned_ns not in VALID_MEMORY_NAMESPACES:
+        raise HTTPException(status_code=400, detail="无效的记忆分类")
+    store = _get_user_memory_store(request)
+    removed = await store.delete(
+        caller.uid,
+        mem_key=mem_key,
+        namespace=cleaned_ns,  # type: ignore[arg-type]
+    )
+    return {"deleted": removed > 0, "removed": removed}

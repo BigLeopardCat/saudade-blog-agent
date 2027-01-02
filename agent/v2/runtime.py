@@ -26,6 +26,7 @@ from agent.v2.client import BlogV1Client, _host_base_url
 from agent.v2.extensions.registry import ExtensionRegistry
 from agent.v2.fallback import FallbackStats
 from agent.v2.graph import build_graph, resolve_recursion_limit
+from agent.v2.memory import UserMemoryStore
 from agent.v2.persistence import default_semantic_search
 from agent.v2.redaction import redact_secrets
 from agent.v2.runs.manager import RunManager, RunSettler
@@ -142,6 +143,7 @@ class V2Runtime:
         slot_pool: ChatSlotPool | None = None,
         settler: RunSettler | None = None,
         steward_store: StewardStore | None = None,
+        user_memory_store: UserMemoryStore | None = None,
     ) -> None:
         self._model_factory = model_factory
         self._fallback_model_factory = fallback_model_factory
@@ -151,6 +153,7 @@ class V2Runtime:
         self.extensions = extensions or ExtensionRegistry([])
         self.scheduler = scheduler
         self.steward_store = steward_store
+        self.user_memory_store = user_memory_store
         self.semantic_search = (
             semantic_search if semantic_search is not None else default_semantic_search
         )
@@ -484,16 +487,68 @@ class V2Runtime:
         except Exception:  # noqa: BLE001
             logger.debug("[v2.runtime] failed to mark escalation receipts injected", exc_info=True)
 
+    async def load_user_memories(self, uid: int, *, query: str = "") -> tuple[str, ...]:
+        """Recall up to 6 cross-session preference/interest memories for an authenticated user."""
+        if self.user_memory_store is None or uid <= 0:
+            return ()
+        try:
+            all_rows = await self.user_memory_store.list_for_user(uid)
+            if not all_rows:
+                return ()
+            query_vec: list[float] | None = None
+            has_semantic_candidates = any(
+                m.namespace != "preference" and m.embedding is not None for m in all_rows
+            )
+            if (
+                has_semantic_candidates
+                and query.strip()
+                and settings.rag_hybrid_enabled
+                and settings.embedding_base_url.strip()
+                and settings.embedding_model.strip()
+            ):
+                with contextlib.suppress(Exception):
+                    from agent.v2.rag.worker import embed_texts_openai_compatible
+
+                    vecs = await asyncio.wait_for(
+                        embed_texts_openai_compatible([query.strip()], input_kind="query"),
+                        timeout=1.5,
+                    )
+                    if vecs:
+                        query_vec = vecs[0]
+            recalled = await self.user_memory_store.recall_for_turn(
+                uid,
+                query_vector=query_vec,
+                max_prefs=3,
+                max_semantic=3,
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("[v2.runtime] failed to load user memories", exc_info=True)
+            return ()
+        lines: list[str] = []
+        total_chars = 0
+        for item in recalled:
+            entry = f"[{item.namespace}/{item.mem_key}] {item.content}"
+            if total_chars + len(entry) > 600 and lines:
+                break
+            lines.append(entry)
+            total_chars += len(entry)
+        return tuple(lines)
+
     async def enrich_run_context(self, caller: CallerIdentity, ctx: RunContext) -> RunContext:
-        """Attach site directives, admin memories & pending escalation receipts (fail-open)."""
+        """Attach site directives, user/admin memories & escalation receipts (fail-open)."""
         directives = await self.load_site_directives()
+        user_memories = (
+            await self.load_user_memories(caller.uid, query=ctx.query_preview)
+            if caller.role.is_authenticated and caller.uid > 0
+            else ()
+        )
         memories = await self.load_admin_memories(caller.uid) if caller.role.is_admin else ()
         receipts, case_ids = (
             await self.load_pending_escalation_receipts(caller.uid, caller.conversation_id)
             if caller.role.is_authenticated and caller.conversation_id > 0
             else ((), ())
         )
-        if not directives and not memories and not receipts:
+        if not directives and not user_memories and not memories and not receipts:
             return ctx
         return RunContext.from_caller(
             caller,
@@ -502,10 +557,12 @@ class V2Runtime:
             page_context=ctx.page_context,
             chat_quota=ctx.chat_quota,
             admin_memories=memories,
+            user_memories=user_memories,
             site_directives=directives,
             escalation_receipts=receipts,
             injected_escalation_ids=case_ids,
             approval_policy=ctx.approval_policy,
+            query_preview=ctx.query_preview,
             now=ctx.now,
         )
 
@@ -580,6 +637,7 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
         extra_tools=extra,
         extension_catalog=runtime.support_extension_catalog,
         steward_store=runtime.steward_store,
+        user_memory_store=runtime.user_memory_store,
         on_memory_changed=runtime.invalidate_directives_cache,
     )
     tools = registry.tools_for_role(caller.role)

@@ -655,6 +655,7 @@ class RunManager:
                 page_context=page_context,
                 chat_quota=chat_quota,
                 approval_policy=approval_policy,
+                query_preview=message_preview,
             )
             if self._context_enricher is not None:
                 run_context = await self._context_enricher(caller, run_context)

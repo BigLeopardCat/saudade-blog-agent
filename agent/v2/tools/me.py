@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hashlib
 import json
 import time
@@ -14,10 +16,15 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client, _host_base_url
+from agent.v2.memory import (
+    UserMemoryStore,
+    parse_forget_spec,
+    parse_memory_spec,
+)
 from agent.v2.middleware import current_tool_call_id
 from agent.v2.redaction import redact_secrets
 from agent.v2.runs.settler import sign_internal_body
-from agent.v2.state import current_run_context
+from agent.v2.state import current_run_context, resolve_caller_uid
 from config.settings import settings
 
 
@@ -76,8 +83,8 @@ class MyInboxArgs(BaseModel):
 
 
 class MyActivityArgs(BaseModel):
-    kind: Literal["favorites", "guestbook", "quota", "fishing", "all"] = Field(
-        default="favorites", description="favorites/guestbook/quota/fishing/all。"
+    kind: Literal["favorites", "guestbook", "quota", "fishing", "memory", "all"] = Field(
+        default="favorites", description="类型。"
     )
     limit: int = Field(default=20, ge=1, le=50, description="条数。")
 
@@ -96,13 +103,15 @@ class MyActionArgs(BaseModel):
         "unmark_messages_important",
         "apply_quota",
         "grant_fishing_bait",
+        "save_memory",
+        "forget_memory",
     ] = Field(
         ...,
-        description="收藏/批量标已读(ids=[]即全未读)/未读/重要/申额度/赏鱼饵(ids=[1~25])。",
+        description="收藏/标已读未读重要/申额度/赏鱼饵/记忘长期偏好。",
     )
     ids: list[int] = Field(default_factory=list, description="目标ID或鱼饵数。")
-    folder: Literal["inbox", "outbox"] = Field(default="inbox", description="信箱目录。")
-    reason: str = Field(default="", description="备注。")
+    folder: Literal["inbox", "outbox"] = Field(default="inbox", description="目录。")
+    reason: str = Field(default="", description="备注或记忆(ns:key=内容)。")
 
 
 class MyDeleteNotificationsArgs(BaseModel):
@@ -597,11 +606,78 @@ def _format_support_detail(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+async def _format_user_memories(
+    memory_store: UserMemoryStore | None,
+    config: RunnableConfig | None,
+) -> str:
+    uid = resolve_caller_uid(config)
+    if memory_store is None or uid <= 0:
+        return "当前未启用个人长期记忆功能。"
+    rows = await memory_store.list_for_user(uid)
+    if not rows:
+        return "### 我的长期记忆\n暂无已保存的偏好或兴趣记忆。"
+    lines = [f"### 我的长期记忆（共 {len(rows)} 条，跨会话有效）"]
+    for item in rows:
+        lines.append(f"- `{item.namespace}:{item.mem_key}`：{item.content}")
+    return "\n".join(lines)
+
+
+async def _handle_memory_action(
+    memory_store: UserMemoryStore | None,
+    *,
+    action: Literal["save_memory", "forget_memory"],
+    reason: str,
+    config: RunnableConfig | None,
+) -> tuple[str, dict[str, Any]]:
+    uid = resolve_caller_uid(config)
+    if memory_store is None or uid <= 0:
+        return "当前未启用个人长期记忆存储，无法保存或清除。", {}
+    if action == "save_memory":
+        parsed = parse_memory_spec(reason)
+        if parsed is None:
+            return "请说明要记住的偏好或兴趣内容（例如 `preference:reply_style=回答简洁`）。", {}
+        ns, key, content = parsed
+        vec: list[float] | None = None
+        if (
+            settings.rag_hybrid_enabled
+            and settings.embedding_base_url.strip()
+            and settings.embedding_model.strip()
+        ):
+            with contextlib.suppress(Exception):
+                from agent.v2.rag.worker import embed_texts_openai_compatible
+
+                vecs = await asyncio.wait_for(
+                    embed_texts_openai_compatible([f"{ns} {key} {content}"]),
+                    timeout=1.5,
+                )
+                if vecs:
+                    vec = vecs[0]
+        saved = await memory_store.upsert(
+            uid, namespace=ns, mem_key=key, content=content, embedding=vec
+        )
+        return f"已记住你的长期偏好 `{saved.namespace}:{saved.mem_key}`：{saved.content}", {}
+
+    ns_opt, key_spec = parse_forget_spec(reason)
+    if not key_spec:
+        return "请提供要忘记的记忆键名（或填 `all` 清除全部长期记忆）。", {}
+    if key_spec == "*":
+        removed = await memory_store.clear_user(uid)
+        return f"已清除你的全部 {removed} 条跨会话长期记忆。", {}
+    removed = await memory_store.delete(uid, mem_key=key_spec, namespace=ns_opt)
+    if removed <= 0:
+        return (
+            f"未找到名为 `{reason.strip()}` 的长期记忆，"
+            "可先查 `my_activity(kind='memory')`。"
+        ), {}
+    return f"已忘记长期记忆 `{reason.strip()}`（共移除 {removed} 条）。", {}
+
+
 async def _run_my_activity(
     client: BlogV1Client,
     *,
-    kind: Literal["favorites", "guestbook", "quota", "fishing", "all"] = "favorites",
+    kind: Literal["favorites", "guestbook", "quota", "fishing", "memory", "all"] = "favorites",
     limit: int = 20,
+    memory_store: UserMemoryStore | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
     parts: list[str] = []
@@ -621,6 +697,8 @@ async def _run_my_activity(
         parts.append(_format_quota(qres.data if isinstance(qres.data, dict) else {}))
     if kind == "fishing":
         parts.append(await _fetch_fishing_summary(client, config=config))
+    if kind == "memory" or (kind == "all" and memory_store is not None):
+        parts.append(await _format_user_memories(memory_store, config))
     return "\n\n".join(parts) if parts else "暂无个人记录。"
 
 
@@ -762,14 +840,24 @@ async def _run_my_action(
         "delete_message",
         "apply_quota",
         "grant_fishing_bait",
+        "save_memory",
+        "forget_memory",
     ],
     ids: list[int],
     amount: int = 5,
     folder: Literal["inbox", "outbox"] = "inbox",
     include_important: bool = False,
     reason: str = "",
+    memory_store: UserMemoryStore | None = None,
     config: RunnableConfig | None = None,
 ) -> tuple[str, dict[str, Any]]:
+    if action in {"save_memory", "forget_memory"}:
+        return await _handle_memory_action(
+            memory_store,
+            action=action,  # type: ignore[arg-type]
+            reason=reason,
+            config=config,
+        )
     if action == "grant_fishing_bait":
         qty = ids[0] if ids and ids[0] > 0 else amount
         return await _grant_fishing_bait(amount=qty, reason=reason)
@@ -1119,8 +1207,9 @@ def build_me_tools(
     client: BlogV1Client,
     *,
     extension_catalog: str = "",
+    user_memory_store: UserMemoryStore | None = None,
 ) -> list[BaseTool]:
-    """Build the 5 personal tools for authenticated users."""
+    """Build the personal tools for authenticated users."""
 
     async def my_inbox(
         config: RunnableConfig,
@@ -1148,10 +1237,12 @@ def build_me_tools(
 
     async def my_activity(
         config: RunnableConfig,
-        kind: Literal["favorites", "guestbook", "quota", "fishing", "all"] = "favorites",
+        kind: Literal["favorites", "guestbook", "quota", "fishing", "memory", "all"] = "favorites",
         limit: int = 20,
     ) -> str:
-        return await _run_my_activity(client, kind=kind, limit=limit, config=config)
+        return await _run_my_activity(
+            client, kind=kind, limit=limit, memory_store=user_memory_store, config=config
+        )
 
     async def my_action(
         action: Literal[
@@ -1167,6 +1258,8 @@ def build_me_tools(
             "unmark_messages_important",
             "apply_quota",
             "grant_fishing_bait",
+            "save_memory",
+            "forget_memory",
         ],
         config: RunnableConfig,
         ids: list[int] | None = None,
@@ -1179,6 +1272,7 @@ def build_me_tools(
             ids=ids or [],
             folder=folder,
             reason=reason,
+            memory_store=user_memory_store,
             config=config,
         )
 
@@ -1276,13 +1370,13 @@ def build_me_tools(
         StructuredTool.from_function(
             coroutine=my_activity,
             name="my_activity",
-            description="查收藏、留言、额度或钓鱼档案。",
+            description="查收藏、留言、额度、钓鱼或长期记忆。",
             args_schema=MyActivityArgs,
         ),
         StructuredTool.from_function(
             coroutine=my_action,
             name="my_action",
-            description="个人常规操作：收藏、批量标已读/未读/重要、申额度、赏鱼饵(每日刷20上限25)。",
+            description="个人操作：收藏、标已读/未读/重要、申额度、赏鱼饵、记忘长期偏好。",
             args_schema=MyActionArgs,
             response_format="content_and_artifact",
         ),
