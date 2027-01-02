@@ -854,7 +854,7 @@ async def _run_my_action(
     if action in {"save_memory", "forget_memory"}:
         return await _handle_memory_action(
             memory_store,
-            action=action,  # type: ignore[arg-type]
+            action=action,
             reason=reason,
             config=config,
         )
