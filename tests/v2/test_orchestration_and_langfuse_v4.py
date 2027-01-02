@@ -204,6 +204,25 @@ async def test_read_tool_bucket_loop_guard_caps_excess_searches_and_inbox_polls(
         assert isinstance(i3, ToolMessage) and "已多次拉取收件箱" in str(i3.content)
         assert isinstance(i4, ToolMessage) and i4.content == "ok"
 
+    # read_article same-article cap (<= 2) when char_offset <= 0; char_offset > 0 allowed.
+    with turn_tool_dedup_scope():
+        a1 = await mw.awrap_tool_call(
+            _Req("a1", "read_article", {"article_id": 101}), _handler
+        )
+        a2 = await mw.awrap_tool_call(
+            _Req("a2", "read_article", {"article_id": 101, "section_title": "A"}), _handler
+        )
+        a3 = await mw.awrap_tool_call(
+            _Req("a3", "read_article", {"article_id": 101, "section_title": "B"}), _handler
+        )
+        a4 = await mw.awrap_tool_call(
+            _Req("a4", "read_article", {"article_id": 101, "char_offset": 6000}), _handler
+        )
+        assert isinstance(a1, ToolMessage) and a1.content == "ok"
+        assert isinstance(a2, ToolMessage) and a2.content == "ok"
+        assert isinstance(a3, ToolMessage) and "本轮已多次读取文章 #101" in str(a3.content)
+        assert isinstance(a4, ToolMessage) and a4.content == "ok"
+
 
 def test_langfuse_v4_otlp_payload_emits_model_io_ttft_tags_and_multi_round_spans() -> None:
     trace = TurnTrace(

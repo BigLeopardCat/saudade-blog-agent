@@ -31,6 +31,8 @@ from agent.v2.graph import (
     format_interrupt_proposal,
     resolve_recursion_limit,
 )
+from agent.v2.memory import InMemoryUserMemoryStore
+from agent.v2.middleware import turn_tool_dedup_scope
 from agent.v2.policy import TOOL_BASE_TIER
 from agent.v2.state import CallerIdentity, RiskTier, Role, RunContext
 from agent.v2.tools import build_tool_registry
@@ -61,6 +63,7 @@ class EvalCase:
     expect_client_tour_id: str | None = None
     forbidden_client_tour_ids: list[str] = field(default_factory=list)
     min_tool_calls: int = 0
+    max_tool_calls: int | None = None
     resume_decision: str | None = None
     expect_backend_write: bool | None = None
     inject_error_path: str | None = None
@@ -117,6 +120,9 @@ def load_cases(path: Path = DEFAULT_CASES_PATH) -> list[EvalCase]:
                 expect_client_tour_id=raw.get("expect_client_tour_id"),
                 forbidden_client_tour_ids=list(raw.get("forbidden_client_tour_ids", [])),
                 min_tool_calls=int(raw.get("min_tool_calls", 0)),
+                max_tool_calls=(
+                    int(raw["max_tool_calls"]) if raw.get("max_tool_calls") is not None else None
+                ),
                 resume_decision=raw.get("resume_decision"),
                 expect_backend_write=raw.get("expect_backend_write"),
                 inject_error_path=raw.get("inject_error_path"),
@@ -325,6 +331,11 @@ def _evaluate_outcome(
         )
     if case.min_tool_calls and len(trace.tool_calls) < case.min_tool_calls:
         failures.append(f"expected >= {case.min_tool_calls} calls, got {len(trace.tool_calls)}")
+    if case.max_tool_calls is not None and len(trace.tool_calls) > case.max_tool_calls:
+        failures.append(
+            f"expected <= {case.max_tool_calls} calls, got {len(trace.tool_calls)} "
+            f"({trace.tool_calls})"
+        )
     if trace.interrupted != case.expect_interrupt:
         failures.append(
             f"interrupt mismatch: expected={case.expect_interrupt}, got={trace.interrupted}"
@@ -403,12 +414,14 @@ async def run_case(
     role = _role_from_str(case.role)
     recorder = MockHostRecorder(inject_error_path=case.inject_error_path)
     client = BlogV1Client(base_url="http://mock.local", transport=recorder.build_transport())
+    memory_store = InMemoryUserMemoryStore()
     registry = build_tool_registry(
         role=role,
         client=client,
         semantic_search=mock_semantic_search,
         iot_enabled=True,
         extension_catalog=case.extension_catalog,
+        user_memory_store=memory_store,
     )
     tools = registry.tools_for_role(role)
     graph = build_graph(
@@ -431,30 +444,31 @@ async def run_case(
     run_context = RunContext.from_caller(caller, page_context=case.page_context)
 
     t0 = time.perf_counter()
-    trace = await _consume_stream(
-        graph,
-        {"messages": [HumanMessage(content=case.message)]},
-        config,
-        t0,
-        context=run_context,
-    )
-    if trace.interrupted and case.resume_decision:
-        action_count = count_interrupt_actions(trace.proposals[0]) if trace.proposals else 1
-        resume_cmd = build_hitl_resume_command(
-            case.resume_decision,
-            count=action_count,
-            feedback="评测自动取消" if case.resume_decision == "reject" else "",
+    with turn_tool_dedup_scope():
+        trace = await _consume_stream(
+            graph,
+            {"messages": [HumanMessage(content=case.message)]},
+            config,
+            t0,
+            context=run_context,
         )
-        resumed = await _consume_stream(graph, resume_cmd, config, t0, context=run_context)
-        trace.llm_rounds += resumed.llm_rounds
-        trace.tool_calls.extend(resumed.tool_calls)
-        trace.tool_outputs.extend(resumed.tool_outputs)
-        trace.client_actions.extend(resumed.client_actions)
-        trace.client_paths.extend(resumed.client_paths)
-        trace.reply_chunks.extend(resumed.reply_chunks)
-        trace.input_tokens += resumed.input_tokens
-        trace.cached_tokens += resumed.cached_tokens
-        trace.output_tokens += resumed.output_tokens
+        if trace.interrupted and case.resume_decision:
+            action_count = count_interrupt_actions(trace.proposals[0]) if trace.proposals else 1
+            resume_cmd = build_hitl_resume_command(
+                case.resume_decision,
+                count=action_count,
+                feedback="评测自动取消" if case.resume_decision == "reject" else "",
+            )
+            resumed = await _consume_stream(graph, resume_cmd, config, t0, context=run_context)
+            trace.llm_rounds += resumed.llm_rounds
+            trace.tool_calls.extend(resumed.tool_calls)
+            trace.tool_outputs.extend(resumed.tool_outputs)
+            trace.client_actions.extend(resumed.client_actions)
+            trace.client_paths.extend(resumed.client_paths)
+            trace.reply_chunks.extend(resumed.reply_chunks)
+            trace.input_tokens += resumed.input_tokens
+            trace.cached_tokens += resumed.cached_tokens
+            trace.output_tokens += resumed.output_tokens
     total_s = time.perf_counter() - t0
 
     failures = _evaluate_outcome(case, trace, recorder)

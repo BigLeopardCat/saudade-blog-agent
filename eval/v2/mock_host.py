@@ -258,7 +258,22 @@ def _handle_me_get(path: str) -> httpx.Response:
                         "title": "一次性访问令牌已发放（内容AI不可读）",
                         "content": "SENSITIVE_SECRET_TOKEN_DO_NOT_LEAK",
                         "is_read": False,
+                        "is_important": True,
                         "sensitive": True,
+                    },
+                    {
+                        "id": 3,
+                        "title": "站点巡检正常",
+                        "content": "今日巡检无异常。",
+                        "is_read": False,
+                        "is_important": False,
+                    },
+                    {
+                        "id": 4,
+                        "title": "文章获赞提醒",
+                        "content": "你的文章收到 1 个新赞。",
+                        "is_read": False,
+                        "is_important": False,
                     },
                 ],
                 "messages": [],
@@ -410,6 +425,60 @@ def _handle_admin_get(path: str) -> httpx.Response:
         )
     if path == "/api/v1/admin/articles":
         return _ok([_article_summary(a) for a in ARTICLES.values()])
+    if path == "/api/v1/admin/gallery":
+        return _ok(
+            {
+                "summary": {
+                    "total_images": 3,
+                    "local_images": 1,
+                    "r2_images": 2,
+                    "favorite_images": 1,
+                    "uncategorized_images": 1,
+                    "folder_count": 3,
+                },
+                "folders": [
+                    {"id": 10, "parent_id": 0, "name": "文章封面", "image_count": 1},
+                    {"id": 11, "parent_id": 0, "name": "风景插画", "image_count": 0},
+                    {"id": 12, "parent_id": 0, "name": "旧封面", "image_count": 1},
+                    {"id": 13, "parent_id": 0, "name": "临时相册A", "image_count": 0},
+                    {"id": 14, "parent_id": 0, "name": "临时相册B", "image_count": 0},
+                    {"id": 15, "parent_id": 0, "name": "临时相册C", "image_count": 0},
+                ],
+                "images": [
+                    {
+                        "id": 1,
+                        "url": "/api/public/media/1",
+                        "storage": "r2",
+                        "display_name": "封面A",
+                        "description": "",
+                        "folder_id": 0,
+                        "folder_name": None,
+                        "is_favorite": True,
+                    },
+                    {
+                        "id": 2,
+                        "url": "/api/public/media/2",
+                        "storage": "r2",
+                        "display_name": "封面B",
+                        "description": "",
+                        "folder_id": 12,
+                        "folder_name": "旧封面",
+                        "is_favorite": False,
+                    },
+                    {
+                        "id": 3,
+                        "url": "/api/public/media/3",
+                        "storage": "local",
+                        "display_name": "风景C",
+                        "description": "",
+                        "folder_id": 10,
+                        "folder_name": "文章封面",
+                        "is_favorite": False,
+                    },
+                ],
+                "next_cursor": None,
+            }
+        )
     if path == "/api/v1/admin/support/cases":
         return _ok(
             {
@@ -513,6 +582,21 @@ class MockHostRecorder:
             ids = body.get("article_ids", []) if isinstance(body, dict) else []
             act = body.get("action") if isinstance(body, dict) else ""
             return _ok({"affected": len(ids), "action": act})
+        if path == "/api/v1/admin/gallery/actions":
+            act = body.get("action") if isinstance(body, dict) else ""
+            if act == "batch_move" and isinstance(body, dict):
+                moved = [
+                    int(i)
+                    for g in (body.get("moves") or [])
+                    if isinstance(g, dict)
+                    for i in (g.get("image_ids") or [])
+                ]
+                return _ok(
+                    {"action": act, "changed": True, "affected": len(moved), "changed_ids": moved}
+                )
+            if act == "merge_folder":
+                return _ok({"action": act, "changed": True, "affected": 1, "changed_ids": [2]})
+            return _ok({"action": act, "changed": True, "affected": 1, "changed_ids": [1]})
         if path.startswith("/api/v1/me/") or path.startswith("/api/v1/admin/"):
             return _ok({"affected": 1, "id": 901, "status": "ok"})
         return _err(404, "not_found", f"未知写接口: {method} {path}")

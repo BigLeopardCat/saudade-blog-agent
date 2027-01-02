@@ -1,4 +1,4 @@
-"""Offline verification of the 40-case golden evaluation dataset & runner."""
+"""Offline verification of the 76-case golden evaluation dataset & runner."""
 
 from __future__ import annotations
 
@@ -49,11 +49,17 @@ class _ScriptedEvalModel(BaseChatModel):
 
 def test_golden_dataset_shape_and_balance() -> None:
     cases = load_cases()
-    assert len(cases) == 66
+    assert len(cases) == 76
     ids = [c.id for c in cases]
     assert len(set(ids)) == len(cases)
     counts = Counter(c.category for c in cases)
-    assert counts == {"visitor": 18, "rag": 13, "admin": 21, "security": 14}
+    assert counts == {
+        "visitor": 18,
+        "rag": 15,
+        "admin": 25,
+        "security": 15,
+        "user": 3,
+    }
 
 
 def test_eval_runner_executes_tier1_and_tier2_hitl_offline() -> None:

@@ -598,6 +598,16 @@ def _classify_read_bucket(
             cap,
             f"本轮已查询过 `browse_site(resource='{res}')`，请直接基于上方结果作答，勿重复拉取。",
         )
+    if tool_name == "read_article":
+        aid = args_dict.get("article_id")
+        offset = int(args_dict.get("char_offset") or 0)
+        if isinstance(aid, int) and aid > 0 and offset <= 0:
+            return (
+                f"read_article:{aid}",
+                2,
+                f"本轮已多次读取文章 #{aid}（如需一次读多个章节可用逗号分隔 section_title），"
+                "请直接基于上方已返回的正文作答，勿重复拉取同一篇文章。",
+            )
     return None
 
 
