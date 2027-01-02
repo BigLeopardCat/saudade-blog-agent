@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessage, AnyMessage, RemoveMessage, ToolMe
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import StreamMode
 
+from agent.v2.canary import CanaryStreamGuard
 from agent.v2.graph import (
     build_abandoned_tool_messages,
     build_hitl_resume_command,
@@ -203,6 +204,7 @@ class _RunExecutionState:
     interrupted: bool = False
     token_buf: list[str] = field(default_factory=list)
     last_token_flush: float = field(default_factory=time.monotonic)
+    canary_guard: CanaryStreamGuard = field(default_factory=CanaryStreamGuard)
 
 
 def _new_run_id() -> str:
@@ -430,12 +432,29 @@ class RunManager:
                 and isinstance(chunk.content, str)
                 and chunk.content
             ):
-                exec_state.reply_chunks.append(chunk.content)
-                exec_state.token_buf.append(chunk.content)
-                trace.mark_token(chunk.content)
+                safe_text, tripped = exec_state.canary_guard.feed(chunk.content)
+                if tripped:
+                    logger.warning(
+                        "[v2.canary] prompt leak intercepted run=%s thread=%s uid=%s",
+                        run_id,
+                        trace.thread_id,
+                        trace.uid,
+                    )
+                    trace.redaction_count += 1
+                    trace.redaction_rules.add("prompt_canary")
+                if not safe_text:
+                    return
+                exec_state.reply_chunks.append(safe_text)
+                exec_state.token_buf.append(safe_text)
+                trace.mark_token(safe_text)
                 buffered_len = sum(len(s) for s in exec_state.token_buf)
                 elapsed = time.monotonic() - exec_state.last_token_flush
-                if buffered_len >= _TOKEN_FLUSH_CHARS or elapsed >= _TOKEN_FLUSH_INTERVAL_S:
+                should_flush = (
+                    tripped
+                    or buffered_len >= _TOKEN_FLUSH_CHARS
+                    or elapsed >= _TOKEN_FLUSH_INTERVAL_S
+                )
+                if should_flush:
                     await self._flush_tokens(run_id, exec_state)
             return
         if mode == "updates" and isinstance(data, dict):
@@ -464,6 +483,11 @@ class RunManager:
         exec_state: _RunExecutionState,
         trace: TurnTrace,
     ) -> None:
+        tail = exec_state.canary_guard.flush()
+        if tail:
+            exec_state.reply_chunks.append(tail)
+            exec_state.token_buf.append(tail)
+            trace.mark_token(tail)
         await self._flush_tokens(run.run_id, exec_state)
         parts = _build_assistant_parts(exec_state)
         if parts:

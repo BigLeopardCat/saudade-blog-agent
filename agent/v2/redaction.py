@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 from langchain_core.messages import ToolMessage
 
+from agent.v2.canary import CANARY_RE
+
 REDACTED = "[REDACTED]"
 RedactionProfile = Literal["secrets", "strict"]
 
@@ -121,6 +123,11 @@ _SECRET_RULES: tuple[_RuleSpec, ...] = (
         "saudade_oauth",
         re.compile(r"\bsaudade_(?:oa|or)_[A-Za-z0-9._-]{16,}\b"),
         _token("bearer"),
+    ),
+    (
+        "prompt_canary",
+        CANARY_RE,
+        _token("prompt_canary"),
     ),
     (
         "provider_key",

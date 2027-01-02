@@ -10,6 +10,7 @@ Design rules (ADR-0040):
 from __future__ import annotations
 
 from agent.stickers import STICKER_CATALOG, STICKER_NAMES
+from agent.v2.canary import canary_tag
 from agent.v2.state import Role
 
 _BASE_PERSONA = (
@@ -54,6 +55,7 @@ _STICKER_GUIDE = (
 def build_system_prompt(role: Role) -> str:
     """Return a 100% deterministic, static System Prompt per role for maximal KV cache hits."""
     tone = _ROLE_TONE.get(role, _ROLE_TONE[Role.VISITOR])
+    tag = f"\n{canary_tag()}"
     if role is Role.ZAKO:
-        return f"{_BASE_PERSONA}{tone}{_CHAT_ONLY_NOTE}{_STICKER_GUIDE}"
-    return f"{_BASE_PERSONA}{tone}{_CORE_PRINCIPLES}{_STICKER_GUIDE}"
+        return f"{_BASE_PERSONA}{tone}{_CHAT_ONLY_NOTE}{_STICKER_GUIDE}{tag}"
+    return f"{_BASE_PERSONA}{tone}{_CORE_PRINCIPLES}{_STICKER_GUIDE}{tag}"

@@ -14,6 +14,7 @@ from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, StreamMode
 
+from agent.v2.canary import CanaryStreamGuard
 from agent.v2.graph import (
     build_abandoned_tool_messages,
     build_hitl_resume_command,
@@ -103,6 +104,7 @@ def _translate_stream_item(
     trace: TurnTrace,
     reply_chunks: list[str],
     recent_ai_messages: list[AnyMessage] | None = None,
+    canary_guard: CanaryStreamGuard | None = None,
 ) -> tuple[list[str], bool]:
     if not isinstance(item, tuple) or len(item) != 2:
         return [], False
@@ -116,9 +118,22 @@ def _translate_stream_item(
             and isinstance(chunk.content, str)
             and chunk.content
         ):
-            reply_chunks.append(chunk.content)
-            trace.mark_token(chunk.content)
-            return [_sse("token", {"text": chunk.content})], False
+            safe_text = chunk.content
+            if canary_guard is not None:
+                safe_text, tripped = canary_guard.feed(chunk.content)
+                if tripped:
+                    logger.warning(
+                        "[v2.canary] prompt leak intercepted thread=%s uid=%s",
+                        trace.thread_id,
+                        trace.uid,
+                    )
+                    trace.redaction_count += 1
+                    trace.redaction_rules.add("prompt_canary")
+                if not safe_text:
+                    return [], False
+            reply_chunks.append(safe_text)
+            trace.mark_token(safe_text)
+            return [_sse("token", {"text": safe_text})], False
         return [], False
     if mode == "updates" and isinstance(data, dict):
         trace.record_update(data)
@@ -296,6 +311,29 @@ async def _prepare_run_context(
     return await runtime.enrich_run_context(caller, ctx)
 
 
+def _release_leases(
+    thread_lease: ThreadLease | None,
+    slot_lease: SlotLease | None,
+) -> None:
+    if thread_lease is not None:
+        thread_lease.release()
+    if slot_lease is not None:
+        slot_lease.release()
+
+
+def _flush_canary_tail(
+    canary_guard: CanaryStreamGuard,
+    reply_chunks: list[str],
+    trace: TurnTrace,
+) -> str | None:
+    tail = canary_guard.flush()
+    if not tail:
+        return None
+    reply_chunks.append(tail)
+    trace.mark_token(tail)
+    return _sse("token", {"text": tail})
+
+
 async def _stream_graph(
     runtime: V2Runtime,
     caller: CallerIdentity,
@@ -323,6 +361,7 @@ async def _stream_graph(
     )
     reply_chunks: list[str] = []
     recent_ai_messages: list[AnyMessage] = []
+    canary_guard = CanaryStreamGuard()
     interrupted = False
     cancelled = False
     aiter: Any = None
@@ -354,11 +393,13 @@ async def _stream_graph(
                     if not has_item:
                         break
                     frames, did_interrupt = _translate_stream_item(
-                        item, trace, reply_chunks, recent_ai_messages
+                        item, trace, reply_chunks, recent_ai_messages, canary_guard
                     )
                     interrupted = interrupted or did_interrupt
                     for frame in frames:
                         yield frame
+                if tail_frame := _flush_canary_tail(canary_guard, reply_chunks, trace):
+                    yield tail_frame
     except (asyncio.CancelledError, GeneratorExit):
         cancelled = True
         trace.status = "cancelled"
@@ -367,10 +408,7 @@ async def _stream_graph(
         yield _error_sse_frame(trace, exc, caller.thread_id)
         return
     finally:
-        if thread_lease is not None:
-            thread_lease.release()
-        if slot_lease is not None:
-            slot_lease.release()
+        _release_leases(thread_lease, slot_lease)
         if cancelled:
             _schedule_close_iterator(aiter)
             write_trace_sync(trace.to_record())
