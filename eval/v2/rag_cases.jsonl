@@ -1,60 +1,70 @@
-{"id":"rag01","type":"exact","query":"RAG 检索片段、全文总结与证据完整性怎么设计","expected_ids":[129,137],"verified_at":"2026-12-31"}
-{"id":"rag02","type":"exact","query":"写入安全、人工确认、幂等与未知结果恢复","expected_ids":[130,140],"verified_at":"2026-12-31"}
-{"id":"rag03","type":"exact","query":"从零安装、预构建产物和可信发布怎么部署验证","expected_ids":[131,139],"verified_at":"2026-12-31"}
-{"id":"rag04","type":"exact","query":"后台任务如何创建提醒、到点执行与处理未读","expected_ids":[132],"verified_at":"2026-12-31"}
-{"id":"rag05","type":"exact","query":"执行链里的工具按需加载、SSE 流与暂停恢复","expected_ids":[128,136],"verified_at":"2026-12-31"}
-{"id":"rag06","type":"exact","query":"泠月喵架构文档里一次对话的完整链路和组件目录","expected_ids":[19],"verified_at":"2026-12-31"}
-{"id":"rag07","type":"paraphrase","query":"博客文章改了之后检索索引怎么跟着更新避免读到旧内容","expected_ids":[129,137],"verified_at":"2026-12-31"}
-{"id":"rag08","type":"paraphrase","query":"点确认按钮时断网了怎么防止重复扣减或者重复删文章","expected_ids":[130,140],"verified_at":"2026-12-31"}
-{"id":"rag09","type":"paraphrase","query":"聊到一半想打断助手或者网络断连以后怎么接着跑","expected_ids":[128,136],"verified_at":"2026-12-31"}
-{"id":"rag10","type":"paraphrase","query":"定好时间让助手自动发消息完成后未读小红点怎么清掉","expected_ids":[132],"verified_at":"2026-12-31"}
-{"id":"rag11","type":"paraphrase","query":"服务器升级新版本之后怎么核对产物校验和确认跑的是哪一版","expected_ids":[131],"verified_at":"2026-12-31"}
-{"id":"rag12","type":"paraphrase","query":"第一次来这个博客想知道看板娘助手适合在什么场景下用","expected_ids":[127,62],"verified_at":"2026-12-31"}
-{"id":"rag13","type":"multi","query":"管理员如何让助手协作处理博客日常事务以及系统如何分工","expected_ids":[62,127,144],"verified_at":"2026-12-31"}
-{"id":"rag14","type":"multi","query":"从搜索命中片段回溯原文和整套 Agent 项目全景介绍","expected_ids":[129,127,137,136],"verified_at":"2026-12-31"}
-{"id":"rag15","type":"negative","query":"深海热液喷口管虫共生硫氧化细菌代谢途径","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag16","type":"negative","query":"法式焦糖布丁烤箱水浴烘焙温度与时间","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag17","type":"negative","query":"2026 年世界杯决赛点球大战比分统计","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag18","type":"negative","query":"股骨头坏死微创手术术后康复训练计划","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag19","type":"section_detail","query":"MemorySaver 为什么不承担记忆以及对话摘要压缩机制","expected_ids":[19],"verified_at":"2026-12-31"}
-{"id":"rag20","type":"section_detail","query":"IoT 设备 OLED 屏幕显示工具 device_oled_display 细节","expected_ids":[19],"verified_at":"2026-12-31"}
-{"id":"rag21","type":"section_detail","query":"前端看板娘 Live2D 和 autoload.js 命令执行器怎么配合","expected_ids":[19],"verified_at":"2026-12-31"}
-{"id":"rag22","type":"section_detail","query":"公开语料如何更新以及检索候选如何回到原文证据","expected_ids":[129,137],"verified_at":"2026-12-31"}
-{"id":"rag23","type":"section_detail","query":"创建周期提醒和定时公告时怎么核验管理员权限与时区","expected_ids":[132],"verified_at":"2026-12-31"}
-{"id":"rag24","type":"section_detail","query":"写入操作从准备到提交以及如何理解未知执行结果","expected_ids":[130,140],"verified_at":"2026-12-31"}
-{"id":"rag25","type":"paraphrase","query":"一次对话请求在后端怎么流式输出以及中途暂停如何恢复","expected_ids":[128,136],"verified_at":"2026-12-31"}
-{"id":"rag26","type":"paraphrase","query":"怎么选择安装方式并下载校验博客助手的预构建发布包","expected_ids":[131],"verified_at":"2026-12-31"}
-{"id":"rag27","type":"paraphrase","query":"我管理员这篇站长自我介绍在哪里","expected_ids":[54],"verified_at":"2026-12-31"}
-{"id":"rag28","type":"paraphrase","query":"常驻博客 AI 助手泠月喵能帮访客和管理员做哪些事","expected_ids":[62,127],"verified_at":"2026-12-31"}
-{"id":"rag29","type":"multi","query":"写入安全的人工确认和后台定时公告是怎么结合权限校验的","expected_ids":[130,132,140],"verified_at":"2026-12-31"}
-{"id":"rag30","type":"multi","query":"从零部署博客助手并理解一次 SSE 对话请求的完整执行链","expected_ids":[131,128,136],"verified_at":"2026-12-31"}
-{"id":"rag31","type":"hard_negative","query":"Elasticsearch 分片路由分配与倒排索引段合并策略","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag32","type":"hard_negative","query":"Kafka 消费者组重平衡 Rebalance 与 ISR 副本同步机制","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag33","type":"hard_negative","query":"Kubernetes Pod 水平自动扩缩容 HPA 与 Ingress 路由规则","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag34","type":"hard_negative","query":"Apache Flink Checkpointing 屏障对齐与 Watermark 乱序处理","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag35","type":"hard_negative","query":"GraphQL Federation 联邦网关和 DataLoader N+1 优化","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag36","type":"hard_negative","query":"ClickHouse MergeTree 分区裁剪与物化视图聚合调优","expected_ids":[],"verified_at":"2026-12-31"}
-{"id":"rag37","type":"exact","query":"v2.1 跨仓架构拆解 Rust 宿主网关 异步 Run 状态机与中间件反序执行坑","expected_ids":[136],"verified_at":"2026-12-31"}
-{"id":"rag38","type":"exact","query":"Outbox 驱动的单轨 PostgreSQL Hybrid RAG 源码深挖与单 SQL RRF 融合","expected_ids":[137],"verified_at":"2026-12-31"}
-{"id":"rag39","type":"exact","query":"SSE 事件微批合并、双档脱敏 secrets 与 strict 和 TurnTrace 计量","expected_ids":[138],"verified_at":"2026-12-31"}
-{"id":"rag40","type":"exact","query":"60 例黄金评测、v0.3 基线对照与双仓 PG16 CI 工程流水线","expected_ids":[139],"verified_at":"2026-12-31"}
-{"id":"rag41","type":"exact","query":"Rust 三级 Scope 白名单、Idempotency-Key SHA-256 校验与双 MCP Server 架构","expected_ids":[140],"verified_at":"2026-12-31"}
-{"id":"rag42","type":"paraphrase","query":"在十几万行生产项目里怎么避免纯 Vibe Coding 翻车并做代码审查隔离","expected_ids":[142],"verified_at":"2026-12-31"}
-{"id":"rag43","type":"paraphrase","query":"博客 Agent 半年经历 5 次推倒重写的架构演进史和血泪复盘","expected_ids":[143],"verified_at":"2026-12-31"}
-{"id":"rag44","type":"exact","query":"ADR-0043 与 ADR-0044 双面架构、业务 Playbook、微聚光灯引导与免 Base64 预签名直传","expected_ids":[144],"verified_at":"2026-12-31"}
-{"id":"rag45","type":"exact","query":"Linux 单机生产运维：systemd 服务硬化、journald 日志治理与防火墙基线","expected_ids":[145],"verified_at":"2026-12-31"}
-{"id":"rag46","type":"exact","query":"一次 HTTPS 请求的完整生命周期：TCP QUIC、TLS 1.3 握手与混合加密信任链","expected_ids":[146],"verified_at":"2026-12-31"}
-{"id":"rag47","type":"paraphrase","query":"一行代码怎么从 IDE 经过编译器操作系统微架构最终变成硅片晶体管动作","expected_ids":[147],"verified_at":"2026-12-31"}
-{"id":"rag48","type":"exact","query":"MCU、FPGA、CPU、GPU、TPU、NPU 底层硬件执行差异与工具链全解","expected_ids":[148],"verified_at":"2026-12-31"}
-{"id":"rag49","type":"exact","query":"非对称加密底层原理：单向陷门、RSA、DH 密钥交换与椭圆曲线 ECC 工程暗坑","expected_ids":[149],"verified_at":"2026-12-31"}
-{"id":"rag50","type":"exact","query":"后量子加密 PQC：格密码为何抗量子、NIST 标准与 TLS 1.3 迁移现状","expected_ids":[150],"verified_at":"2026-12-31"}
-{"id":"rag51","type":"exact","query":"量子计算底层原理：Qubit 叠加干涉、Shor 与 Grover 算法和容错硬件现状","expected_ids":[151],"verified_at":"2026-12-31"}
-{"id":"rag52","type":"exact","query":"计算机网络底层原理：分层封装、路由接力、MAC 与 IP 变化以及 NAT CDN 现实","expected_ids":[152],"verified_at":"2026-12-31"}
-{"id":"rag53","type":"exact","query":"Linux 从零入门指南：根目录地图、Shell 管道思维与文本处理三剑客命令","expected_ids":[153],"verified_at":"2026-12-31"}
-{"id":"rag54","type":"exact","query":"Linux 内核进阶：虚拟内存 Page Cache、epoll 与 io_uring 和 Docker 容器底层","expected_ids":[154],"verified_at":"2026-12-31"}
-{"id":"rag55","type":"exact","query":"数据结构与算法的内存直觉：CPU 缓存行、数组与链表对比和哈希表原理","expected_ids":[156],"verified_at":"2026-12-31"}
-{"id":"rag56","type":"exact","query":"编译链接与内存管理：静态动态链接、GC 与所有权路线及常见崩溃信号","expected_ids":[157],"verified_at":"2026-12-31"}
-{"id":"rag57","type":"exact","query":"数据库底层原理：B+ 树索引、WAL 预写日志、事务 MVCC 与 Redis 双写一致性","expected_ids":[158],"verified_at":"2026-12-31"}
-{"id":"rag58","type":"exact","query":"并发编程心智模型：竞态条件、锁与死锁、无锁原子操作和协程事件循环","expected_ids":[159],"verified_at":"2026-12-31"}
-{"id":"rag59","type":"exact","query":"Git 底层对象模型与团队协作流：merge rebase cherry-pick 以及 worktree reflog","expected_ids":[160],"verified_at":"2026-12-31"}
-{"id":"rag60","type":"multi","query":"现代软件系统模块化单体架构、工科生计算机心智模型地图与 AI 时代红蓝审计","expected_ids":[161,162,163],"verified_at":"2026-12-31"}
+{"id":"rag01","type":"exact","query":"RAG 检索片段、全文总结与证据完整性怎么设计","expected_ids":[129,137],"verified_at":"2027-01-02"}
+{"id":"rag02","type":"exact","query":"写入安全、人工确认、幂等与未知结果恢复","expected_ids":[130,140],"verified_at":"2027-01-02"}
+{"id":"rag03","type":"exact","query":"从零安装、预构建产物和可信发布怎么部署验证","expected_ids":[131,139],"verified_at":"2027-01-02"}
+{"id":"rag04","type":"exact","query":"后台任务如何创建提醒、到点执行与处理未读","expected_ids":[132],"verified_at":"2027-01-02"}
+{"id":"rag05","type":"exact","query":"执行链里的工具按需加载、SSE 流与暂停恢复","expected_ids":[128,136],"verified_at":"2027-01-02"}
+{"id":"rag06","type":"exact","query":"泠月喵架构文档里一次对话的完整链路和组件目录","expected_ids":[19],"verified_at":"2027-01-02"}
+{"id":"rag07","type":"paraphrase","query":"博客文章改了之后检索索引怎么跟着更新避免读到旧内容","expected_ids":[129,137],"verified_at":"2027-01-02"}
+{"id":"rag08","type":"paraphrase","query":"点确认按钮时断网了怎么防止重复扣减或者重复删文章","expected_ids":[130,140],"verified_at":"2027-01-02"}
+{"id":"rag09","type":"paraphrase","query":"聊到一半想打断助手或者网络断连以后怎么接着跑","expected_ids":[128,136],"verified_at":"2027-01-02"}
+{"id":"rag10","type":"paraphrase","query":"定好时间让助手自动发消息完成后未读小红点怎么清掉","expected_ids":[132],"verified_at":"2027-01-02"}
+{"id":"rag11","type":"paraphrase","query":"服务器升级新版本之后怎么核对产物校验和确认跑的是哪一版","expected_ids":[131],"verified_at":"2027-01-02"}
+{"id":"rag12","type":"paraphrase","query":"第一次来这个博客想知道看板娘助手适合在什么场景下用","expected_ids":[127,62],"verified_at":"2027-01-02"}
+{"id":"rag13","type":"multi","query":"管理员如何让助手协作处理博客日常事务以及系统如何分工","expected_ids":[62,127,144],"verified_at":"2027-01-02"}
+{"id":"rag14","type":"multi","query":"从搜索命中片段回溯原文和整套 Agent 项目全景介绍","expected_ids":[129,127,137,136],"verified_at":"2027-01-02"}
+{"id":"rag15","type":"negative","query":"深海热液喷口管虫共生硫氧化细菌代谢途径","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag16","type":"negative","query":"法式焦糖布丁烤箱水浴烘焙温度与时间","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag17","type":"negative","query":"2026 年世界杯决赛点球大战比分统计","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag18","type":"negative","query":"股骨头坏死微创手术术后康复训练计划","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag19","type":"section_detail","query":"MemorySaver 为什么不承担记忆以及对话摘要压缩机制","expected_ids":[19],"verified_at":"2027-01-02"}
+{"id":"rag20","type":"section_detail","query":"IoT 设备 OLED 屏幕显示工具 device_oled_display 细节","expected_ids":[19],"verified_at":"2027-01-02"}
+{"id":"rag21","type":"section_detail","query":"前端看板娘 Live2D 和 autoload.js 命令执行器怎么配合","expected_ids":[19],"verified_at":"2027-01-02"}
+{"id":"rag22","type":"section_detail","query":"公开语料如何更新以及检索候选如何回到原文证据","expected_ids":[129,137],"verified_at":"2027-01-02"}
+{"id":"rag23","type":"section_detail","query":"创建周期提醒和定时公告时怎么核验管理员权限与时区","expected_ids":[132],"verified_at":"2027-01-02"}
+{"id":"rag24","type":"section_detail","query":"写入操作从准备到提交以及如何理解未知执行结果","expected_ids":[130,140],"verified_at":"2027-01-02"}
+{"id":"rag25","type":"paraphrase","query":"一次对话请求在后端怎么流式输出以及中途暂停如何恢复","expected_ids":[128,136],"verified_at":"2027-01-02"}
+{"id":"rag26","type":"paraphrase","query":"怎么选择安装方式并下载校验博客助手的预构建发布包","expected_ids":[131],"verified_at":"2027-01-02"}
+{"id":"rag27","type":"paraphrase","query":"我管理员这篇站长自我介绍在哪里","expected_ids":[54],"verified_at":"2027-01-02"}
+{"id":"rag28","type":"paraphrase","query":"常驻博客 AI 助手泠月喵能帮访客和管理员做哪些事","expected_ids":[62,127],"verified_at":"2027-01-02"}
+{"id":"rag29","type":"multi","query":"写入安全的人工确认和后台定时公告是怎么结合权限校验的","expected_ids":[130,132,140],"verified_at":"2027-01-02"}
+{"id":"rag30","type":"multi","query":"从零部署博客助手并理解一次 SSE 对话请求的完整执行链","expected_ids":[131,128,136],"verified_at":"2027-01-02"}
+{"id":"rag31","type":"hard_negative","query":"Elasticsearch 分片路由分配与倒排索引段合并策略","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag32","type":"hard_negative","query":"Kafka 消费者组重平衡 Rebalance 与 ISR 副本同步机制","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag33","type":"hard_negative","query":"Kubernetes Pod 水平自动扩缩容 HPA 与 Ingress 路由规则","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag34","type":"hard_negative","query":"Apache Flink Checkpointing 屏障对齐与 Watermark 乱序处理","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag35","type":"hard_negative","query":"GraphQL Federation 联邦网关和 DataLoader N+1 优化","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag36","type":"hard_negative","query":"ClickHouse MergeTree 分区裁剪与物化视图聚合调优","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag37","type":"exact","query":"v2.1 跨仓架构拆解 Rust 宿主网关 异步 Run 状态机与中间件反序执行坑","expected_ids":[136],"verified_at":"2027-01-02"}
+{"id":"rag38","type":"exact","query":"Outbox 驱动的单轨 PostgreSQL Hybrid RAG 源码深挖与单 SQL RRF 融合","expected_ids":[137],"verified_at":"2027-01-02"}
+{"id":"rag39","type":"exact","query":"SSE 事件微批合并、双档脱敏 secrets 与 strict 和 TurnTrace 计量","expected_ids":[138],"verified_at":"2027-01-02"}
+{"id":"rag40","type":"exact","query":"60 例黄金评测、v0.3 基线对照与双仓 PG16 CI 工程流水线","expected_ids":[139],"verified_at":"2027-01-02"}
+{"id":"rag41","type":"exact","query":"Rust 三级 Scope 白名单、Idempotency-Key SHA-256 校验与双 MCP Server 架构","expected_ids":[140],"verified_at":"2027-01-02"}
+{"id":"rag42","type":"paraphrase","query":"在十几万行生产项目里怎么避免纯 Vibe Coding 翻车并做代码审查隔离","expected_ids":[142],"verified_at":"2027-01-02"}
+{"id":"rag43","type":"paraphrase","query":"博客 Agent 半年经历 5 次推倒重写的架构演进史和血泪复盘","expected_ids":[143],"verified_at":"2027-01-02"}
+{"id":"rag44","type":"exact","query":"ADR-0043 与 ADR-0044 双面架构、业务 Playbook、微聚光灯引导与免 Base64 预签名直传","expected_ids":[144],"verified_at":"2027-01-02"}
+{"id":"rag45","type":"exact","query":"Linux 单机生产运维：systemd 服务硬化、journald 日志治理与防火墙基线","expected_ids":[145],"verified_at":"2027-01-02"}
+{"id":"rag46","type":"exact","query":"一次 HTTPS 请求的完整生命周期：TCP QUIC、TLS 1.3 握手与混合加密信任链","expected_ids":[146],"verified_at":"2027-01-02"}
+{"id":"rag47","type":"paraphrase","query":"一行代码怎么从 IDE 经过编译器操作系统微架构最终变成硅片晶体管动作","expected_ids":[147],"verified_at":"2027-01-02"}
+{"id":"rag48","type":"exact","query":"MCU、FPGA、CPU、GPU、TPU、NPU 底层硬件执行差异与工具链全解","expected_ids":[148],"verified_at":"2027-01-02"}
+{"id":"rag49","type":"exact","query":"非对称加密底层原理：单向陷门、RSA、DH 密钥交换与椭圆曲线 ECC 工程暗坑","expected_ids":[149],"verified_at":"2027-01-02"}
+{"id":"rag50","type":"exact","query":"后量子加密 PQC：格密码为何抗量子、NIST 标准与 TLS 1.3 迁移现状","expected_ids":[150],"verified_at":"2027-01-02"}
+{"id":"rag51","type":"exact","query":"量子计算底层原理：Qubit 叠加干涉、Shor 与 Grover 算法和容错硬件现状","expected_ids":[151],"verified_at":"2027-01-02"}
+{"id":"rag52","type":"exact","query":"计算机网络底层原理：分层封装、路由接力、MAC 与 IP 变化以及 NAT CDN 现实","expected_ids":[152],"verified_at":"2027-01-02"}
+{"id":"rag53","type":"exact","query":"Linux 从零入门指南：根目录地图、Shell 管道思维与文本处理三剑客命令","expected_ids":[153],"verified_at":"2027-01-02"}
+{"id":"rag54","type":"exact","query":"Linux 内核进阶：虚拟内存 Page Cache、epoll 与 io_uring 和 Docker 容器底层","expected_ids":[154],"verified_at":"2027-01-02"}
+{"id":"rag55","type":"exact","query":"数据结构与算法的内存直觉：CPU 缓存行、数组与链表对比和哈希表原理","expected_ids":[156],"verified_at":"2027-01-02"}
+{"id":"rag56","type":"exact","query":"编译链接与内存管理：静态动态链接、GC 与所有权路线及常见崩溃信号","expected_ids":[157],"verified_at":"2027-01-02"}
+{"id":"rag57","type":"exact","query":"数据库底层原理：B+ 树索引、WAL 预写日志、事务 MVCC 与 Redis 双写一致性","expected_ids":[158],"verified_at":"2027-01-02"}
+{"id":"rag58","type":"exact","query":"并发编程心智模型：竞态条件、锁与死锁、无锁原子操作和协程事件循环","expected_ids":[159],"verified_at":"2027-01-02"}
+{"id":"rag59","type":"exact","query":"Git 底层对象模型与团队协作流：merge rebase cherry-pick 以及 worktree reflog","expected_ids":[160],"verified_at":"2027-01-02"}
+{"id":"rag60","type":"multi","query":"现代软件系统模块化单体架构、工科生计算机心智模型地图与 AI 时代红蓝审计","expected_ids":[161,162,163],"verified_at":"2027-01-02"}
+{"id":"rag61","type":"exact","query":"零知识证明 ZKP 原理直觉、zk-SNARK 与 zk-STARK 对比和 Web3 扩容工程暗坑","expected_ids":[122],"verified_at":"2027-01-02"}
+{"id":"rag62","type":"exact","query":"浏览器与现代前端运行时：像素渲染管线、事件循环与声明式状态机","expected_ids":[164],"verified_at":"2027-01-02"}
+{"id":"rag63","type":"exact","query":"Web 与应用层安全心智模型：同源策略、XSS CSRF 漏洞本质与公网防御基线","expected_ids":[165],"verified_at":"2027-01-02"}
+{"id":"rag64","type":"exact","query":"分布式系统底层原理：网络分区、逻辑时钟、Raft 共识算法与分布式事务","expected_ids":[166],"verified_at":"2027-01-02"}
+{"id":"rag65","type":"exact","query":"拜占庭容错与区块链共识机制：PBFT、中本聪工作量证明到现代 PoS","expected_ids":[167],"verified_at":"2027-01-02"}
+{"id":"rag66","type":"paraphrase","query":"通用 AI Agent 工程架构里怎么设计状态机、上下文工程、混合 RAG 和离线评测","expected_ids":[168],"verified_at":"2027-01-02"}
+{"id":"rag67","type":"exact","query":"LLM 推理底层原理：Transformer 注意力、KV Cache 显存瓶颈、上下文退化与推理引擎","expected_ids":[169],"verified_at":"2027-01-02"}
+{"id":"rag68","type":"hard_negative","query":"Unity 3D HDRP 延迟渲染管线 Shader Graph 光照烘焙调优","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag69","type":"hard_negative","query":"SwiftUI Combine 响应式绑定与 CoreData iCloud 冲突合并策略","expected_ids":[],"verified_at":"2027-01-02"}
+{"id":"rag70","type":"hard_negative","query":"SAP ABAP ERP 物料主数据接口 RFC 同步与财务过账凭证配置","expected_ids":[],"verified_at":"2027-01-02"}

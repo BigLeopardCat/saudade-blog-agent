@@ -228,6 +228,14 @@ class InMemoryChunkStore:
         for rrf, lex_s, vec_s, ch in sorted(fused.values(), key=lambda x: x[0], reverse=True):
             if ch.article_id in best_by_article:
                 continue
+            eff_vec = vec_s
+            if (
+                eff_vec is None
+                and mode in ("hybrid", "vector")
+                and query_vector is not None
+                and ch.embedding is not None
+            ):
+                eff_vec = _cosine(query_vector, ch.embedding)
             best_by_article[ch.article_id] = ChunkHit(
                 article_id=ch.article_id,
                 title=ch.title,
@@ -235,7 +243,7 @@ class InMemoryChunkStore:
                 snippet=ch.content[:360],
                 rrf_score=rrf,
                 lexical_score=lex_s,
-                vector_score=vec_s,
+                vector_score=eff_vec,
             )
             if len(best_by_article) >= top_k:
                 break
@@ -400,7 +408,13 @@ class PostgresChunkStore:
             ),
             ranked AS (
                 SELECT f.article_id, c.title, c.heading_path, c.content,
-                       f.rrf_score, f.lex_score, f.vec_score,
+                       f.rrf_score, f.lex_score,
+                       COALESCE(
+                           f.vec_score,
+                           CASE WHEN %s::vector IS NOT NULL AND c.embedding IS NOT NULL
+                                THEN 1.0 - (c.embedding <=> %s::vector)
+                           END
+                       ) AS vec_score,
                        ROW_NUMBER() OVER (
                            PARTITION BY f.article_id ORDER BY f.rrf_score DESC
                        ) AS per_art
@@ -418,7 +432,9 @@ class PostgresChunkStore:
             tsq, tsq, tsq, category_id, category_id, tag_norm, tag_norm, cand_limit,
             vec_param, vec_param, vec_param, category_id, category_id, tag_norm, tag_norm,
             vec_param, cand_limit,
-            rrf_k, rrf_k, top_k,
+            rrf_k, rrf_k,
+            vec_param, vec_param,
+            top_k,
         )
         async with self._pool.connection() as conn:
             await self._register_vector(conn)

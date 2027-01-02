@@ -41,12 +41,13 @@ flowchart LR
 
 ## 3. 分块、单 SQL RRF 融合与双信号门控
 
-- **标题层级感知分块（`agent/v2/rag/chunking.py`）**：解析 Markdown `#`~`######` 标题栈并保护围栏代码块（`` ``` `` / `~~~`）不被截断，默认按 `max_chars=900`、`overlap=120` 切片，保留完整 `heading_path` 与章节路径。
-- **双权重词法列**：为每个分块分别生成 `title_tokens`（标题、分类、标签、章节路径，权重 `'A'`）与 `lexical_tokens`（含正文中英分词，权重 `'C'`），写入 `setweight(to_tsvector('simple', title_tokens), 'A') || setweight(to_tsvector('simple', lexical_tokens), 'C')`。
-- **单 SQL 混合 RRF（`agent/v2/rag/store.py`）**：一次数据库往返内并行完成 `ts_rank_cd` 词法 Top-K 与 `pgvector` 余弦距离 `<=>` Top-K，`FULL OUTER JOIN` 后按 `1/(rrf_k + rank)` 融合并按 `article_id` 去重取最优分块。
-- **Pareto 校准双信号门控（`agent/v2/persistence.py`）**：过滤纯 Top-K 对站外无关问题的误召回。当前 v2.2 生产阈值经 60 例 / 35 篇语料网格扫描标定为：
+- **标题与语义边界感知分块（`agent/v2/rag/chunking.py`）**：解析 Markdown `#`~`######` 标题栈并保护围栏代码块（`` ``` `` / `~~~`）与自然段边界不被拦腰截断，默认按 `max_chars=420`、`overlap=80` 切片，贴合 `bge-small-zh-v1.5` 512-token 上下文窗口（0% 向量尾部静默截断）。
+- **上下文增强向量头 & BGE 查询前缀（`agent/v2/rag/indexer.py`、`worker.py`）**：向量化正文前注入 `[title | heading_path | category | tags]` 上下文头；查询侧读取 `EMBEDDING_PROFILE` 自动附加 `query_prefix`（文档侧保持 `document_prefix=""`）。
+- **双权重词法列与元数据 Pre-filter**：为每个分块生成 `title_tokens`（权重 `'A'`）与 `lexical_tokens`（权重 `'C'`），同时存储 `category_id` 与小写标准化 `tags TEXT[]`（GIN 索引），使带分类/标签限定的 `search_articles` 也能直接走混合 RAG。
+- **单 SQL 混合 RRF（`agent/v2/rag/store.py`）**：一次数据库往返内并行完成 `ts_rank_cd` 词法 Top-K 与 `pgvector` 余弦距离 `<=>` Top-K，`FULL OUTER JOIN` 融合并在 `ranked` CTE 中通过 `COALESCE(f.vec_score, 1.0 - (c.embedding <=> qvec))` 补齐纯词法候选的真实余弦分，堵住 `vec_score IS NULL` 绕过门控的旁路。
+- **Pareto 校准双信号门控（`agent/v2/persistence.py`）**：过滤纯 Top-K 对站外无关问题的误召回。当前生产阈值经 70 例 / 42 篇语料网格扫描标定为：
   - `MIN_VECTOR_SCORE = 0.62`
-  - `MIN_LEXICAL_STRONG_SCORE = 0.80` 且 `MIN_HYBRID_VECTOR_WITH_STRONG_LEX = 0.52`
+  - `MIN_LEXICAL_STRONG_SCORE = 0.80` 且 `MIN_HYBRID_VECTOR_WITH_STRONG_LEX = 0.54`
   - 纯词法降级路径：`MIN_LEXICAL_ONLY_SCORE = 0.60`
   - 低置信告警线：`LOW_CONFIDENCE_TOP_SCORE = 0.65`
 
@@ -54,8 +55,8 @@ flowchart LR
 
 ## 4. 两段式证据完整性与前端来源引用
 
-- **定位与精读分离**：`search_articles` 返回命中文章 ID、章节路径与短摘录用于快速定位；当用户要求全面总结或精确细节时，模型调用 `read_article` 回溯完整原文，避免基于局部切片断章取义。
-- **确定性防编造门禁**：端到端评测（`eval/v2/run.py`）对回复中全部 `/article/<id>` 链接执行确定性证据校验，禁止凭记忆编造未出现在工具输出或页面上下文中的文章编号。
+- **定位与精读分离**：`search_articles` 返回命中文章 ID、层级章节路径与片段（`read_article` 的 `extract_section()` 支持 `"父标题 > 子标题"` 精确匹配）；当用户要求全面总结或精确细节时，模型调用 `read_article` 回溯完整原文，避免基于局部切片断章取义。
+- **运行时 + 评测双层防编造门禁**：除离线评测（`eval/v2/run.py`）外，运行时 `agent/v2/grounding.py` 对回复中未出自本轮工具结果或页面上下文的 `/article/<id>` 链接执行轻量存活性核验，命中 404 时记录观测告警并附加诚实提示。
 - **前端可点击「来源引用」胶囊**：看板娘渲染层（`frontend/public/live2d-widgets/chat-render.js`）仅提取经过同源与正则校验的 `/article/<id>` 链接（最多去重保留 4 条），在助手气泡底部生成 SPA 无刷新跳转胶囊。
 
 ---

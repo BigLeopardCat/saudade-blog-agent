@@ -23,13 +23,13 @@ from config.settings import settings
 
 logger = logging.getLogger(__name__)
 
-# Calibrated via 60-case Pareto gate sweep on single-track PostgreSQL `article_chunk`
-# (35 articles / 432 chunks, `tsvector` + `pgvector` bge-small-zh-v1.5-q8_0, RRF):
-# lifts negative rejection from 60.0% -> 80.0% with zero drop in Hit@1 (86.0%),
-# Hit@3 (94.0%), and MRR@10 (0.9040). See `docs/v2/rag-baseline-v2.2.md`.
+# Calibrated via 70-case Pareto gate sweep on single-track PostgreSQL `article_chunk`
+# (42 articles / 1,016 boundary-aware chunks, contextual header + BGE query_prefix +
+# COALESCE true cosine on lexical-only hits): Hit@1=93.0%, Hit@3=94.7%, Recall@5=82.9%,
+# MRR@10=0.9357, NDCG@5=0.8469, negative rejection=84.6%. See `docs/v2/rag-baseline-v2.2.md`.
 MIN_VECTOR_SCORE = 0.62
 MIN_LEXICAL_STRONG_SCORE = 0.80
-MIN_HYBRID_VECTOR_WITH_STRONG_LEX = 0.52
+MIN_HYBRID_VECTOR_WITH_STRONG_LEX = 0.54
 MIN_LEXICAL_ONLY_SCORE = 0.60
 LOW_CONFIDENCE_TOP_SCORE = 0.65
 

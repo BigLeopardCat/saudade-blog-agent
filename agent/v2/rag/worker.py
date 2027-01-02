@@ -29,6 +29,7 @@ _MAX_EMBED_CHARS = 480
 _RETRY_EMBED_CHARS = 240
 _EMBED_CLIENT: httpx.AsyncClient | None = None
 _EMBED_CLIENT_TIMEOUT: float | None = None
+_EMBED_CLIENT_LOOP: asyncio.AbstractEventLoop | None = None
 
 
 @dataclass(frozen=True)
@@ -101,30 +102,35 @@ def format_embedding_input(
 
 
 async def _get_pooled_embed_client(timeout_s: float) -> httpx.AsyncClient:
-    global _EMBED_CLIENT, _EMBED_CLIENT_TIMEOUT
+    global _EMBED_CLIENT, _EMBED_CLIENT_TIMEOUT, _EMBED_CLIENT_LOOP
+    loop = asyncio.get_running_loop()
     if (
         _EMBED_CLIENT is not None
         and not _EMBED_CLIENT.is_closed
         and timeout_s == _EMBED_CLIENT_TIMEOUT
+        and _EMBED_CLIENT_LOOP is loop
     ):
         return _EMBED_CLIENT
     old = _EMBED_CLIENT
+    old_loop = _EMBED_CLIENT_LOOP
     _EMBED_CLIENT = httpx.AsyncClient(
         timeout=httpx.Timeout(timeout_s),
         trust_env=False,
     )
     _EMBED_CLIENT_TIMEOUT = timeout_s
-    if old is not None and not old.is_closed:
+    _EMBED_CLIENT_LOOP = loop
+    if old is not None and not old.is_closed and old_loop is loop:
         await old.aclose()
     return _EMBED_CLIENT
 
 
 async def close_embedding_client() -> None:
     """Close the pooled OpenAI-compatible embedding HTTP client on shutdown."""
-    global _EMBED_CLIENT, _EMBED_CLIENT_TIMEOUT
+    global _EMBED_CLIENT, _EMBED_CLIENT_TIMEOUT, _EMBED_CLIENT_LOOP
     client = _EMBED_CLIENT
     _EMBED_CLIENT = None
     _EMBED_CLIENT_TIMEOUT = None
+    _EMBED_CLIENT_LOOP = None
     if client is not None and not client.is_closed:
         await client.aclose()
 

@@ -6,6 +6,7 @@ and exports OTLP/HTTP JSON to Langfuse (`/api/public/otel/v1/traces`) or any OTL
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -360,17 +361,21 @@ def build_otlp_payload(
 
 _OTLP_HTTP_CLIENT: httpx.AsyncClient | None = None
 _OTLP_HTTP_TIMEOUT: float | None = None
+_OTLP_HTTP_LOOP: asyncio.AbstractEventLoop | None = None
 
 
 async def _get_otlp_http_client(timeout_s: float) -> httpx.AsyncClient:
-    global _OTLP_HTTP_CLIENT, _OTLP_HTTP_TIMEOUT
+    global _OTLP_HTTP_CLIENT, _OTLP_HTTP_TIMEOUT, _OTLP_HTTP_LOOP
+    loop = asyncio.get_running_loop()
     if (
         _OTLP_HTTP_CLIENT is not None
         and not _OTLP_HTTP_CLIENT.is_closed
         and timeout_s == _OTLP_HTTP_TIMEOUT
+        and _OTLP_HTTP_LOOP is loop
     ):
         return _OTLP_HTTP_CLIENT
     old = _OTLP_HTTP_CLIENT
+    old_loop = _OTLP_HTTP_LOOP
     _OTLP_HTTP_CLIENT = httpx.AsyncClient(
         timeout=httpx.Timeout(timeout_s),
         limits=httpx.Limits(
@@ -381,17 +386,19 @@ async def _get_otlp_http_client(timeout_s: float) -> httpx.AsyncClient:
         trust_env=False,
     )
     _OTLP_HTTP_TIMEOUT = timeout_s
-    if old is not None and not old.is_closed:
+    _OTLP_HTTP_LOOP = loop
+    if old is not None and not old.is_closed and old_loop is loop:
         await old.aclose()
     return _OTLP_HTTP_CLIENT
 
 
 async def close_otlp_http_client() -> None:
     """Close the pooled OTLP/Langfuse HTTP client on application shutdown."""
-    global _OTLP_HTTP_CLIENT, _OTLP_HTTP_TIMEOUT
+    global _OTLP_HTTP_CLIENT, _OTLP_HTTP_TIMEOUT, _OTLP_HTTP_LOOP
     client = _OTLP_HTTP_CLIENT
     _OTLP_HTTP_CLIENT = None
     _OTLP_HTTP_TIMEOUT = None
+    _OTLP_HTTP_LOOP = None
     if client is not None and not client.is_closed:
         await client.aclose()
 
