@@ -23,8 +23,8 @@
 | [ADR-0044](adr/adr-0044-business-playbook-and-micro-tour-guidance.md) | 结构化业务 Playbook 知识库与任务级微聚光灯引导（已全量落地） |
 | [PRD v2](v2/prd.md) | 产品定位、角色场景、非目标清单与量化验收指标 |
 | [v2 工程规范](v2/engineering-standards.md) | 极简准则、严格 CI 门禁（Ruff `C901<=12` / `mypy --strict` / Clippy）与评测规范 |
-| [v2.1 评测与 SLO 对照报告](v2/eval-report-v2.md) | 黄金评测、工具轮次与线上 SLO 对照 |
-| [v2.2 RAG 基线与门控校准报告](v2/rag-baseline-v2.2.md) | 60 例 / 35 篇活语料消融、8 档 Pareto 门控扫描与漂移治理规范 |
+| [v2 评测、红队与 SLO 对照报告](v2/eval-report-v2.md) | 76 条黄金评测、28 条红队对抗与线上 SLO 对照 |
+| [RAG 基线与门控校准报告](v2/rag-baseline-v2.2.md) | 70 例 / 42 篇活语料消融（HNSW 512d）、8 档 Pareto 门控扫描与漂移治理规范 |
 | [双端 /api/v1/ 契约（指针）](v2/api-v1-contract.md) | 指向宿主仓 `/api/v1/*` 单一事实源与跨仓 E2E 守卫入口 |
 | [v0.3 基准快照](v2/baseline-v0.3.md) | 历史基线对照数据（3,685 份 trace） |
 | [外部 MCP 与 OAuth 2.1 接入](mcp-integration.md) | Streamable HTTP `/mcp`、OAuth 2.1 Discovery/PKCE、策略分层、内置 Prompts 与 `pretriage` 规则 |

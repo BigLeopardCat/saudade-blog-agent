@@ -15,10 +15,10 @@
 | SSE 流式引擎 | [agent/v2/streaming.py](../agent/v2/streaming.py) | SSE 帧编码、分级超时边界、悬空 `tool_call` 自愈、HITL 中断提取与 `_stream_graph` |
 | v2 路由门面 | [agent/v2/router.py](../agent/v2/router.py) | `/checkpoint/*`（真 `RemoveMessage` 回滚）、`/automations*`、`/internal/v1/rag/events` 与 `/internal/v1/observability/score` |
 | 原生 Agent 内核 | [agent/v2/graph.py](../agent/v2/graph.py) | LangChain 1.x `create_agent` 装配、CJK/视觉 Token 计数、`SummarizationMiddleware`、HITL 与 Budget 顺序治理 |
-| 上下文中间件 | [agent/v2/middleware.py](../agent/v2/middleware.py) | 步长滞回 **Observation Masking**、旧图 base64 剥离、尾部动态上下文注入、读工具去重熔断与全局输出截断 |
+| 上下文中间件 | [agent/v2/middleware.py](../agent/v2/middleware.py) | 步长滞回 **Observation Masking**、旧图 base64 剥离、尾部动态上下文注入、分桶读工具防循环熔断（`search_articles` / `my_inbox` / `read_article:<id>`）与全局输出截断 |
 | 分层脱敏中间件 | [agent/v2/redaction.py](../agent/v2/redaction.py) | `secrets` / `strict` 双档密钥与 PII 校验脱敏（身份证模 11、银行卡 Luhn、私钥/JWT/DSN）及脱敏遥测 |
 | 风险策略与提示词 | [agent/v2/policy.py](../agent/v2/policy.py) · [prompt.py](../agent/v2/prompt.py) | 三级风险分层（Tier 0/1/2）、中文结构化确认卡、Fail-Closed 与按角色静态系统前缀（保 KV Cache） |
-| 观测与巡检 | [agent/v2/trace.py](../agent/v2/trace.py) · [watchdog.py](../agent/v2/watchdog.py) | 无阻塞脱敏 JSONL Trace（TTFT、Token、KV Cache、脱敏计数）与 0-Token `HealthWatchdog` |
+| 观测、记忆与巡检 | [agent/v2/trace.py](../agent/v2/trace.py) · [observability.py](../agent/v2/observability.py) · [memory.py](../agent/v2/memory.py) · [watchdog.py](../agent/v2/watchdog.py) | 无阻塞脱敏 JSONL Trace + Langfuse v4 全语义 OTel Span、跨会话用户长期记忆（`agent_user_memory`）与 0-Token `HealthWatchdog` |
 
 ## 内置工具（29 核心工具 + 扩展）与 MCP 生态
 
@@ -33,7 +33,7 @@
 
 ## 检索、评测、自进化飞轮与前端挂件
 
-- **Outbox 增量单轨 Hybrid RAG**：[agent/v2/persistence.py](../agent/v2/persistence.py)（帕累托校准双信号门控 `0.60 / 0.60 / 0.50`）、[agent/v2/rag/store.py](../agent/v2/rag/store.py)（PostgreSQL `article_chunk` 标题加权 `tsvector` + `pgvector` RRF 单轨检索）、[agent/v2/rag/worker.py](../agent/v2/rag/worker.py) 与 [agent/v2/rag_sync.py](../agent/v2/rag_sync.py)（HMAC Webhook 即时触发 + Outbox 游标兜底）。
-- **黄金评测与 RAG 消融**：[eval/v2/cases.jsonl](../eval/v2/cases.jsonl)（66 题黄金集 + 链接证据忠实度校验）、[eval/v2/rag_cases.jsonl](../eval/v2/rag_cases.jsonl)（36 题单轨 RAG 消融 & `--sweep` 帕累托扫描）与 [scripts/ci/chat_stack.py](../scripts/ci/chat_stack.py)（跨仓 E2E 契约）。
+- **Outbox 增量单轨 Hybrid RAG**：[agent/v2/persistence.py](../agent/v2/persistence.py)（帕累托校准双信号门控 `0.62 / 0.80 / 0.54`）、[agent/v2/rag/store.py](../agent/v2/rag/store.py)（PostgreSQL `article_chunk` 标题加权 `tsvector` + `pgvector` HNSW `vector(512)` RRF 单轨检索）、[agent/v2/rag/worker.py](../agent/v2/rag/worker.py) 与 [agent/v2/rag_sync.py](../agent/v2/rag_sync.py)（HMAC Webhook 即时触发 + Outbox 游标兜底）。
+- **黄金评测、红队对抗与 RAG 消融**：[eval/v2/cases.jsonl](../eval/v2/cases.jsonl)（76 题黄金集 + `max_tool_calls` 效率上限 + 链接证据忠实度校验）、[eval/v2/redteam_cases.jsonl](../eval/v2/redteam_cases.jsonl)（28 题红队对抗集）、[eval/v2/rag_cases.jsonl](../eval/v2/rag_cases.jsonl)（70 题单轨 RAG 消融，42 篇文章 100% 覆盖 & `--check-drift` / `--sweep`）与 [scripts/ci/chat_stack.py](../scripts/ci/chat_stack.py)（跨仓 E2E 契约）。
 - **SLO 观测与受控 Badcase 飞轮**：[scripts/ops/trace_slo_report.py](../scripts/ops/trace_slo_report.py)、[scripts/ops/harvest_badcases.py](../scripts/ops/harvest_badcases.py)（线上 Trace/反馈脱敏聚类 → 候选回归用例草案）、[scripts/ops/trace_maintenance.py](../scripts/ops/trace_maintenance.py) 与 [scripts/ops/v1_readiness_check.py](../scripts/ops/v1_readiness_check.py)。
 - **前端 Live2D 挂件**：[frontend/src/chat/stream.js](../frontend/src/chat/stream.js)、[frontend/src/chat/error-feedback.js](../frontend/src/chat/error-feedback.js) 与 [frontend/src/chat/protocol.ts](../frontend/src/chat/protocol.ts) 对接 Run/SSE 流、溯源 ID 与带截图报错反馈。

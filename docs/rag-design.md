@@ -1,6 +1,6 @@
 # 单轨 PostgreSQL Hybrid RAG 设计与治理
 
-本文档描述当前主线（v2.2）的博客 RAG 检索与同步架构；核心源码位于 `agent/v2/rag/` 与 `agent/v2/persistence.py`，架构边界见 [ADR-0040](adr/adr-0040-v2-architecture.md) 与 [ADR-0041](adr/adr-0041-v2.1-runtime-convergence.md)，最新实测基线见 [v2.2 RAG 基线报告](v2/rag-baseline-v2.2.md)。
+本文档描述当前主线（v2.3）的博客 RAG 检索与同步架构；核心源码位于 `agent/v2/rag/` 与 `agent/v2/persistence.py`，架构边界见 [ADR-0040](adr/adr-0040-v2-architecture.md) 与 [ADR-0041](adr/adr-0041-v2.1-runtime-convergence.md)，最新实测基线见 [RAG 基线报告](v2/rag-baseline-v2.2.md)。
 
 ---
 
@@ -27,7 +27,7 @@ flowchart LR
 ### 关键设计约束
 
 - **公开边界单一真源**：仅同步与检索宿主公开文章；草稿、私密、隐藏文章不进入 `article_chunk`。深度精读工具 `read_article` 仍实时回源宿主 `/api/v1/public/articles/{id}` 校验当前可见性。
-- **零额外运维组件**：复用已有 PostgreSQL 实例（`pgvector` 扩展 + `tsv` GIN 索引），与 LangGraph checkpoint 和 Run 状态机共享备份与恢复链路。
+- **零额外运维组件**：复用已有 PostgreSQL 实例（`pgvector` 定长 `vector(512)` + `article_chunk_embedding_hnsw`（`m=16, ef_construction=64`）+ `tsv` GIN 索引），与 LangGraph checkpoint 和 Run 状态机共享备份与恢复链路。
 
 ---
 
@@ -55,7 +55,7 @@ flowchart LR
 
 ## 4. 两段式证据完整性与前端来源引用
 
-- **定位与精读分离**：`search_articles` 返回命中文章 ID、层级章节路径与片段（`read_article` 的 `extract_section()` 支持 `"父标题 > 子标题"` 精确匹配）；当用户要求全面总结或精确细节时，模型调用 `read_article` 回溯完整原文，避免基于局部切片断章取义。
+- **定位与精读分离**：`search_articles` 返回命中文章 ID、层级章节路径与片段；`read_article` 的 `extract_section()` 支持 `"父标题 > 子标题"` 精确匹配及逗号分隔多节一次精读（`AUTO_FULL_TEXT_CHARS=6500` 内直接返回全文），并由 `ToolCallIdMiddleware` 实施同文读取单轮防循环熔断（`char_offset <= 0` 上限 2 次，保留长文翻页）。
 - **运行时 + 评测双层防编造门禁**：除离线评测（`eval/v2/run.py`）外，运行时 `agent/v2/grounding.py` 对回复中未出自本轮工具结果或页面上下文的 `/article/<id>` 链接执行轻量存活性核验，命中 404 时记录观测告警并附加诚实提示。
 - **前端可点击「来源引用」胶囊**：看板娘渲染层（`frontend/public/live2d-widgets/chat-render.js`）仅提取经过同源与正则校验的 `/article/<id>` 链接（最多去重保留 4 条），在助手气泡底部生成 SPA 无刷新跳转胶囊。
 

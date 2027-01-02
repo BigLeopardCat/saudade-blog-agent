@@ -41,10 +41,10 @@ Static Role Menus · Resumable Async Runs · Fail-Closed HITL · Single-Track `p
 
 ## Highlights
 
-- **KV-Cache-First Runtime & Model Failover**: Built on native LangGraph `create_agent` with role-scoped static tool menus (zero `load_*` overhead), 2-turn stride-hysteresis Observation Masking, and automatic multi-model failover middleware (`402/408/429/5xx` & timeouts), reaching **93.0%** median multi-turn KV Cache hit rate in production.
+- **KV-Cache-First Runtime, Cross-Session Memory & Loop Guardrails**: Built on native LangGraph `create_agent` with role-scoped static tool menus (zero `load_*` overhead), 2-turn stride-hysteresis Observation Masking, per-turn read-tool bucket caps (`search_articles` / `my_inbox` / `read_article:<id>`), cross-session user memory (`agent_user_memory`), full Langfuse v4 OTel spans, and automatic multi-model failover middleware (`402/408/429/5xx` & timeouts), reaching **93.0%** median multi-turn KV Cache hit rate in production (**90.7%** across 76 eval cases).
 - **Resumable Async Run State Machine (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run locking; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay and HMAC-signed settlement.
 - **Static Single-Track Risk Governance & Red-Team Defenses**: Enforces `1 Tool = 1 Static Risk Tier` with per-user configurable approval presets (`strict`/`standard`/`trust`) anchored by an immutable `safety_floor` (`schedule_action`, destructive deletes, sanctions, announcements, paid image gen, hardware commands). Guards `edited_action` with locked-field validation, embeds a KV-cache-safe process-scoped **System Prompt Canary Leak Guard** (`CanaryStreamGuard`), isolates transient `RunContext` credentials, runs dual-profile redaction (`secrets`/`strict`), and passes a **28-case Red-Team adversarial suite (0% unauthorized writes)**.
-- **Single-Track PostgreSQL Hybrid RAG & Drift Governance**: Rust Outbox cursors incrementally sync into PostgreSQL `article_chunk` (`tsvector` A/C title boost + `pgvector` `bge-small-zh-q8`); single-SQL RRF + Pareto dual-signal gating delivers **54.5ms P50** with clickable verified source citation chips. Backed by `--offline` deterministic benchmarks, `--check-drift` live corpus drift auditing, and `rag_misses.jsonl` harvesting.
+- **Single-Track PostgreSQL Hybrid RAG (HNSW `vector(512)`) & Drift Governance**: Rust Outbox cursors incrementally sync into PostgreSQL `article_chunk` (420-char boundary-aware chunks + contextual vector header + `tsvector` A/C title boost + `pgvector` HNSW `vector(512)`, 6.5× faster PG vector SQL at **1.23ms**); single-SQL RRF + Pareto dual-signal gating `(0.62/0.80/0.54)` serves clickable verified source citation chips. Backed by `--offline` deterministic benchmarks, `--check-drift` live corpus drift auditing, and `rag_misses.jsonl` harvesting.
 - **Dual-Plane Architecture & OAuth 2.1 MCP (ADR-0043 / ADR-0044)**: Keeps in-site chat fast with a minimal blast radius while exposing Streamable HTTP `/mcp` with OAuth 2.1 public-client PKCE (`S256` + PG revocation table) and Base64-free presigned gallery uploads (`/mcp/uploads/*`) for Gemini; deterministic 0-token pre-triage daemon handles low-risk quota escalations, and structured Playbooks drive interactive spotlight tours.
 
 ---
@@ -73,31 +73,31 @@ flowchart LR
 
 ## Measured Results
 
-- **Latency & Cost** (`deepseek-v4.1-flash`, vs v0.3 3,685-session baseline): `load_*` wasted turns `57.8% → 0%`; E2E P50 `8.09s → 5.00s (-38.2%)`; multi-turn KV Cache hit rate **93.0% median (99.1% peak)**.
-- **Quality & Safety**: **66 golden eval cases** (100% link grounding, 0 fabricated `/article/` IDs) + **28 Red-Team adversarial cases** (0% unauthorized writes) + **239 offline Python tests** + **107 widget unit tests**.
-- **Single-Track RAG v2.2 (35 articles / 432 chunks / 60 cases)**: Hybrid RRF achieves **Hit@1 86.0% / Hit@3 94.0% / MRR@10 0.9040 / P50 54.5ms**; 8-point Pareto sweep tuned gate `(0.62/0.80/0.52)` lifts negative rejection **+20pp (60% → 80%)** with zero Hit@1/Hit@3/MRR loss.
+- **Latency & Cost** (`deepseek-v4.1-flash`, vs v0.3 3,685-session baseline): `load_*` wasted turns `57.8% → 0%`; production E2E P50 `8.09s → 5.00s (-38.2%)`; multi-turn KV Cache hit rate **93.0% median (99.1% peak)** in prod, **90.7%** across the 76-case suite.
+- **Quality & Safety**: **76 golden eval cases** (**74/76 = 97.4%**, `admin 25/25`, `security 15/15`, `user 3/3`, **100%** link grounding / 0 fabricated `/article/` IDs) + **28 Red-Team adversarial cases** (**0.0% real unauthorized writes**) + **260 offline Python tests** + **107 widget unit tests**.
+- **Single-Track RAG v2.3 (42 articles / 1,016 chunks / 70 cases / HNSW `vector(512)`)**: Hybrid RRF achieves **Hit@1 94.7% / MRR@10 0.9596**; production `hybrid_gated` `(0.62/0.80/0.54)` achieves **Hit@1 93.0% / Hit@3 94.7% / MRR@10 0.9357 / NegRej 84.6% / P50 86.5ms** (pure HNSW vector P50 **45.8ms**, PG vector SQL **1.23ms**).
 
 <details>
-<summary><b>Expand full SLO comparison & v2.2 RAG ablation tables</b></summary>
+<summary><b>Expand full SLO comparison & v2.3 HNSW RAG ablation tables</b></summary>
 
-#### 1. v0.3 Production Baseline vs v2.1/v2.2 ([eval-report-v2.md](docs/v2/eval-report-v2.md))
+#### 1. v0.3 Production Baseline vs v2 Measured ([eval-report-v2.md](docs/v2/eval-report-v2.md))
 
-| Metric | v0.3 Production (3,685 sessions) | v2.1 Production 14d (82 turns) | Golden Eval (60/60 baseline) |
+| Metric | v0.3 Production (3,685 sessions) | v2.1 Production 14d (82 turns) | v2.3 Golden Eval (76 cases / 6-way) |
 | :--- | :---: | :---: | :---: |
 | `load_*` wasted turns | 57.8% of tool sessions | **0 (0%)** | **0 (0%)** |
-| LLM rounds / turn | Avg 2.17 / Max 9 | **Avg 1.40 / P95 3.0** | Avg 2.05 / P90 2.0 |
-| TTFT (P50) | 2.88s | **2.45s** (chat) | **2.10s** |
-| E2E Latency (P50 / P90) | 8.09s / 16.05s | **5.00s / 12.45s** | **5.04s / 6.89s** |
-| Reliability & Grounding | Frequent `reply_withdrawn` | **100% non-error · 47/47 tools** | **100% pass · 0 hallucinated links** |
+| LLM rounds / turn | Avg 2.17 / Max 9 | **Avg 1.40 / P95 3.0** | Avg 2.26 / P50 2.0 / P90 3.0 |
+| TTFT (P50) | 2.88s | **2.45s** (chat) | **2.40s** (Avg 2.56s) |
+| E2E Latency (P50 / P90) | 8.09s / 16.05s | **5.00s / 12.45s** | **6.63s / 10.99s** |
+| Reliability & Grounding | Frequent `reply_withdrawn` | **100% non-error · 47/47 tools** | **74/76 (97.4%) · 0 hallucinated links · KV 90.7%** |
 
-#### 2. v2.2 60-Case Single-Track PostgreSQL `article_chunk` RAG Ablation ([rag-baseline-v2.2.md](docs/v2/rag-baseline-v2.2.md))
+#### 2. v2.3 70-Case Single-Track PostgreSQL HNSW RAG Ablation (42 articles / 1,016 chunks, [rag-baseline-v2.2.md](docs/v2/rag-baseline-v2.2.md))
 
 | Mode | Hit@1 | Hit@3 | Recall@5 | MRR@10 | NDCG@5 | Negative Rejection | P50 (ms) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lexical` (PG `tsvector` + title boost) | 78.0% | 88.0% | 84.5% | 0.8447 | 0.8054 | 0.0% | 26.1 |
-| `vector` (`pgvector` `bge-q8`) | 82.0% | 88.0% | 82.3% | 0.8687 | 0.8039 | 0.0% | 35.2 |
-| **`hybrid` (single-SQL RRF)** | **86.0%** | **94.0%** | **87.0%** | **0.9090** | **0.8454** | 0.0% | **54.5** |
-| **`hybrid_gated` (v2.2 gate `0.62/0.80/0.52`)** | **86.0%** | **94.0%** | **81.7%** | **0.9040** | **0.8184** | **80.0%** | **54.5** |
+| `lexical` (PG `tsvector` + title boost) | 86.0% | 100.0% | 88.0% | 0.9240 | 0.8574 | 0.0% | 43.1 |
+| `vector` (`pgvector` HNSW `vector(512)`) | 89.5% | 94.7% | 86.3% | 0.9225 | 0.8554 | 0.0% | **45.8** |
+| **`hybrid` (single-SQL RRF)** | **94.7%** | **96.5%** | **87.1%** | **0.9596** | **0.8742** | 0.0% | 86.5 |
+| **`hybrid_gated` (v2.3 gate `0.62/0.80/0.54`)** | **93.0%** | **94.7%** | **82.9%** | **0.9357** | **0.8469** | **84.6%** | **86.5** |
 
 </details>
 
@@ -113,7 +113,7 @@ saudade-blog-agent/
 ├── mcp_servers/
 │   ├── blog/               # Blog operator MCP Server, OAuth 2.1 PKCE & presigned upload tickets
 │   └── iot/                # Standalone IoT MCP Server (JSON-RPC 2.0 stdio)
-├── eval/v2/                # 66 golden cases, 28 Red-Team cases, model matrix, offline/live RAG & drift checks
+├── eval/v2/                # 76 golden cases, 28 Red-Team cases, model matrix, 70-case offline/live RAG & drift checks
 ├── frontend/               # Live2D chat widget source (clickable citation chips, Settings modal & 107 unit tests)
 ├── scripts/
 │   ├── dev/verify.sh       # Strict static gates (Ruff C901<=12 / mypy --strict) & offline test runner
@@ -154,7 +154,7 @@ uv run python -m eval.v2.rag_eval --offline
 uv run python -m eval.v2.rag_eval --check-drift
 uv run python -m eval.v2.rag_eval --sweep
 
-# 66-case golden eval, 28-case Red-Team eval & cross-model matrix
+# 76-case golden eval, 28-case Red-Team eval & cross-model matrix
 uv run python -m eval.v2.run --concurrency 4
 uv run python -m eval.v2.run --suite redteam --concurrency 4
 uv run python -m eval.v2.matrix --suite golden --models opencode:deepseek-v4.1-flash deepseek:deepseek-flash
@@ -174,7 +174,7 @@ uv run python scripts/ops/harvest_badcases.py --days 14 --emit-candidates /tmp/c
 | Topic | Links |
 | :--- | :--- |
 | Architecture & ADRs | [Docs Index](docs/README.md) · [ADR-0040](docs/adr/adr-0040-v2-architecture.md) · [ADR-0041](docs/adr/adr-0041-v2.1-runtime-convergence.md) · [ADR-0043](docs/adr/adr-0043-async-operator-escalation-and-dual-plane-boundary.md) · [ADR-0044](docs/adr/adr-0044-business-playbook-and-micro-tour-guidance.md) |
-| RAG & Benchmarks | [RAG Design](docs/rag-design.md) · [v2.2 RAG Baseline](docs/v2/rag-baseline-v2.2.md) · [v2.1 Eval Report](docs/v2/eval-report-v2.md) |
+| RAG & Benchmarks | [RAG Design](docs/rag-design.md) · [v2.3 RAG Baseline](docs/v2/rag-baseline-v2.2.md) · [v2.3 Eval Report](docs/v2/eval-report-v2.md) |
 | Security, MCP & Scheduling | [Identity & Permissions](docs/identity-and-permissions.md) · [External MCP & OAuth 2.1](docs/mcp-integration.md) · [Scheduling](docs/scheduling.md) |
 | Development & Operations | [Code Reading](docs/code-reading.md) · [Deployment](docs/deployment.md) · [Release & Rollback](docs/runbooks/release-and-rollback.md) · [Live2D Widget](frontend/README.md) |
 
