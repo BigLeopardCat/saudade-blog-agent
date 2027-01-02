@@ -9,6 +9,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from agent.v2.client import BlogV1Client
+from agent.v2.steward.models import wrap_untrusted_content
 from agent.v2.tools.admin_gallery import fetch_admin_gallery
 from agent.v2.tools.public import format_article_card
 
@@ -88,7 +89,12 @@ def _format_admin_list(resource: str, rows: list[dict[str, Any]]) -> str:
         status_map = {0: "待审", 1: "通过", 2: "驳回"}
         return "\n".join(
             f"- #{r.get('id')} [{status_map.get(r.get('approved', 0), '?')}] "
-            f"uid={r.get('user_id')}: {str(r.get('content') or '')[:140]}"
+            f"uid={r.get('user_id')}:\n"
+            + wrap_untrusted_content(
+                str(r.get("content") or ""),
+                source=f"{resource}#{r.get('id')}",
+                max_chars=180,
+            )
             for r in rows
         )
     if resource == "quota_requests":

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import stat
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def save_background_delegation(
         directory.mkdir(parents=True, exist_ok=True)
         os.chmod(directory, 0o700)
         target = _owner_token_path(owner_id, directory)
-        tmp = directory / f".owner_{owner_id}.{os.getpid()}.tmp"
+        tmp = directory / f".owner_{owner_id}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             os.fchmod(fd, 0o600)

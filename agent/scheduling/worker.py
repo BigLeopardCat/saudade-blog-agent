@@ -14,7 +14,7 @@ import signal
 import threading
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -190,6 +190,57 @@ def collect_scheduled_payload(
     }
 
 
+def _dispatch_action_http(
+    client: httpx.Client,
+    *,
+    base: str,
+    token: str,
+    kind: str,
+    run_id: str,
+    name: str,
+    payload: Mapping[str, Any],
+) -> tuple[str, str]:
+    if kind == "publish_announcement":
+        req_body = {
+            "runId": run_id,
+            "title": str(payload.get("title") or name).strip(),
+            "content": str(payload.get("content") or "").strip(),
+        }
+        resp = client.post(
+            f"{base}/api/protected/automation-announcements",
+            headers={"Authorization": f"Bearer {token}"},
+            json=req_body,
+            timeout=15.0,
+        )
+        if resp.status_code >= 500:
+            raise RuntimeError(
+                f"transient HTTP {resp.status_code} publishing announcement: {resp.text[:160]}"
+            )
+        if resp.status_code != 200:
+            return "failed", f"公告发布失败（HTTP {resp.status_code}）：{resp.text[:180]}"
+        data = resp.json().get("data") or {}
+        ann_id = data.get("announcementId")
+        cnt = data.get("notificationCount", 0)
+        return (
+            "completed",
+            f"已按计划发布全站公告 #{ann_id}《{req_body['title']}》，已同步推送给 {cnt} 位用户。",
+        )
+
+    req_body = _build_v1_automation_body(kind, payload)
+    resp = client.post(
+        f"{base}/api/v1/admin/automation-actions",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": f"sched-{run_id}"},
+        json=req_body,
+        timeout=15.0,
+    )
+    if resp.status_code >= 500:
+        raise RuntimeError(f"transient HTTP {resp.status_code} running {kind}: {resp.text[:160]}")
+    if resp.status_code != 200:
+        return "failed", f"后台动作执行失败（HTTP {resp.status_code}）：{resp.text[:180]}"
+    data = resp.json().get("data") or {}
+    return "completed", str(data.get("detail") or f"定时动作 `{kind}` 已完成。")
+
+
 def execute_scheduled_action(
     scheduled_time: datetime,
     run_id: str,
@@ -224,52 +275,25 @@ def execute_scheduled_action(
             "title": _truncate(f"定时任务未执行：{name}", _MAX_TITLE_CHARS),
             "content": _truncate(body, _MAX_NOTICE_CHARS),
             "result_text": body,
+            "status": "failed",
         }
 
-    base = _host_base_url()
     own_client = http_client is None
     client = http_client or httpx.Client(trust_env=False, timeout=15.0)
     try:
-        if kind == "publish_announcement":
-            req_body = {
-                "runId": run_id,
-                "title": str(payload.get("title") or name).strip(),
-                "content": str(payload.get("content") or "").strip(),
-            }
-            resp = client.post(
-                f"{base}/api/protected/automation-announcements",
-                headers={"Authorization": f"Bearer {token}"},
-                json=req_body,
-                timeout=15.0,
-            )
-            if resp.status_code != 200:
-                detail = f"公告发布失败（HTTP {resp.status_code}）：{resp.text[:180]}"
-            else:
-                data = resp.json().get("data") or {}
-                ann_id = data.get("announcementId")
-                cnt = data.get("notificationCount", 0)
-                detail = (
-                    f"已按计划发布全站公告 #{ann_id}《{req_body['title']}》，"
-                    f"已同步推送给 {cnt} 位用户。"
-                )
-        else:
-            req_body = _build_v1_automation_body(kind, payload)
-            resp = client.post(
-                f"{base}/api/v1/admin/automation-actions",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Idempotency-Key": f"sched-{run_id}",
-                },
-                json=req_body,
-                timeout=15.0,
-            )
-            if resp.status_code != 200:
-                detail = f"后台动作执行失败（HTTP {resp.status_code}）：{resp.text[:180]}"
-            else:
-                data = resp.json().get("data") or {}
-                detail = str(data.get("detail") or f"定时动作 `{kind}` 已完成。")
-    except (httpx.HTTPError, ValueError) as exc:
-        detail = f"后台动作请求异常：{exc}"
+        status, detail = _dispatch_action_http(
+            client,
+            base=_host_base_url(),
+            token=token,
+            kind=kind,
+            run_id=run_id,
+            name=name,
+            payload=payload,
+        )
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"transient network error executing {kind}: {exc}") from exc
+    except ValueError as exc:
+        status, detail = "failed", f"后台动作响应解析失败：{exc}"
     finally:
         if own_client:
             client.close()
@@ -279,6 +303,7 @@ def execute_scheduled_action(
         "title": _truncate(f"定时执行回执：{name}", _MAX_TITLE_CHARS),
         "content": _truncate(full, _MAX_NOTICE_CHARS),
         "result_text": full,
+        "status": status,
     }
 
 
@@ -319,6 +344,7 @@ def deliver_scheduled_result(
     title: str,
     content: str,
     result_text: str,
+    status: str = "completed",
     http_client: httpx.Client | None = None,
     token_override: str | None = None,
 ) -> dict[str, Any]:
@@ -334,7 +360,7 @@ def deliver_scheduled_result(
         "title": _truncate(title, _MAX_TITLE_CHARS),
         "content": _truncate(content, _MAX_NOTICE_CHARS),
         "resultText": _truncate(result_text, 60000),
-        "status": "completed",
+        "status": status if status in {"completed", "failed"} else "completed",
     }
     if schedule_id.startswith("sc_") and len(schedule_id) == 35:
         payload["scheduleId"] = schedule_id
@@ -379,6 +405,7 @@ def _step_deliver(
         title=rendered["title"],
         content=rendered["content"],
         result_text=rendered["result_text"],
+        status=rendered.get("status", "completed"),
     )
 
 
@@ -395,6 +422,16 @@ def _step_cleanup_one_shot(schedule_id: str) -> None:
         )
 
 
+def _parse_one_shot_target(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        return dt.replace(tzinfo=_SHANGHAI) if dt.tzinfo is None else dt.astimezone(_SHANGHAI)
+    except ValueError:
+        return None
+
+
 @DBOS.workflow(name=SCHEDULED_WORKFLOW_NAME)
 def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
     """Durable DBOS workflow executed on schedule or manual trigger."""
@@ -403,6 +440,11 @@ def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
     schedule_id = str(ctx.get("schedule_id") or "")
     wf_id = DBOS.workflow_id or f"{schedule_id}-{scheduled_time.isoformat()}"
     run_id = build_run_id(wf_id)
+    one_shot = bool(ctx.get("one_shot"))
+    target_dt = _parse_one_shot_target(ctx.get("run_at")) if one_shot else None
+    fired_at = scheduled_time.astimezone(_SHANGHAI)
+    is_early_manual = bool(target_dt and fired_at < target_dt - timedelta(minutes=2))
+    is_stale_expired = bool(target_dt and fired_at > target_dt + timedelta(hours=24))
     logger.info(
         "[scheduler.worker] Running schedule=%s owner=%s wf=%s run_id=%s",
         schedule_id,
@@ -410,6 +452,23 @@ def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
         wf_id,
         run_id,
     )
+    if is_stale_expired:
+        name = str(ctx.get("name") or "定时任务")
+        body = (
+            f"原定一次性执行时间：{ctx.get('run_at')}（已超过 24 小时宽限期），"
+            "为防止跨年或过期误触发，本次已自动跳过并清理该任务。"
+        )
+        rendered = {
+            "title": _truncate(f"定时任务已过期跳过：{name}", _MAX_TITLE_CHARS),
+            "content": _truncate(body, _MAX_NOTICE_CHARS),
+            "result_text": body,
+            "status": "failed",
+        }
+        _step_deliver(owner_id, schedule_id, run_id, rendered)
+        if schedule_id.startswith("sc_"):
+            _step_cleanup_one_shot(schedule_id)
+        return
+
     rendered = _step_execute(scheduled_time.isoformat(), run_id, ctx)
     receipt = _step_deliver(owner_id, schedule_id, run_id, rendered)
     logger.info(
@@ -418,7 +477,8 @@ def saudade_scheduled_job(scheduled_time: datetime, context: Any) -> None:
         run_id,
         receipt.get("data", receipt),
     )
-    if ctx.get("one_shot") and schedule_id.startswith("sc_"):
+    succeeded = rendered.get("status", "completed") == "completed"
+    if one_shot and succeeded and not is_early_manual and schedule_id.startswith("sc_"):
         _step_cleanup_one_shot(schedule_id)
 
 

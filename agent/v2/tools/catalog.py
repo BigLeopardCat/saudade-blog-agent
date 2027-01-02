@@ -46,8 +46,9 @@ _AUTONOMY_BY_TOOL: dict[str, AutonomyLevel] = {
     "admin_manage_taxonomy": AutonomyLevel.SILENT,
     "admin_manage_todo": AutonomyLevel.SILENT,
     "admin_manage_gallery": AutonomyLevel.SILENT,
-    "ops_memory": AutonomyLevel.SILENT,
+    "ops_memory": AutonomyLevel.NOTIFY,
     "ops_proposals": AutonomyLevel.PROPOSE,
+    "ops_upload_gallery_image": AutonomyLevel.NOTIFY,
     "iot_oled_display": AutonomyLevel.SILENT,
     # L2 Act & notify (reversible admin ops)
     "admin_moderate": AutonomyLevel.NOTIFY,
@@ -88,7 +89,7 @@ def _policy_card_renderer(tool_name: str) -> Callable[[Mapping[str, Any]], CardP
 def _spec_for_tool(tool: BaseTool, roles: frozenset[Role]) -> ToolSpec:
     risk = TOOL_BASE_TIER.get(tool.name, RiskTier.TIER_2_HIGH_WRITE)
     autonomy = _AUTONOMY_BY_TOOL.get(tool.name, AutonomyLevel.NEVER)
-    renderer = _policy_card_renderer(tool.name) if risk is RiskTier.TIER_2_HIGH_WRITE else None
+    renderer = _policy_card_renderer(tool.name) if risk is not RiskTier.TIER_0_READ else None
     return ToolSpec(
         tool=tool,
         roles=roles,
@@ -107,6 +108,7 @@ def build_tool_registry(
     iot_enabled: bool | None = None,
     extension_catalog: str = "",
     steward_store: StewardStore | None = None,
+    on_memory_changed: Callable[[], None] | None = None,
 ) -> ToolRegistry:
     """Assemble the static, ordered `ToolRegistry` for the given caller role."""
     registry = ToolRegistry()
@@ -131,7 +133,12 @@ def build_tool_registry(
         if steward_store is not None and "ops_memory" not in extra_names:
             from mcp_servers.blog.ops_tools import build_ops_memory_tool
 
-            registry.register(_spec_for_tool(build_ops_memory_tool(steward_store), ADMIN_ROLES))
+            registry.register(
+                _spec_for_tool(
+                    build_ops_memory_tool(steward_store, on_changed=on_memory_changed),
+                    ADMIN_ROLES,
+                )
+            )
     extra_roles = (
         ADMIN_ROLES
         if role.is_admin

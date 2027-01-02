@@ -1,7 +1,7 @@
 import {ui} from './locale.js';
 import { createStatusIcon } from './status-icons.js';
-/** @returns {{text: string, steps: import('./host').ProgressStep[], mutatedTools: string[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null, processBox: HTMLDetailsElement | null, initialized: boolean}} */
-export function createReplyState() { return { text: '', steps: [], mutatedTools: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null, processBox: null, initialized: false }; }
+/** @returns {{text: string, steps: import('./host').ProgressStep[], runningEntries: Array<{tool: string, callId: string, line: HTMLDivElement, step: any}>, mutatedTools: string[], typingEl: HTMLDivElement | null, typingTimer: number | null, lastSeq: number, terminal: boolean, traceId: string, errorCode: string, div: HTMLDivElement | null, contentSpan: HTMLElement | null, processBox: HTMLDetailsElement | null, initialized: boolean}} */
+export function createReplyState() { return { text: '', steps: [], runningEntries: [], mutatedTools: [], typingEl: null, typingTimer: null, lastSeq: 0, terminal: false, traceId: '', errorCode: '', div: null, contentSpan: null, processBox: null, initialized: false }; }
 export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ownsRound, staleRound, armIdle, onBubble, handleControl, onAccepted = undefined }) {
     const { messages } = ctx.dom;
     const { scrollToBottom, broadcast, makeProcessBox, getCollapsePref, setCollapsePref } = engine;
@@ -78,11 +78,11 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         if (cnt)
             cnt.textContent = state.steps.length ? `· ${state.steps.length} 步` : '';
     };
-    /** @type {Array<{tool: string, line: HTMLDivElement, step: any}>} */
-    const runningEntries = [];
-    const renderLineContent = (line, cls, text, phase, tool = '') => {
+    const runningEntries = state.runningEntries || (state.runningEntries = []);
+    const renderLineContent = (line, cls, text, phase, tool = '', callId = '') => {
         line.className = 'agent-process-line ' + cls + (phase ? ' is-' + phase : '');
         if (tool) line.dataset.tool = tool;
+        if (callId) line.dataset.callId = callId;
         const iconKind = phase === 'error'
             ? 'error'
             : phase === 'done'
@@ -109,7 +109,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
             const cleanText = rawText.startsWith('正在')
                 ? (settledPhase === 'error' ? '执行中断：' : '已完成：') + rawText.slice(2).replace(/[…\.]+$/, '')
                 : rawText;
-            renderLineContent(entry.line, entry.step?.cls || 'step', cleanText, settledPhase, entry.tool);
+            renderLineContent(entry.line, entry.step?.cls || 'step', cleanText, settledPhase, entry.tool, entry.callId);
             if (entry.step) {
                 entry.step.text = cleanText;
                 entry.step.phase = settledPhase;
@@ -122,46 +122,69 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
                 const cleanText = rawText.startsWith('正在')
                     ? (settledPhase === 'error' ? '执行中断：' : '已完成：') + rawText.slice(2).replace(/[…\.]+$/, '')
                     : rawText;
-                renderLineContent(node, 'step', cleanText, settledPhase, node.dataset.tool || '');
+                renderLineContent(node, 'step', cleanText, settledPhase, node.dataset.tool || '', node.dataset.callId || '');
             });
         }
         for (const s of state.steps) {
             if (s && s.phase === 'running') s.phase = settledPhase;
         }
     };
-    const addStep = (cls, text, phase = null, tool = '') => {
+    const addStep = (cls, text, phase = null, tool = '', callId = '') => {
         if ((phase === 'done' || phase === 'error') && runningEntries.length) {
             let matchIdx = -1;
-            for (let i = runningEntries.length - 1; i >= 0; i--) {
-                if (!tool || runningEntries[i].tool === tool) {
-                    matchIdx = i;
-                    break;
+            if (callId) {
+                matchIdx = runningEntries.findIndex(e => e.callId === callId);
+            }
+            if (matchIdx < 0) {
+                for (let i = runningEntries.length - 1; i >= 0; i--) {
+                    if (!tool || runningEntries[i].tool === tool) {
+                        matchIdx = i;
+                        break;
+                    }
                 }
             }
             if (matchIdx >= 0) {
                 const [entry] = runningEntries.splice(matchIdx, 1);
-                renderLineContent(entry.line, cls, text, phase, tool || entry.tool);
+                const resolvedCallId = callId || entry.callId || '';
+                renderLineContent(entry.line, cls, text, phase, tool || entry.tool, resolvedCallId);
                 entry.step.cls = cls;
                 entry.step.text = text;
                 entry.step.phase = phase;
                 if (tool) entry.step.tool = tool;
+                if (resolvedCallId) entry.step.callId = resolvedCallId;
                 refreshCount();
                 scrollToBottom(messages, false, true);
-                broadcast({ t: 'process', text, cls, phase, tool: tool || entry.tool, replaceRunning: true, roundId });
+                broadcast({
+                    t: 'process', text, cls, phase,
+                    tool: tool || entry.tool,
+                    ...(resolvedCallId ? { callId: resolvedCallId } : {}),
+                    replaceRunning: true, roundId,
+                });
                 return;
             }
         }
         const line = document.createElement('div');
-        renderLineContent(line, cls, text, phase, tool);
+        renderLineContent(line, cls, text, phase, tool, callId);
         engine.appendProcessLine(ensureProcessBox(), line);
-        const stepRecord = { cls, text, ...(phase ? { phase } : {}), ...(tool ? { tool } : {}) };
+        const stepRecord = {
+            cls, text,
+            ...(phase ? { phase } : {}),
+            ...(tool ? { tool } : {}),
+            ...(callId ? { callId } : {}),
+        };
         state.steps.push(stepRecord);
         if (phase === 'running') {
-            runningEntries.push({ tool: tool || '', line, step: stepRecord });
+            runningEntries.push({ tool: tool || '', callId: callId || '', line, step: stepRecord });
         }
         refreshCount();
         scrollToBottom(messages, false, true);
-        broadcast({ t: 'process', text, cls, ...(phase ? { phase } : {}), ...(tool ? { tool } : {}), roundId });
+        broadcast({
+            t: 'process', text, cls,
+            ...(phase ? { phase } : {}),
+            ...(tool ? { tool } : {}),
+            ...(callId ? { callId } : {}),
+            roundId,
+        });
     };
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -219,7 +242,7 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
                 state.mutatedTools.push(ev.tool);
             if (typeof data === 'string') {
                 const phase = ev.phase || (ev.status === 'error' ? 'error' : ev.status ? 'done' : null);
-                addStep('step', data, phase, ev.tool || '');
+                addStep('step', data, phase, ev.tool || '', ev.callId || '');
             } else {
                 window.__waifuWorkProgress.upsert(ensureProcessBox(), data, line => engine.appendProcessLine(processBox, line));
                 const step = state.steps.find(item => item.work?.id === data.work.id);
@@ -254,7 +277,9 @@ export async function receiveReply(resp, { state, ctx, engine, opts, roundId, ow
         protocol.feed(decoder.decode());
         protocol.finish();
     } finally {
-        finalizePendingSteps(state.errorCode ? 'error' : 'done');
+        if (state.terminal) {
+            finalizePendingSteps(state.errorCode ? 'error' : 'done');
+        }
         try { reader.releaseLock(); } catch (_) { }
     }
 }

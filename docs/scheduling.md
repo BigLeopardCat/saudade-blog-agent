@@ -1,6 +1,6 @@
 # 管理员后台定时任务（DBOS v3.4）
 
-后台定时任务作为可选扩展挂载在 `ExtensionRegistry`（`dbos_scheduler`），仅在 **`SCHEDULING_ENABLED=true` 且 PostgreSQL DBOS 连接就绪** 时向 `admin` / `superadmin` 暴露按风险拆分的两个工具：`manage_schedule`（Tier 1，常规查询/新建/启停/试跑）与 `cancel_schedule`（Tier 2，永久取消，强制 HITL 确认）。未启用或连接不可用时自动隐藏，绝不暴露占位工具。
+后台定时任务作为可选扩展挂载在 `ExtensionRegistry`（`dbos_scheduler`），仅在 **`SCHEDULING_ENABLED=true` 且 PostgreSQL DBOS 连接就绪** 时向 `admin` / `superadmin` 暴露按风险拆分的三个工具：`manage_schedule`（Tier 1，常规查询/提醒与巡检新建/启停/试跑）、`schedule_action`（Tier 2 安全红线，强制 HITL 确认，用于创建定时执行写动作）与 `cancel_schedule`（Tier 2，永久取消）。未启用或连接不可用时自动隐藏，绝不暴露占位工具。
 
 ---
 
@@ -27,13 +27,20 @@ flowchart LR
 ## 2. 支持的能力与安全护栏
 
 ### 支持的任务类型（`kind`）
-1. **`reminder`（定时提醒）**：按 Cron 准点将已批准提醒正文投递为博主站内通知，零模型消耗、完全确定性。
-2. **`site_digest`（站点运营与健康巡检简报）**：按 Cron 拉取主站只读 `/api/v1/admin/overview`、`/api/v1/admin/diagnostics` 与 `/api/v1/admin/todos`，汇总文章数、近期阅读、待审评论/留言、CPU/内存/核心服务状态与近期待办，投递站内通知。
-3. **`custom_brief`（带巡检说明的站点简报）**：在 `site_digest` 基础上附带任务巡检关注点说明，结果以结构化简报投递站内通知。
+- **提醒与只读巡检（`manage_schedule`，支持周期 `cron` 或一次性 `run_at`）**：
+  1. `reminder`（定时提醒）：准点将已批准提醒正文投递为站内通知；
+  2. `site_digest`（站点巡检简报）：汇总 `/api/v1/admin/{overview,diagnostics,todos}` 投递通知；
+  3. `custom_brief`（定制巡检简报）：附带关注点说明的站点简报。
+- **预批准结构化写动作（`schedule_action`，不可降级 HITL 确认红线，支持周期 `cron` 或一次性 `run_at`）**：
+  4. `publish_announcement`：按 `runId` 幂等调用 `POST /api/protected/automation-announcements` 定时发布全站公告；
+  5. `cleanup_notifications`：按 `Idempotency-Key` 调用 `POST /api/v1/admin/automation-actions` 清理已读非公告、非标星通知；
+  6. `mark_notifications_read`：定时将非公告未读通知标为已读；
+  7. `publish_talk`：定时发布说说；
+  8. `publish_article`：定时公开指定草稿/私密文章并触发 RAG 增量同步。
 
 ### 硬性安全边界
-- **严禁无人值守破坏性写入**：后台 Worker 仅使用 `Scope::Background` 委托令牌，Rust 宿主在中间件层强制禁止其调用任何文章/图库/账号/公告写接口，仅允许只读 `GET` 与幂等结果投递 `POST /api/v1/admin/automation-results`。
-- **静态单轨风险边界**：`manage_schedule(action="list")` 为只读（支持去重），`create` / `pause` / `resume` / `trigger` 归属 Tier 1 直接执行并返回回执；永久取消任务独立拆分为 Tier 2 工具 `cancel_schedule`，强制进入 `HumanInTheLoopMiddleware` 确认卡。
+- **严禁无人值守自由发挥**：后台 Worker 仅使用 `Scope::Background` 委托令牌，Rust 宿主在 `permissions.rs` 中间件层仅放行受控只读接口、幂等结果投递 `/api/v1/admin/automation-results` 与预批准结构化端点 `/api/protected/automation-announcements`、`/api/v1/admin/automation-actions`。
+- **静态单轨与不可降级红线**：`schedule_action` 锁死在 `IMMUTABLE_CONFIRM_TOOLS`，且在 HITL `edit` 中锁定 `action_kind/cron/run_at/older_than_days/include_unread` 防止提权；一次性任务超过 24 小时宽限期自动跳过并清理，防止跨年误触；瞬时 5xx/网络故障抛出异常交由 DBOS 按幂等键安全重试。
 - **防刷屏与多管理员隔离**：
   - 仅接受标准 5 段 Cron 表达式（时区固定 `Asia/Shanghai`），拒绝相邻间隔 `< 5 分钟` 的高频表达式（如 `* * * * *`）；
   - 禁用停机历史补跑（`automatic_backfill=False`），每名管理员最多维护 **20** 个任务；

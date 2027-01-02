@@ -20,12 +20,31 @@
     if (created) append(line);
     return true;
   };
-  const snapshot = item => ({cls:item.cls || 'step',text:item.text,
-    ...(valid(item.work) ? {work:{id:item.work.id,stage:item.work.stage,status:item.work.status}} : {})});
+  const snapshot = item => ({
+    cls: item.cls || 'step',
+    text: item.text,
+    ...(item.phase && ['running', 'done', 'error'].includes(item.phase) ? { phase: item.phase } : {}),
+    ...(typeof item.tool === 'string' && item.tool ? { tool: item.tool } : {}),
+    ...(typeof item.callId === 'string' && item.callId ? { callId: item.callId } : {}),
+    ...(valid(item.work) ? { work: { id: item.work.id, stage: item.work.stage, status: item.work.status } } : {}),
+  });
   const fromLine = line => {
-    const work = {id:line.dataset.workId,stage:line.dataset.workStage,status:line.dataset.workStatus};
-    return snapshot({cls:valid(work) ? 'work' : line.classList.contains('continuation') ? 'continuation' : 'step',
-      text:line.textContent,work});
+    const work = { id: line.dataset.workId, stage: line.dataset.workStage, status: line.dataset.workStatus };
+    const phase = line.classList.contains('is-error')
+      ? 'error'
+      : line.classList.contains('is-done')
+        ? 'done'
+        : line.classList.contains('is-running')
+          ? 'running'
+          : undefined;
+    return snapshot({
+      cls: valid(work) ? 'work' : line.classList.contains('continuation') ? 'continuation' : 'step',
+      text: line.textContent,
+      phase,
+      tool: line.dataset.tool || '',
+      callId: line.dataset.callId || '',
+      work,
+    });
   };
   g.__waifuWorkProgress = {valid, upsert, snapshot, fromLine};
 })(globalThis);

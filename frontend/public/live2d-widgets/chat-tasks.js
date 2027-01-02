@@ -154,7 +154,7 @@
         const more = ui.nodeText(appendText(body, 'a', '当前展示 20 条执行中的生图任务，其他任务可到图库查看。'), "当前展示 20 条执行中的生图任务，其他任务可到图库查看。", {});
         more.href = '/dashboard/albums';
       }
-      if (!waiting.length && !running.length && !schedules.length && !images.length && !pausedFailed && !imageFailed)
+      if (!waiting.length && !running.length && !schedules.length && !images.length && !scheduleFailed && !pausedFailed && !imageFailed)
         ui.nodeText(appendText(body, 'p', '目前没有待执行或挂起的任务。'), "目前没有待执行或挂起的任务。", {});
       running.forEach(row => {
         const details = document.createElement('details'); details.className = 'chat-task-item';
@@ -200,33 +200,44 @@
         if (scheduled && row.result?.preview) appendText(details, 'p', row.result.preview);
         if (row.condition) ui.nodeText(appendText(details, 'p', `触发后等待文章 ${row.condition.article_id} 公开，满足条件再执行。`, 'chat-task-meta'), "触发后等待文章 {0} 公开，满足条件再执行。", {"0": row.condition.article_id});
         const actions = document.createElement('div'); actions.className = 'chat-task-actions';
+        const setRowBusy = busy => {
+          actions.querySelectorAll('button').forEach(b => { b.disabled = busy; });
+        };
         if (scheduled) {
           const toggleAction = rowStatus === 'paused' ? 'resume' : 'pause';
           const toggleBtn = appendText(actions, 'button', rowStatus === 'paused' ? '恢复任务' : '暂停任务');
           toggleBtn.type = 'button';
           toggleBtn.addEventListener('click', async () => {
-            toggleBtn.disabled = true;
+            const tk = token();
+            setRowBusy(true);
             try {
               await request('/api/chat/schedules/cancel', { schedule_id: rowId, version: row.version, action: toggleAction });
+              if (token() !== tk) return;
               await refresh(true);
             } catch (error) {
+              if (token() !== tk) return;
               ctx.ui.notify?.(error.message, 'error');
+              if (error.status === 409) await refresh(true);
             } finally {
-              toggleBtn.disabled = false;
+              if (token() === tk) setRowBusy(false);
             }
           });
           const runNowBtn = appendText(actions, 'button', '立即执行');
           runNowBtn.type = 'button';
           runNowBtn.addEventListener('click', async () => {
-            runNowBtn.disabled = true;
+            const tk = token();
+            setRowBusy(true);
             try {
               await request('/api/chat/schedules/cancel', { schedule_id: rowId, version: row.version, action: 'trigger' });
+              if (token() !== tk) return;
               ctx.ui.notify?.('已触发执行，结果将通过站内通知推送', 'info');
               await refresh(true);
             } catch (error) {
+              if (token() !== tk) return;
               ctx.ui.notify?.(error.message, 'error');
+              if (error.status === 409) await refresh(true);
             } finally {
-              runNowBtn.disabled = false;
+              if (token() === tk) setRowBusy(false);
             }
           });
         } else {
@@ -278,14 +289,20 @@
       const busy = !!(images.some(row => ['generating','saving'].includes(row.status))
         || ctx.state.isSending || ctx.state.approvalBusy || ctx.ui.isResumingTask?.()
         || Object.keys(ctx.state.remoteRounds || {}).length);
-      const pausedCount = paused.length + schedules.filter(row => row.status === 'paused').length;
+      const pausedCount = paused.length + schedules.filter(row => normStatus(row) === 'paused').length;
       const state = signal({ ready, busy, paused: pausedCount || ctx.ui.currentPausedTask?.() });
       const labels = { checking: '正在检查对话服务', ready: '对话服务正常', busy: '正在处理任务',
         paused: '有挂起的任务', offline: '对话服务不可用' };
       lamp.dataset.state = state; ui.attr(lamp, 'title', labels[state]); ui.attr(lamp, 'aria-label', labels[state]);
-      const next = schedules.filter(hasCountdown)
+      const nowMs = Date.now() + clockOffset;
+      const next = schedules
+        .filter(row => {
+          if (!hasCountdown(row)) return false;
+          const ts = Date.parse(row.next_run_at || row.run_at);
+          return Number.isFinite(ts) && ts > nowMs - 60000;
+        })
         .sort((a, b) => Date.parse(a.next_run_at || a.run_at) - Date.parse(b.next_run_at || b.run_at))[0];
-      const time = next ? countdown(next.next_run_at || next.run_at, Date.now() + clockOffset) : '';
+      const time = next ? countdown(next.next_run_at || next.run_at, nowMs) : '';
       scheduledChip.hidden = !next; pausedChip.hidden = !pausedCount;
       if (time) scheduledChip.querySelector('span').textContent = time;
       ui.text(pausedChip.querySelector('span'), '待继续 {0}', {0: pausedCount});

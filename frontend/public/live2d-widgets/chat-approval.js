@@ -539,7 +539,8 @@
           }
           const runBody = await runResp.json();
           const st = runBody?.status || runBody?.data?.status || '';
-          if (st && st !== 'interrupted') {
+          const resolved = Boolean(runBody?.proposal_resolved ?? runBody?.data?.proposal_resolved);
+          if ((st && st !== 'interrupted') || resolved) {
             const shouldPersist = read(conv).active === v2Ask.id;
             ctx.state.pendingAsk = null;
             askSettle('此操作已不再等待确认，请查看后续结果。', 'settled',

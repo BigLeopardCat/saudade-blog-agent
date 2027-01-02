@@ -71,7 +71,7 @@ _DESTRUCTIVE_TOOLS = frozenset({
     "admin_delete_records",
     "admin_sanction_account",
     "cancel_schedule",
-    "my_delete_messages",
+    "schedule_action",
 })
 
 _HIGH_IMPACT_TOOLS = _DESTRUCTIVE_TOOLS | frozenset({
@@ -84,6 +84,7 @@ _HIGH_IMPACT_TOOLS = _DESTRUCTIVE_TOOLS | frozenset({
 _OPEN_WORLD_TOOLS = frozenset({"generate_image", "ops_upload_gallery_image"})
 
 _UNTRUSTED_LIST_RESOURCES = frozenset({
+    "all",
     "comments",
     "guestbook",
     "quota_requests",
@@ -377,6 +378,7 @@ class BlogMcpServer:
         semantic_search: Callable[[str, int], list[dict[str, Any]]] | None = None,
         extra_tools: Sequence[BaseTool] = (),
         extension_catalog: str = "",
+        on_memory_changed: Callable[[], None] | None = None,
     ) -> None:
         self._client = client or BlogV1Client(timeout=30.0)
         self._owns_client = client is None
@@ -388,7 +390,9 @@ class BlogMcpServer:
             if allow_destructive is None
             else bool(allow_destructive)
         )
-        ops_tools = build_ops_tools(self._client, self._store)
+        ops_tools = build_ops_tools(
+            self._client, self._store, on_memory_changed=on_memory_changed
+        )
         self._registry: ToolRegistry = build_tool_registry(
             role=Role.ADMIN,
             client=self._client,

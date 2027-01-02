@@ -31,6 +31,7 @@ IMMUTABLE_CONFIRM_TOOLS: frozenset[str] = frozenset({
     "admin_delete_records",
     "admin_sanction_account",
     "admin_publish_announcement",
+    "schedule_action",
     "generate_image",
     "iot_send_command",
 })
@@ -41,8 +42,8 @@ RELAXABLE_TIER2_TOOLS: frozenset[str] = frozenset({
     "my_delete_notifications",
     "my_delete_messages",
     "cancel_schedule",
-    "schedule_action",
     "admin_reply_comment",
+    "ops_memory",
 })
 
 # Static baseline tier for every built-in v2 tool.
@@ -80,7 +81,6 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_manage_account": RiskTier.TIER_1_LOW_WRITE,
     "admin_manage_gallery": RiskTier.TIER_1_LOW_WRITE,
     "admin_image_generation": RiskTier.TIER_1_LOW_WRITE,
-    "ops_memory": RiskTier.TIER_1_LOW_WRITE,
     "ops_proposals": RiskTier.TIER_1_LOW_WRITE,
     "ops_resolve_escalation": RiskTier.TIER_1_LOW_WRITE,
     "ops_upload_gallery_image": RiskTier.TIER_1_LOW_WRITE,
@@ -93,6 +93,7 @@ TOOL_BASE_TIER: dict[str, RiskTier] = {
     "admin_sanction_account": RiskTier.TIER_2_HIGH_WRITE,
     "admin_publish_announcement": RiskTier.TIER_2_HIGH_WRITE,
     "admin_reply_comment": RiskTier.TIER_2_HIGH_WRITE,
+    "ops_memory": RiskTier.TIER_2_HIGH_WRITE,
     "cancel_schedule": RiskTier.TIER_2_HIGH_WRITE,
     "schedule_action": RiskTier.TIER_2_HIGH_WRITE,
     "generate_image": RiskTier.TIER_2_HIGH_WRITE,
@@ -139,6 +140,7 @@ _READ_ONLY_SUBACTIONS: dict[str, frozenset[str]] = {
     "admin_image_generation": frozenset({"options", "list", "detail"}),
     "ops_memory": frozenset({"list"}),
     "ops_proposals": frozenset({"list"}),
+    "ops_upload_gallery_image": frozenset({"check_ticket"}),
 }
 
 
@@ -359,6 +361,10 @@ _TOOL_TITLES: dict[str, str] = {
     "my_delete_notifications": "删除本人通知",
     "my_delete_messages": "删除本人站内信",
     "my_support": "客服与工单",
+    "request_operator_decision": "向运营官发起异步协作",
+    "ops_memory": "运营记忆与限时口径",
+    "ops_proposals": "运营改进提案",
+    "ops_resolve_escalation": "审批异步升级申请",
     "manage_schedule": "定时任务",
     "schedule_action": "创建定时执行动作",
     "cancel_schedule": "永久取消定时任务",
@@ -531,7 +537,14 @@ _DETAIL_KEYS: tuple[tuple[str, str], ...] = (
     ("text", "内容"),
     ("prompt", "画面描述"),
     ("task_prompt", "执行内容"),
+    ("action_kind", "执行动作"),
+    ("run_at", "一次性时间"),
     ("cron", "执行周期"),
+    ("older_than_days", "天数阈值"),
+    ("include_unread", "含未读通知"),
+    ("kind", "分类"),
+    ("key", "键名"),
+    ("ttl_hours", "有效时长(小时)"),
 )
 
 

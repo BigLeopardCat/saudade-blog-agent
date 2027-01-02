@@ -325,10 +325,14 @@ export function createSettingsPanel(ctx, engine) {
             win.classList.remove('is-dragging');
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            window.removeEventListener('blur', onUp);
             saveRect(winRect);
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+        window.addEventListener('blur', onUp);
     });
     titlebar.addEventListener('dblclick', (e) => {
         const target = e.target instanceof Element ? e.target : null;
@@ -377,10 +381,14 @@ export function createSettingsPanel(ctx, engine) {
             win.classList.remove('is-dragging');
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            window.removeEventListener('blur', onUp);
             saveRect(winRect);
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+        window.addEventListener('blur', onUp);
     });
 
     window.addEventListener('resize', () => {
@@ -414,12 +422,15 @@ export function createSettingsPanel(ctx, engine) {
     };
     applyUiPrefs(prefs.ui);
 
+    let saveSeq = 0;
     const persistPreferences = async () => {
         applyUiPrefs(prefs.ui);
+        const seq = ++saveSeq;
+        const snapshot = prefs;
         const token = readToken();
         if (!token) {
             setStatus('已保存到本机', 'ok');
-            broadcastSettings({ t: 'prefs_sync', prefs });
+            broadcastSettings({ t: 'prefs_sync', convId: null, prefs: snapshot });
             return;
         }
         saving = true;
@@ -432,24 +443,26 @@ export function createSettingsPanel(ctx, engine) {
                     'Content-Type': 'application/json',
                     Authorization: 'Bearer ' + token,
                 },
-                body: JSON.stringify(prefs),
+                body: JSON.stringify(snapshot),
                 signal: AbortSignal.timeout(10000),
             });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const body = await resp.json();
+            if (seq !== saveSeq) return;
             const data = body?.data || body;
             if (data?.preferences) prefs = data.preferences;
             if (Array.isArray(data?.approval_catalog)) catalog = data.approval_catalog;
             applyUiPrefs(prefs.ui);
             setStatus('已同步保存', 'ok');
-            broadcastSettings({ t: 'prefs_sync', prefs, catalog });
+            broadcastSettings({ t: 'prefs_sync', convId: null, prefs, catalog });
             render();
         }
         catch (_) {
+            if (seq !== saveSeq) return;
             setStatus('保存失败，请重试', 'error');
         }
         finally {
-            saving = false;
+            if (seq === saveSeq) saving = false;
         }
     };
 

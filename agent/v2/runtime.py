@@ -9,6 +9,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -160,7 +161,7 @@ class V2Runtime:
         self._support_extension_catalog: str = ""
         self._support_ext_refreshed_at: float = 0.0
         self._support_ext_refresh_task: asyncio.Task[None] | None = None
-        self._directives_cache: tuple[str, ...] = ()
+        self._directives_cache: tuple[tuple[str, datetime | None], ...] = ()
         self._directives_refreshed_at: float = 0.0
         self.run_store: RunStore = run_store or InMemoryRunStore()
         self.run_manager = RunManager(
@@ -306,26 +307,54 @@ class V2Runtime:
                 break
         return tuple(lines)
 
+    def invalidate_directives_cache(self) -> None:
+        """Expire the in-process site directives cache after an `ops_memory` mutation."""
+        self._directives_refreshed_at = 0.0
+        self._directives_cache = ()
+
     async def load_site_directives(self) -> tuple[str, ...]:
         """Load active, non-expired site-wide temporary directives (30s TTL cache)."""
         if self.steward_store is None:
             return ()
+        now_utc = datetime.now(UTC)
         now_mono = time.monotonic()
-        if (now_mono - self._directives_refreshed_at) < 30.0:
-            return self._directives_cache
+        cache_fresh = (
+            self._directives_refreshed_at > 0.0
+            and (now_mono - self._directives_refreshed_at) < 30.0
+        )
+        if cache_fresh:
+            return tuple(
+                text for text, exp in self._directives_cache if exp is None or exp > now_utc
+            )
         try:
             items = await self.steward_store.list_active_directives(limit=6)
         except Exception:  # noqa: BLE001
             logger.debug("[v2.runtime] failed to load site directives", exc_info=True)
-            return self._directives_cache
-        lines: list[str] = []
+            return tuple(
+                text for text, exp in self._directives_cache if exp is None or exp > now_utc
+            )
+        cached: list[tuple[str, datetime | None]] = []
         for item in items:
             content = " ".join(item.content.split())[:220]
-            if content:
-                lines.append(f"[{item.key}] {content}")
-        self._directives_cache = tuple(lines)
+            if not content:
+                continue
+            exp_dt: datetime | None = None
+            if item.expires_at:
+                try:
+                    parsed = datetime.fromisoformat(item.expires_at.replace("Z", "+00:00"))
+                    exp_dt = (
+                        parsed.replace(tzinfo=UTC)
+                        if parsed.tzinfo is None
+                        else parsed.astimezone(UTC)
+                    )
+                except ValueError:
+                    exp_dt = None
+            if exp_dt is not None and exp_dt <= now_utc:
+                continue
+            cached.append((f"[{item.key}] {content}", exp_dt))
+        self._directives_cache = tuple(cached)
         self._directives_refreshed_at = now_mono
-        return self._directives_cache
+        return tuple(text for text, _ in cached)
 
     def _get_internal_http(self) -> httpx.AsyncClient:
         if self._internal_http_client is None or self._internal_http_client.is_closed:
@@ -512,6 +541,7 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
         extra_tools=extra,
         extension_catalog=runtime.support_extension_catalog,
         steward_store=runtime.steward_store,
+        on_memory_changed=runtime.invalidate_directives_cache,
     )
     tools = registry.tools_for_role(caller.role)
     with session_scope(_provider_session_key(caller)):

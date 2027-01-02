@@ -90,6 +90,11 @@ _LOCKED_EDIT_FIELDS: frozenset[str] = frozenset({
     "quality",
     "folder",
     "include_important",
+    "include_unread",
+    "older_than_days",
+    "action_kind",
+    "cron",
+    "run_at",
     "level",
     "tag_level",
 })
@@ -874,6 +879,10 @@ class RunManager:
                 yield ev
             latest = await self.store.get_run(run_id)
             if latest is None or latest.status.is_terminal:
+                # Drain any events committed between our initial list_events() and terminal status.
+                for ev in await self.store.list_events(run_id, after_seq=last_seq):
+                    last_seq = max(last_seq, ev.seq)
+                    yield ev
                 return
             while True:
                 item = await queue.get()
@@ -964,3 +973,7 @@ class RunManager:
                     asyncio.gather(*tasks, return_exceptions=True),
                     timeout=15.0,
                 )
+        aclose_settler = getattr(self._settler, "aclose", None)
+        if callable(aclose_settler):
+            with contextlib.suppress(Exception):
+                await aclose_settler()

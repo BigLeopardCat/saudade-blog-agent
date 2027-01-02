@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -422,6 +423,7 @@ async def _run_ops_memory(
     key: str,
     content: str,
     ttl_hours: float | None = None,
+    on_changed: Callable[[], None] | None = None,
     config: RunnableConfig | None,
 ) -> str:
     uid = resolve_caller_uid(config) or 1
@@ -441,6 +443,8 @@ async def _run_ops_memory(
         return f"`{action}` 操作必须提供非空 key（例如 `style_guide`、`quiet_hours`）。"
     if action == "delete":
         ok = await store.delete_memory(uid, kind=kind, key=cleaned_key)
+        if ok and kind == "directive" and on_changed is not None:
+            on_changed()
         return (
             f"已删除运营备忘 [{kind}] `{cleaned_key}`。"
             if ok
@@ -459,6 +463,8 @@ async def _run_ops_memory(
             expires_at=expires_at,
         )
     )
+    if saved.kind == "directive" and on_changed is not None:
+        on_changed()
     exp_msg = f"（{ttl_hours:g} 小时后自动失效）" if ttl_hours is not None else ""
     scope_msg = "，全站访客与用户对话将按此临时口径生效" if saved.kind == "directive" else ""
     return f"已记住运营备忘 [{saved.kind}] `{saved.key}`：{saved.content}{exp_msg}{scope_msg}"
@@ -807,7 +813,11 @@ async def _run_ops_resolve_escalation(
     )
 
 
-def build_ops_memory_tool(store: StewardStore) -> BaseTool:
+def build_ops_memory_tool(
+    store: StewardStore,
+    *,
+    on_changed: Callable[[], None] | None = None,
+) -> BaseTool:
     """Build the shared `ops_memory` tool used by both external MCP and in-site admin chat."""
 
     async def ops_memory(
@@ -825,6 +835,7 @@ def build_ops_memory_tool(store: StewardStore) -> BaseTool:
             key=key,
             content=content,
             ttl_hours=ttl_hours,
+            on_changed=on_changed,
             config=config,
         )
 
@@ -840,7 +851,12 @@ def build_ops_memory_tool(store: StewardStore) -> BaseTool:
     )
 
 
-def build_ops_tools(client: BlogV1Client, store: StewardStore) -> list[BaseTool]:
+def build_ops_tools(
+    client: BlogV1Client,
+    store: StewardStore,
+    *,
+    on_memory_changed: Callable[[], None] | None = None,
+) -> list[BaseTool]:
     """Build the Chief-of-Staff blog operator tools for Gemini MCP."""
 
     async def ops_daily_brief(config: RunnableConfig, days: int = 7) -> str:
@@ -916,7 +932,7 @@ def build_ops_tools(client: BlogV1Client, store: StewardStore) -> list[BaseTool]
             description="内容与 SEO 体检：扫描草稿积压、缺摘要/缺封面/缺标签的公开文章及热门排行。",
             args_schema=OpsContentAuditArgs,
         ),
-        build_ops_memory_tool(store),
+        build_ops_memory_tool(store, on_changed=on_memory_changed),
         StructuredTool.from_function(
             coroutine=ops_audit_log,
             name="ops_audit_log",

@@ -335,7 +335,7 @@ def test_navigate_blocks_private_article_even_for_admin_and_blocks_bad_category(
         if req.url.path == "/api/v1/public/site-overview":
             return httpx.Response(
                 200,
-                json={"data": {"categories": [{"id": 3, "name": "工程与思考"}]}},
+                json={"data": {"taxonomy": {"categories": [{"id": 3, "name": "工程与思考"}]}}},
             )
         return httpx.Response(404, json={"code": "not_found"})
 

@@ -187,9 +187,10 @@
         wrap.appendChild(svg);
         return wrap;
       };
-      const fillProcessLine = (line, cls, text, phase, tool) => {
+      const fillProcessLine = (line, cls, text, phase, tool, callId = '') => {
         line.className = 'agent-process-line ' + (cls || 'step') + (phase ? ' is-' + phase : '');
         if (tool) line.dataset.tool = tool;
+        if (callId) line.dataset.callId = callId;
         line.replaceChildren();
         const iconKind = phase === 'error' ? 'error' : phase === 'done' ? 'success' : phase === 'running' ? 'pending' : null;
         if (iconKind) {
@@ -209,7 +210,7 @@
           const cleanText = rawText.startsWith('正在')
             ? (settled === 'error' ? '执行中断：' : '已完成：') + rawText.slice(2).replace(/[…\.]+$/, '')
             : rawText;
-          fillProcessLine(line, 'step', cleanText, settled, line.dataset.tool || '');
+          fillProcessLine(line, 'step', cleanText, settled, line.dataset.tool || '', line.dataset.callId || '');
         });
       };
       const restoreProcessLine = (box, item, isFinished = false) => {
@@ -220,14 +221,15 @@
           if (isFinished && phase === 'running') phase = 'done';
           if (item.replaceRunning && (phase === 'done' || phase === 'error')) {
             const running = [...box.querySelectorAll('.agent-process-line.is-running')];
-            const match = [...running].reverse().find(el => !item.tool || el.dataset.tool === item.tool);
+            const match = (item.callId ? running.find(el => el.dataset.callId === item.callId) : null)
+              || [...running].reverse().find(el => !item.tool || el.dataset.tool === item.tool);
             if (match) {
-              fillProcessLine(match, item.cls || 'step', item.text, phase, item.tool || match.dataset.tool || '');
+              fillProcessLine(match, item.cls || 'step', item.text, phase, item.tool || match.dataset.tool || '', item.callId || match.dataset.callId || '');
               return;
             }
           }
           const line = document.createElement('div');
-          fillProcessLine(line, item.cls || 'step', item.text, phase, item.tool || '');
+          fillProcessLine(line, item.cls || 'step', item.text, phase, item.tool || '', item.callId || '');
           appendProcessLine(box, line);
         }
       };
@@ -576,18 +578,18 @@
         chatChannel.onmessage = (ev) => {
           const m = ev.data || {};
           try {
+            if (m.t === 'prefs_sync' || m.t === 'session_allow_sync') {
+              if (typeof ctx.state.settingsBroadcast === 'function') {
+                ctx.state.settingsBroadcast(m);
+              }
+              return;
+            }
             if (m.convId !== undefined && m.convId !== null && ctx.state.conv !== null
                 && m.convId !== ctx.state.conv) return;
             if (m.convId !== undefined && m.convId !== null && ctx.state.convNeedCreate) return;
             if (m.t === 'ask_show' || m.t === 'ask_busy' || m.t === 'ask_settle' || m.t === 'ask_rollback') {
               if (typeof ctx.state.approvalBroadcast === 'function') {
                 ctx.state.approvalBroadcast(m);
-              }
-              return;
-            }
-            if (m.t === 'prefs_sync' || m.t === 'session_allow_sync') {
-              if (typeof ctx.state.settingsBroadcast === 'function') {
-                ctx.state.settingsBroadcast(m);
               }
               return;
             }
@@ -972,6 +974,7 @@
         for (const child of messages.children) {
           if (child.classList && (child.classList.contains('chat-time-divider')
               || child.classList.contains('chat-keep'))) continue;
+          if (child.dataset && child.dataset.approvalAnchor === '1' && ctx.state.pendingAsk) continue;
           const m = child.dataset && child.dataset.mid;
           if (m) {
             const left = (midLeft.get(m) || 1) - 1;

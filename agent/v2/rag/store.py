@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -224,10 +226,16 @@ class PostgresChunkStore:
 
     def __init__(self, pool: Any) -> None:
         self._pool = pool
+        self._registered_conns: weakref.WeakSet[Any] = weakref.WeakSet()
 
     async def _register_vector(self, conn: Any) -> None:
-        if hasattr(conn, "adapters"):
-            await register_vector_async(conn)
+        if not hasattr(conn, "adapters"):
+            return
+        if conn in self._registered_conns:
+            return
+        await register_vector_async(conn)
+        with contextlib.suppress(TypeError):
+            self._registered_conns.add(conn)
 
     async def setup(self) -> None:
         statements = [stmt.strip() for stmt in _PG_CHUNK_SCHEMA.split(";") if stmt.strip()]

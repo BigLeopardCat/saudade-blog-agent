@@ -119,6 +119,7 @@ def _collect_schema_enum_strings(node: Any) -> set[str]:
 def test_static_risk_single_track_and_schema_contract_guard() -> None:
     """Fail-closed guard: no non-Tier-2 tool schema may expose destructive/sanction actions."""
     from agent.v2.client import BlogV1Client
+    from agent.v2.steward.store import InMemoryStewardStore
 
     async def _noop_dispatch(
         action: str, name: str, cron: str, prompt: str, schedule_id: str
@@ -128,7 +129,11 @@ def test_static_risk_single_track_and_schema_contract_guard() -> None:
     sched_tools = SchedulerExtension(enabled=True, dispatcher=_noop_dispatch).build_tools(
         Role.ADMIN, BlogV1Client(base_url="http://blog.test")
     )
-    reg = build_tool_registry(role=Role.ADMIN, extra_tools=sched_tools)
+    reg = build_tool_registry(
+        role=Role.ADMIN,
+        extra_tools=sched_tools,
+        steward_store=InMemoryStewardStore(),
+    )
     admin_tools = reg.tools_for_role(Role.ADMIN)
     hitl = reg.interrupt_map(Role.ADMIN)
 

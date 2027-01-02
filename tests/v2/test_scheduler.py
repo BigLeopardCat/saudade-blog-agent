@@ -535,3 +535,35 @@ async def test_ops_memory_ttl_directive_and_visitor_injection() -> None:
 
     blocks = _format_tail_context_sections(enriched)
     assert any("运营官临时口径" in b and "22:00 维护" in b for b in blocks)
+
+
+def test_audit_regressions_cron_floor_immutable_schedule_action_and_mcp_policy() -> None:
+    from agent.scheduling.service import validate_cron, validate_run_at
+    from agent.v2.policy import ApprovalPolicy, is_immutable_confirm_tool, requires_confirmation
+    from mcp_servers.blog.server import BlogMcpServer
+
+    # Uneven cron must not bypass the 5-minute interval floor.
+    ok_uneven, err_uneven = validate_cron("5,10,11 * * * *")
+    assert not ok_uneven and "5 分钟" in err_uneven
+
+    # Same-minute seconds must not wrap 1 year ahead after minute truncation.
+    ref = datetime(2027, 1, 2, 9, 0, 5, tzinfo=UTC)
+    ok_same_min, err_same_min, _ = validate_run_at("2027-01-02 17:00:45", now=ref)
+    assert not ok_same_min and "1 分钟" in err_same_min
+
+    # schedule_action is locked on the immutable confirmation floor.
+    assert is_immutable_confirm_tool("schedule_action")
+    trust = ApprovalPolicy(preset="trust", overrides=(("schedule_action", "auto"),))
+    assert requires_confirmation(
+        "schedule_action", {"action_kind": "publish_announcement"}, policy=trust
+    )
+
+    # MCP `standard` policy must exclude `schedule_action`.
+    ext = SchedulerExtension(enabled=True, service=DbosSchedulerService(FakeDbosBackend()))
+    extra = ext.build_tools(Role.ADMIN, BlogV1Client(base_url="http://x"))
+    std_server = BlogMcpServer(
+        client=BlogV1Client(base_url="http://x"),
+        policy="standard",
+        extra_tools=extra,
+    )
+    assert "schedule_action" not in std_server._tools

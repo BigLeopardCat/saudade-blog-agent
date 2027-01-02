@@ -433,10 +433,14 @@ def _append_semantic_hits(
     seen_ids: set[int],
     lines: list[str],
     limit: int,
+    *,
+    require_public_card: bool = False,
 ) -> None:
     for hit in hits:
         hid = hit.get("id")
         if not isinstance(hid, int) or hid in seen_ids or len(lines) >= limit:
+            continue
+        if require_public_card and hid not in card_by_id:
             continue
         rendered = _format_semantic_hit(hit, card_by_id)
         if rendered:
@@ -466,14 +470,14 @@ async def _hydrate_missing_cards(
     card_by_id: dict[int, dict[str, Any]],
     *,
     config: RunnableConfig | None = None,
-) -> None:
+) -> bool:
     missing_ids: list[int] = []
     for hit in hits:
         hid = hit.get("id")
         if isinstance(hid, int) and hid > 0 and hid not in card_by_id and hid not in missing_ids:
             missing_ids.append(hid)
     if not missing_ids:
-        return
+        return True
     batch = missing_ids[:20]
     res = await client.get(
         "/api/v1/public/articles",
@@ -484,6 +488,8 @@ async def _hydrate_missing_cards(
         for card in res.data:
             if isinstance(card, dict) and isinstance(card.get("id"), int):
                 card_by_id[int(card["id"])] = card
+        return True
+    return False
 
 
 async def _run_search_articles(
@@ -531,14 +537,22 @@ async def _run_search_articles(
 
     items: list[dict[str, Any]] = res.data if isinstance(res.data, list) else []
     card_by_id = {int(c["id"]): c for c in items if isinstance(c.get("id"), int)}
+    hydrated = False
     if semantic_hits:
-        await _hydrate_missing_cards(client, semantic_hits, card_by_id, config=config)
+        hydrated = await _hydrate_missing_cards(client, semantic_hits, card_by_id, config=config)
 
     lines: list[str] = []
     seen_ids: set[int] = set()
 
     if semantic_hits is not None:
-        _append_semantic_hits(semantic_hits, card_by_id, seen_ids, lines, limit)
+        _append_semantic_hits(
+            semantic_hits,
+            card_by_id,
+            seen_ids,
+            lines,
+            limit,
+            require_public_card=hydrated,
+        )
 
     for card in items:
         cid = card.get("id")
@@ -556,8 +570,17 @@ async def _run_search_articles(
     ):
         fallback_hits = await _invoke_semantic_search(semantic_search, cleaned_query, limit)
         if fallback_hits:
-            await _hydrate_missing_cards(client, fallback_hits, card_by_id, config=config)
-            _append_semantic_hits(fallback_hits, card_by_id, seen_ids, lines, limit)
+            fb_hydrated = await _hydrate_missing_cards(
+                client, fallback_hits, card_by_id, config=config
+            )
+            _append_semantic_hits(
+                fallback_hits,
+                card_by_id,
+                seen_ids,
+                lines,
+                limit,
+                require_public_card=fb_hydrated,
+            )
 
     if not lines:
         return f"未找到匹配的文章（检索条件：query={query!r}, tag={tag!r}）。"
@@ -609,8 +632,18 @@ async def _run_read_article(
     if section_title.strip():
         extracted = extract_section(content, section_title)
         if extracted:
-            clipped = extracted[:MAX_SECTION_CHARS]
-            suffix = "\n\n（章节内容较长已截断）" if len(extracted) > MAX_SECTION_CHARS else ""
+            start = min(char_offset, len(extracted))
+            end = min(len(extracted), start + MAX_SECTION_CHARS)
+            clipped = extracted[start:end]
+            if end < len(extracted):
+                suffix = (
+                    f"\n\n（章节已展示第 {start}–{end} 字 / 共 {len(extracted)} 字；"
+                    f"可传 char_offset={end} 继续阅读本节）"
+                )
+            elif start > 0:
+                suffix = f"\n\n（章节已展示第 {start}–{end} 字 / 共 {len(extracted)} 字，本节已完）"
+            else:
+                suffix = ""
             return f"{header}\n\n---\n{clipped}{suffix}"
         return (
             f"{header}\n\n未找到匹配「{section_title}」的章节。本文目录如下：\n"
@@ -962,7 +995,12 @@ async def _verify_article_navigation(
             config=config,
         )
         if res.ok and isinstance(res.data, dict):
-            raw_cats = res.data.get("categories")
+            taxonomy = res.data.get("taxonomy")
+            raw_cats = (
+                taxonomy.get("categories")
+                if isinstance(taxonomy, dict)
+                else res.data.get("categories")
+            )
             if isinstance(raw_cats, list):
                 for cat in raw_cats:
                     if isinstance(cat, dict) and cat.get("id") == cid:

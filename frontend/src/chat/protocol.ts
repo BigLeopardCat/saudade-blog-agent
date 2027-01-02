@@ -45,7 +45,7 @@ interface ApprovalRequest {
 export type ChatEvent =
   | {type: 'text'; data: string; seq?: number}
   | {type: 'error'; data: string; code?: string; traceId?: string; seq?: number}
-  | {type: 'progress'; data: string | {text: string; work: Work}; tool?: string; status?: string; phase?: 'running' | 'done' | 'error'; seq?: number}
+  | {type: 'progress'; data: string | {text: string; work: Work}; tool?: string; callId?: string; status?: string; phase?: 'running' | 'done' | 'error'; seq?: number}
   | {type: 'done' | 'accepted'; data: {traceId?: string}; seq?: number}
   | {type: 'text_reset' | 'cancelled'; data: Record<string, never>; seq?: number}
   | {type: 'confirmation'; data: Confirmation; seq?: number}
@@ -138,14 +138,23 @@ export function decode({event, data, id}: Pick<EventSourceMessage, 'event' | 'da
     return attach({type: 'text', data: value.text});
   }
   if (event === 'tool_start' && object(value) && typeof value.tool === 'string' && value.tool) {
-    return attach({type: 'progress', data: `正在${toolLabel(value.tool)}…`, tool: value.tool, phase: 'running'});
+    const callId = typeof value.call_id === 'string' && value.call_id ? value.call_id : undefined;
+    return attach({
+      type: 'progress',
+      data: `正在${toolLabel(value.tool)}…`,
+      tool: value.tool,
+      ...(callId ? {callId} : {}),
+      phase: 'running',
+    });
   }
   if (event === 'tool_end' && object(value) && typeof value.tool === 'string' && typeof value.status === 'string') {
     const label = toolLabel(value.tool);
+    const callId = typeof value.call_id === 'string' && value.call_id ? value.call_id : undefined;
     return attach({
       type: 'progress',
       data: `${value.status === 'error' ? '执行失败' : '已完成'}：${label}`,
       tool: value.tool,
+      ...(callId ? {callId} : {}),
       status: value.status,
       phase: value.status === 'error' ? 'error' : 'done',
     });

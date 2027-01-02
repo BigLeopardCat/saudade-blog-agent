@@ -105,6 +105,17 @@ def _compute_next_run_at(
     if status.upper() != "ACTIVE":
         return None
     if one_shot and run_at:
+        try:
+            target = datetime.fromisoformat(run_at.replace("Z", "+00:00"))
+            target = (
+                target.replace(tzinfo=_SHANGHAI)
+                if target.tzinfo is None
+                else target.astimezone(_SHANGHAI)
+            )
+            if target <= datetime.now(_SHANGHAI):
+                return None
+        except ValueError:
+            return None
         return run_at
     if not cron:
         return None
@@ -213,10 +224,14 @@ def validate_cron(expr: str) -> tuple[bool, str]:
         return False, f"无效的 Cron 表达式：`{cleaned}`。"
     base = datetime(2026, 1, 1, 0, 0, tzinfo=_SHANGHAI)
     it = croniter(cleaned, base)
-    first = it.get_next(datetime)
-    second = it.get_next(datetime)
-    if (second - first).total_seconds() < MIN_INTERVAL_SECONDS:
-        return False, "为防止站内通知刷屏，定时任务最小间隔不能短于 5 分钟。"
+    prev = it.get_next(datetime)
+    for _ in range(48):
+        nxt = it.get_next(datetime)
+        if (nxt - prev).total_seconds() < MIN_INTERVAL_SECONDS:
+            return False, "为防止站内通知刷屏，定时任务最小间隔不能短于 5 分钟。"
+        if (nxt - base).total_seconds() >= 86400:
+            break
+        prev = nxt
     return True, cleaned
 
 
@@ -237,13 +252,15 @@ def validate_run_at(raw: str, *, now: datetime | None = None) -> tuple[bool, str
             "",
         )
     dt = dt.replace(tzinfo=_SHANGHAI) if dt.tzinfo is None else dt.astimezone(_SHANGHAI)
+    # 5-field cron has minute precision: normalize to exact minute before validating future delta.
+    dt_min = dt.replace(second=0, microsecond=0)
     ref = (now or datetime.now(_SHANGHAI)).astimezone(_SHANGHAI)
-    if dt <= ref + timedelta(seconds=30):
-        return False, "一次性执行时间必须晚于当前时间至少 1 分钟。", ""
-    if dt > ref + timedelta(days=365):
+    if dt_min < ref + timedelta(minutes=1):
+        return False, "一次性执行时间必须晚于当前时间至少 1 分钟（按整分钟触发）。", ""
+    if dt_min > ref + timedelta(days=365):
         return False, "一次性执行时间不能超过未来 365 天。", ""
-    cron_expr = f"{dt.minute} {dt.hour} {dt.day} {dt.month} *"
-    return True, dt.isoformat(timespec="seconds"), cron_expr
+    cron_expr = f"{dt_min.minute} {dt_min.hour} {dt_min.day} {dt_min.month} *"
+    return True, dt_min.isoformat(timespec="seconds"), cron_expr
 
 
 def _compute_version(raw: Mapping[str, Any], ctx: Mapping[str, Any]) -> str:
@@ -461,6 +478,24 @@ class DbosSchedulerService:
         rec = await self._get_owned(owner_id, schedule_id)
         if rec is None:
             return False, f"未找到属于当前管理员的定时任务 `{schedule_id}`。"
+        if rec.one_shot and rec.run_at:
+            try:
+                target = datetime.fromisoformat(rec.run_at.replace("Z", "+00:00"))
+                target = (
+                    target.replace(tzinfo=_SHANGHAI)
+                    if target.tzinfo is None
+                    else target.astimezone(_SHANGHAI)
+                )
+                if target <= datetime.now(_SHANGHAI):
+                    return (
+                        False,
+                        (
+                            f"一次性定时任务 `{rec.schedule_id}` 原定时间已过，"
+                            "无法恢复，请重新创建或删除。"
+                        ),
+                    )
+            except ValueError:
+                pass
         await asyncio.to_thread(self._backend.resume_schedule, rec.schedule_id)
         return True, f"已恢复定时任务 `{rec.schedule_id}`（{rec.name}，Cron `{rec.cron}`）。"
 

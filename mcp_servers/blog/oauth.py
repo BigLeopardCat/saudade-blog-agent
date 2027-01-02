@@ -802,7 +802,14 @@ async def oauth_authorize_get(request: Request) -> HTMLResponse:
         code_challenge_method="S256",
         csrf_token=csrf_token,
     )
-    resp = HTMLResponse(page, headers={"Cache-Control": "no-store"})
+    resp = HTMLResponse(
+        page,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "frame-ancestors 'none'",
+        },
+    )
     _set_csrf_cookie(resp, csrf_token, request)
     return resp
 

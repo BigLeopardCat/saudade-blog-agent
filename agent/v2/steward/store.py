@@ -90,6 +90,17 @@ def _iso_opt(val: Any) -> str | None:
     return _iso(val)
 
 
+def _is_unexpired(expires_at: str | None, now: datetime) -> bool:
+    if not expires_at:
+        return True
+    try:
+        dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+        return dt > now
+    except ValueError:
+        return True
+
+
 class StewardStore(Protocol):
     """Persistence contract for Steward ledger, memory, proposals, and cooldown state."""
 
@@ -198,25 +209,25 @@ class InMemoryStewardStore:
         kind: MemoryKind | None = None,
         active_only: bool = True,
     ) -> list[MemoryItem]:
-        now = utc_now_iso()
+        now = datetime.now(UTC)
         rows = [
             m
             for m in self._memory.values()
             if m.owner_uid == owner_uid
             and (kind is None or m.kind == kind)
             and (not active_only or m.active)
-            and (not active_only or not m.expires_at or m.expires_at > now)
+            and (not active_only or _is_unexpired(m.expires_at, now))
         ]
         return sorted(rows, key=lambda x: x.updated_at, reverse=True)
 
     async def list_active_directives(self, *, limit: int = 6) -> list[MemoryItem]:
-        now = utc_now_iso()
+        now = datetime.now(UTC)
         rows = [
             m
             for m in self._memory.values()
             if m.kind == "directive"
             and m.active
-            and (not m.expires_at or m.expires_at > now)
+            and _is_unexpired(m.expires_at, now)
         ]
         rows.sort(key=lambda x: x.updated_at, reverse=True)
         return rows[: max(1, limit)]
