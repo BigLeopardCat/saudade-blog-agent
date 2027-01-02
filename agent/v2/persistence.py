@@ -207,12 +207,15 @@ async def _query_chunk_store(
     store: ChunkStore,
     query: str,
     limit: int,
+    *,
+    category_id: int | None = None,
+    tag: str = "",
 ) -> tuple[list[dict[str, Any]], str, int, float | None]:
     query_vec: list[float] | None = None
     route_mode = "pg_lexical"
     if _hybrid_vector_enabled():
         try:
-            vecs = await embed_texts_openai_compatible([query])
+            vecs = await embed_texts_openai_compatible([query], input_kind="query")
             if vecs:
                 query_vec = vecs[0]
                 route_mode = "pg_hybrid"
@@ -224,6 +227,8 @@ async def _query_chunk_store(
         query_vector=query_vec,
         top_k=limit,
         rrf_k=max(1, int(settings.rrf_k)),
+        category_id=category_id,
+        tag=tag,
     )
     raw_items = [hit.to_semantic_hit(route=route_mode) for hit in raw_hits[:limit]]
     kept = [item for item in raw_items if passes_relevance_gate(item.get("scores"))]
@@ -231,7 +236,13 @@ async def _query_chunk_store(
     return kept, route_mode, len(raw_hits), top_score
 
 
-async def async_semantic_search(query: str, limit: int = 5) -> list[dict[str, Any]]:
+async def async_semantic_search(
+    query: str,
+    limit: int = 5,
+    *,
+    category_id: int | None = None,
+    tag: str = "",
+) -> list[dict[str, Any]]:
     """Async-native single-track PostgreSQL `article_chunk` search (zero thread-hopping)."""
     store = _active_chunk_store
     if store is None:
@@ -239,7 +250,7 @@ async def async_semantic_search(query: str, limit: int = 5) -> list[dict[str, An
     t0 = time.perf_counter()
     try:
         results, route_mode, raw_count, top_score = await asyncio.wait_for(
-            _query_chunk_store(store, query, limit),
+            _query_chunk_store(store, query, limit, category_id=category_id, tag=tag),
             timeout=8.0,
         )
     except Exception as exc:  # noqa: BLE001
@@ -266,14 +277,23 @@ async def async_semantic_search(query: str, limit: int = 5) -> list[dict[str, An
     return results
 
 
-def default_semantic_search(query: str, limit: int = 5) -> list[dict[str, Any]]:
+def default_semantic_search(
+    query: str,
+    limit: int = 5,
+    *,
+    category_id: int | None = None,
+    tag: str = "",
+) -> list[dict[str, Any]]:
     """Sync bridge to single-track PostgreSQL `article_chunk` search."""
     store = _active_chunk_store
     loop = _active_chunk_loop
     if store is None or loop is None or loop.is_closed():
         return []
     try:
-        future = asyncio.run_coroutine_threadsafe(async_semantic_search(query, limit), loop)
+        future = asyncio.run_coroutine_threadsafe(
+            async_semantic_search(query, limit, category_id=category_id, tag=tag),
+            loop,
+        )
         return future.result(timeout=8.5)
     except Exception as exc:  # noqa: BLE001
         logger.debug("[v2.rag] single-track article_chunk sync bridge skipped: %s", exc)

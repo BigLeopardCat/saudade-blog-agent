@@ -327,3 +327,143 @@ async def test_fallback_stops_immediately_when_backup_raises_400() -> None:
     assert backup2.calls == 0
     assert stats.snapshot()["failed"] == 1
 
+
+def test_billing_403_and_circuit_breaker_short_circuit_and_recovery() -> None:
+    req_http = httpx.Request("POST", "https://opencode.ai/zen/go/v1/chat/completions")
+    billing_resp = httpx.Response(403, request=req_http)
+    billing_403 = openai.PermissionDeniedError(
+        "The OpenCode Go subscription ended because its payment method needs authorization",
+        response=billing_resp,
+        body={"error": {"type": "permission_error", "message": "subscription ended"}},
+    )
+    assert is_fallback_eligible_error(billing_403)
+    assert not is_fallback_eligible_error(_http_status_error(403))
+
+    now = [100.0]
+    primary_should_fail = [True]
+
+    class _TogglePrimary(GenericFakeChatModel):
+        calls: int = 0
+
+        def _generate(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> ChatResult:
+            self.calls += 1
+            if primary_should_fail[0]:
+                raise billing_403
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="primary ok"))])
+
+    primary = _TogglePrimary(messages=iter([]))
+    backup = _StaticReplyModel(messages=iter([]), reply_text="backup ok")
+    stats = FallbackStats()
+    mw = ResilientModelFallbackMiddleware(
+        (backup,),
+        stats=stats,
+        circuit_failure_threshold=2,
+        circuit_cooldown_s=30.0,
+        clock=lambda: now[0],
+    )
+
+    class _Req:
+        def __init__(self, model: Any) -> None:
+            self.model = model
+            self.model_settings: dict[str, Any] = {}
+
+        def override(self, **kwargs: Any) -> _Req:
+            return _Req(kwargs.get("model", self.model))
+
+    def _run(r: Any) -> Any:
+        return r.model.invoke([HumanMessage(content="hi")])
+
+    # First 2 failures open the circuit.
+    assert mw.wrap_model_call(_Req(primary), _run).content == "backup ok"  # type: ignore[union-attr]
+    assert mw.wrap_model_call(_Req(primary), _run).content == "backup ok"  # type: ignore[union-attr]
+    assert primary.calls == 2
+    assert stats.is_circuit_open(now=now[0])
+
+    # During cooldown, primary is skipped completely (zero wasted latency).
+    now[0] = 110.0
+    assert mw.wrap_model_call(_Req(primary), _run).content == "backup ok"  # type: ignore[union-attr]
+    assert primary.calls == 2
+    assert stats.snapshot()["circuit_short_circuits"] == 1
+
+    # After cooldown expires, half-open probe restores primary on success.
+    now[0] = 135.0
+    primary_should_fail[0] = False
+    assert mw.wrap_model_call(_Req(primary), _run).content == "primary ok"  # type: ignore[union-attr]
+    assert primary.calls == 3
+    assert not stats.is_circuit_open(now=now[0])
+    assert stats.snapshot()["consecutive_primary_failures"] == 0
+
+
+@pytest.mark.anyio
+async def test_catalog_report_and_soft_tool_budget_hint() -> None:
+    from langchain_core.messages import ToolMessage
+
+    from agent.v2.client import BlogV1Client
+    from agent.v2.middleware import ToolCallIdMiddleware, turn_tool_dedup_scope
+    from agent.v2.tools.admin_reports import _fetch_article_catalog
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/api/v1/admin/articles"
+        return httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "data": [
+                    {
+                        "id": 10,
+                        "title": "Rust 并发实战",
+                        "category": {"id": 1, "name": "后端"},
+                        "tags": ["Rust", "Tokio"],
+                        "is_public": True,
+                        "has_cover": True,
+                        "stats": {"views": 120},
+                    },
+                    {
+                        "id": 11,
+                        "title": "草稿文章",
+                        "category": {"id": 2, "name": "AI"},
+                        "tags": ["LangGraph"],
+                        "is_public": False,
+                        "has_cover": False,
+                        "stats": {"views": 0},
+                    },
+                ],
+            },
+        )
+
+    client = BlogV1Client(
+        base_url="http://mock.local", transport=httpx.MockTransport(_handler)
+    )
+    try:
+        report = await _fetch_article_catalog(client)
+        assert "全站文章技术覆盖盘点" in report
+        assert "共 2 篇：公开 1 / 非公开 1" in report
+        assert "后端(1)" in report and "Rust(1)" in report
+        assert "#10 《Rust 并发实战》" in report
+    finally:
+        await client.aclose()
+
+    mw = ToolCallIdMiddleware(tool_budget=3)
+
+    class _FakeToolReq:
+        def __init__(self, cid: str, idx: int) -> None:
+            self.tool_call = {"id": cid, "name": "admin_list", "args": {"page": idx}}
+
+    with turn_tool_dedup_scope():
+        r1 = mw.wrap_tool_call(
+            _FakeToolReq("c1", 1),  # type: ignore[arg-type]
+            lambda r: ToolMessage(content="p1", name="admin_list", tool_call_id="c1"),
+        )
+        r2 = mw.wrap_tool_call(
+            _FakeToolReq("c2", 2),  # type: ignore[arg-type]
+            lambda r: ToolMessage(content="p2", name="admin_list", tool_call_id="c2"),
+        )
+    assert isinstance(r1, ToolMessage) and "即将达到上限" not in str(r1.content)
+    assert isinstance(r2, ToolMessage) and "即将达到上限（剩余 1 次）" in str(r2.content)
+

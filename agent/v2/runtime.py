@@ -172,7 +172,27 @@ class V2Runtime:
             settler=settler,
             context_enricher=self.enrich_run_context,
             on_run_succeeded=self.on_run_succeeded,
+            article_exists_check=(
+                self.verify_article_exists if model_factory is None else None
+            ),
         )
+
+    async def verify_article_exists(self, article_id: int) -> bool | None:
+        """Fast check verifying whether an unreferenced `/article/<id>` exists publicly."""
+        if article_id <= 0:
+            return False
+        try:
+            res = await asyncio.wait_for(
+                self.client.get(f"/api/v1/public/articles/{article_id}"),
+                timeout=1.5,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        if res.ok:
+            return True
+        if res.status in {403, 404}:
+            return False
+        return None
 
     def _get_llm_http_client(self) -> httpx.AsyncClient | None:
         try:
@@ -237,6 +257,25 @@ class V2Runtime:
         if http_client is not None:
             kwargs["http_async_client"] = http_client
         return get_llm(**kwargs)
+
+    def get_summary_fallback_models(self) -> tuple[BaseChatModel, ...]:
+        """Return fast non-thinking, non-streaming fallback LLM(s) for summarization."""
+        if self._fallback_model_factory is not None:
+            return tuple(self._fallback_model_factory())
+        if self._model_factory is not None:
+            return ()
+        from models.llm import get_fallback_llm
+
+        http_client = self._get_llm_http_client()
+        kwargs: dict[str, Any] = {
+            "enable_thinking": False,
+            "streaming": False,
+            "max_tokens": 1024,
+        }
+        if http_client is not None:
+            kwargs["http_async_client"] = http_client
+        fallback = get_fallback_llm(**kwargs)
+        return (fallback,) if fallback is not None else ()
 
     @property
     def support_extension_catalog(self) -> str:
@@ -550,9 +589,15 @@ def _build_turn_graph(runtime: V2Runtime, caller: CallerIdentity) -> Any:
         summary_model = (
             model if runtime._model_factory is not None else runtime.get_summary_model()
         )
+        summary_fallbacks = (
+            ()
+            if runtime._model_factory is not None
+            else runtime.get_summary_fallback_models()
+        )
     compiled = build_graph(
         model=model,
         summary_model=summary_model,
+        summary_fallback_models=summary_fallbacks,
         fallback_models=fallback_models,
         fallback_stats=runtime.fallback_stats,
         tools=tools,

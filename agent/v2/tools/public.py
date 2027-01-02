@@ -211,38 +211,64 @@ def format_article_card(card: dict[str, Any]) -> str:
     return f"{line}\n  摘要：{summary}" if summary else line
 
 
-def extract_section(markdown: str, section_title: str) -> str | None:
-    """Extract a Markdown heading subtree matching `section_title` (case-insensitive substring)."""
-    needle = section_title.strip().lower()
-    if not needle:
-        return None
-    lines = markdown.splitlines()
-    start_idx: int | None = None
-    start_level = 7
+def _index_markdown_headings(lines: Sequence[str]) -> list[tuple[int, int, str, str]]:
+    headings: list[tuple[int, int, str, str]] = []
+    stack: list[tuple[int, str]] = []
     in_fence = False
-
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith("```"):
+        if stripped.startswith(("```", "~~~")):
             in_fence = not in_fence
             continue
         if in_fence:
             continue
-        match = re.match(r"^(#{1,6})\s+(.+?)\s*$", stripped)
+        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", stripped)
         if not match:
             continue
         level = len(match.group(1))
-        heading = match.group(2).strip()
-        if start_idx is None:
-            if needle in heading.lower():
-                start_idx = idx
-                start_level = level
-        elif level <= start_level:
-            return "\n".join(lines[start_idx:idx]).strip()
+        heading = " ".join(match.group(2).strip().lower().split())
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        stack.append((level, heading))
+        headings.append((idx, level, heading, " > ".join(h for _, h in stack)))
+    return headings
 
-    if start_idx is not None:
-        return "\n".join(lines[start_idx:]).strip()
-    return None
+
+def extract_section(markdown: str, section_title: str) -> str | None:
+    """Extract a Markdown heading subtree matching `section_title` or `"Parent > Child"` path."""
+    needle = " ".join(section_title.strip().lower().split())
+    if not needle:
+        return None
+    path_parts = [p.strip() for p in re.split(r"\s*>\s*", needle) if p.strip()]
+    leaf_needle = path_parts[-1] if path_parts else needle
+    normalized_path = " > ".join(path_parts)
+
+    lines = markdown.splitlines()
+    headings = _index_markdown_headings(lines)
+    chosen: tuple[int, int] | None = None
+    if len(path_parts) > 1:
+        chosen = next(
+            ((idx, lvl) for idx, lvl, _h, path in headings if normalized_path in path),
+            None,
+        )
+    if chosen is None:
+        chosen = next(
+            (
+                (idx, lvl)
+                for idx, lvl, h, path in headings
+                if leaf_needle in h or needle in path
+            ),
+            None,
+        )
+    if chosen is None:
+        return None
+
+    start_idx, start_level = chosen
+    end_idx = next(
+        (idx for idx, lvl, _h, _p in headings if idx > start_idx and lvl <= start_level),
+        len(lines),
+    )
+    return "\n".join(lines[start_idx:end_idx]).strip()
 
 
 def _format_outline(headings: list[dict[str, Any]]) -> str:
@@ -448,19 +474,38 @@ def _append_semantic_hits(
             lines.append(rendered)
 
 
+def _supports_scoped_semantic(semantic_search: Callable[..., Any]) -> bool:
+    from agent.v2.persistence import default_semantic_search
+
+    if semantic_search is default_semantic_search:
+        return True
+    try:
+        params = inspect.signature(semantic_search).parameters
+    except (TypeError, ValueError):
+        return False
+    return "category_id" in params and "tag" in params
+
+
 async def _invoke_semantic_search(
-    semantic_search: Callable[[str, int], Any],
+    semantic_search: Callable[..., Any],
     query: str,
     limit: int,
+    *,
+    category_id: int | None = None,
+    tag: str = "",
 ) -> list[dict[str, Any]]:
     from agent.v2.persistence import async_semantic_search, default_semantic_search
 
     if semantic_search is default_semantic_search:
-        return await async_semantic_search(query, limit)
+        return await async_semantic_search(query, limit, category_id=category_id, tag=tag)
+    kwargs: dict[str, Any] = {}
+    if _supports_scoped_semantic(semantic_search):
+        kwargs["category_id"] = category_id
+        kwargs["tag"] = tag
     if inspect.iscoroutinefunction(semantic_search):
-        res = await semantic_search(query, limit)
+        res = await semantic_search(query, limit, **kwargs)
     else:
-        res = await asyncio.to_thread(semantic_search, query, limit)
+        res = await asyncio.to_thread(semantic_search, query, limit, **kwargs)
     return res if isinstance(res, list) else []
 
 
@@ -506,12 +551,15 @@ async def _run_search_articles(
     cleaned_query = query.strip()
     cleaned_tag = tag.strip()
     has_scoped_filter = category_id is not None or bool(cleaned_tag)
-    rag_first = bool(
+    scoped_semantic_ok = (
+        semantic_search is not None and _supports_scoped_semantic(semantic_search)
+    )
+    can_use_semantic = bool(
         cleaned_query
         and semantic_search is not None
-        and not has_scoped_filter
-        and sort_by == "latest"
+        and (not has_scoped_filter or scoped_semantic_ok)
     )
+    rag_first = bool(can_use_semantic and sort_by == "latest")
     list_coro = client.get(
         "/api/v1/public/articles",
         params={
@@ -527,7 +575,13 @@ async def _run_search_articles(
     if rag_first and semantic_search is not None:
         res, semantic_hits = await asyncio.gather(
             list_coro,
-            _invoke_semantic_search(semantic_search, cleaned_query, limit),
+            _invoke_semantic_search(
+                semantic_search,
+                cleaned_query,
+                limit,
+                category_id=category_id,
+                tag=cleaned_tag,
+            ),
         )
     else:
         res = await list_coro
@@ -560,15 +614,20 @@ async def _run_search_articles(
             seen_ids.add(cid)
             lines.append(format_article_card(card))
 
-    # Only fall back to unfiltered semantic search when no category/tag constraint is active.
+    # Only fall back to semantic search when scoped filters are supported or absent.
     if (
-        cleaned_query
+        can_use_semantic
         and semantic_search is not None
         and not rag_first
-        and not has_scoped_filter
         and len(lines) < limit
     ):
-        fallback_hits = await _invoke_semantic_search(semantic_search, cleaned_query, limit)
+        fallback_hits = await _invoke_semantic_search(
+            semantic_search,
+            cleaned_query,
+            limit,
+            category_id=category_id,
+            tag=cleaned_tag,
+        )
         if fallback_hits:
             fb_hydrated = await _hydrate_missing_cards(
                 client, fallback_hits, card_by_id, config=config

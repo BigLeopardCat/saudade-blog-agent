@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 import httpx
 
@@ -22,10 +25,79 @@ from config.settings import settings
 logger = logging.getLogger(__name__)
 
 
-_MAX_EMBED_CHARS = 420
+_MAX_EMBED_CHARS = 480
 _RETRY_EMBED_CHARS = 240
 _EMBED_CLIENT: httpx.AsyncClient | None = None
 _EMBED_CLIENT_TIMEOUT: float | None = None
+
+
+@dataclass(frozen=True)
+class EmbeddingProfile:
+    """Metadata loaded from `EMBEDDING_PROFILE` JSON (e.g. BGE query/document prefixes)."""
+
+    query_prefix: str = ""
+    document_prefix: str = ""
+    max_tokens: int = 512
+
+
+_PROFILE_CACHE: tuple[str, float, EmbeddingProfile] | None = None
+
+
+def load_embedding_profile(profile_path: str | None = None) -> EmbeddingProfile:
+    """Load `EMBEDDING_PROFILE` JSON with mtime caching; returns empty defaults if absent."""
+    global _PROFILE_CACHE
+    raw_path = (
+        profile_path if profile_path is not None else settings.embedding_profile
+    ).strip()
+    explicit_q = settings.embedding_query_prefix.strip()
+    if not raw_path:
+        return EmbeddingProfile(query_prefix=explicit_q)
+    path = Path(raw_path)
+    try:
+        mtime = path.stat().st_mtime
+        if (
+            _PROFILE_CACHE is not None
+            and _PROFILE_CACHE[0] == raw_path
+            and _PROFILE_CACHE[1] == mtime
+        ):
+            cached = _PROFILE_CACHE[2]
+            if explicit_q and cached.query_prefix != explicit_q:
+                return EmbeddingProfile(
+                    query_prefix=explicit_q,
+                    document_prefix=cached.document_prefix,
+                    max_tokens=cached.max_tokens,
+                )
+            return cached
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            q_pref = explicit_q or str(parsed.get("query_prefix") or "")
+            d_pref = str(parsed.get("document_prefix") or "")
+            max_tok = int(parsed.get("max_tokens") or 512)
+            prof = EmbeddingProfile(
+                query_prefix=q_pref,
+                document_prefix=d_pref,
+                max_tokens=max(64, max_tok),
+            )
+            _PROFILE_CACHE = (raw_path, mtime, prof)
+            return prof
+    except Exception:  # noqa: BLE001
+        logger.debug("[v2.rag.worker] failed to load embedding profile %r", raw_path)
+    return EmbeddingProfile(query_prefix=explicit_q)
+
+
+def format_embedding_input(
+    text: str,
+    *,
+    input_kind: Literal["document", "query"] = "document",
+    profile: EmbeddingProfile | None = None,
+) -> str:
+    """Prepend profile-defined query/document instruction prefix without duplicating it."""
+    prof = profile if profile is not None else load_embedding_profile()
+    prefix = prof.query_prefix if input_kind == "query" else prof.document_prefix
+    cleaned = text.strip()
+    if not prefix or not cleaned or cleaned.startswith(prefix):
+        return cleaned
+    return f"{prefix}{cleaned}"
 
 
 async def _get_pooled_embed_client(timeout_s: float) -> httpx.AsyncClient:
@@ -92,6 +164,8 @@ async def embed_texts_openai_compatible(
     base_url: str | None = None,
     api_key: str | None = None,
     model: str | None = None,
+    input_kind: Literal["document", "query"] = "document",
+    profile: EmbeddingProfile | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[list[float]]:
     """Call local or remote OpenAI-compatible `/v1/embeddings` endpoint with safe batching."""
@@ -106,7 +180,12 @@ async def embed_texts_openai_compatible(
     if key:
         headers["Authorization"] = f"Bearer {key}"
     batch_size = max(1, int(settings.embedding_batch_size))
-    clipped = [t[:_MAX_EMBED_CHARS] for t in texts]
+    active_profile = profile if profile is not None else load_embedding_profile()
+    formatted = [
+        format_embedding_input(t, input_kind=input_kind, profile=active_profile)
+        for t in texts
+    ]
+    clipped = [t[:_MAX_EMBED_CHARS] for t in formatted]
     out: list[list[float]] = []
     timeout_s = float(settings.embedding_timeout)
     if transport is not None:
@@ -275,7 +354,12 @@ class IncrementalRagWorker:
         return removed
 
     async def _backfill_from_internal_export(
-        self, existing: dict[int, int | None], *, limit: int, max_pages: int
+        self,
+        existing: dict[int, int | None],
+        *,
+        limit: int,
+        max_pages: int,
+        force: bool = False,
     ) -> tuple[int, int] | None:
         secret = (
             os.environ.get("RAG_WEBHOOK_SECRET", "").strip()
@@ -287,11 +371,12 @@ class IncrementalRagWorker:
         seen_live: set[int] = set()
         after_id = 0
         completed_full_scan = False
+        effective_existing = {} if force else existing
         for _ in range(max(1, max_pages)):
             data = await self._fetch_internal_export_page(secret, after_id=after_id, limit=limit)
             if data is None or not isinstance(data.get("items"), list):
                 return None
-            indexed += await self._upsert_export_items(data["items"], existing, seen_live)
+            indexed += await self._upsert_export_items(data["items"], effective_existing, seen_live)
             has_more = bool(data.get("has_more"))
             next_after = data.get("next_after_id")
             if not has_more or not isinstance(next_after, int) or next_after <= after_id:
@@ -302,22 +387,26 @@ class IncrementalRagWorker:
         removed = await self._prune_orphans(existing, seen_live) if completed_full_scan else 0
         return indexed, removed
 
-    async def backfill_if_empty(self, *, limit: int = 50, max_pages: int = 40) -> int:
+    async def backfill_if_empty(
+        self, *, limit: int = 50, max_pages: int = 40, force: bool = False
+    ) -> int:
         """Backfill missing/stale public articles and prune orphans across all pages."""
         existing = await self._indexed_article_versions()
         batch_result = await self._backfill_from_internal_export(
-            existing, limit=limit, max_pages=max_pages
+            existing, limit=limit, max_pages=max_pages, force=force
         )
         if batch_result is not None:
             indexed, removed = batch_result
             if indexed or removed:
                 logger.info(
-                    "[v2.rag.worker] batch backfill indexed=%d removed_orphans=%d",
+                    "[v2.rag.worker] batch backfill indexed=%d removed_orphans=%d force=%s",
                     indexed,
                     removed,
+                    force,
                 )
             return indexed
 
+        effective_existing = {} if force else existing
         indexed = 0
         for page in range(1, max(1, max_pages) + 1):
             res = await self._client.get(
@@ -330,12 +419,16 @@ class IncrementalRagWorker:
                     continue
                 aid = item.get("id")
                 version = _article_version_ms(item)
-                if isinstance(aid, int) and aid > 0 and self._needs_reindex(existing, aid, version):
+                if (
+                    isinstance(aid, int)
+                    and aid > 0
+                    and self._needs_reindex(effective_existing, aid, version)
+                ):
                     try:
                         outcome = await self._indexer.reindex_article(aid, version=version)
                         if outcome == "upserted":
                             indexed += 1
-                            existing[aid] = version
+                            effective_existing[aid] = version
                     except Exception:  # noqa: BLE001
                         logger.warning(
                             "[v2.rag.worker] backfill article=%d failed", aid, exc_info=True

@@ -9,7 +9,7 @@ from typing import Any
 
 from agent.v2.client import BlogV1Client
 from agent.v2.events import DomainEvent, DomainEventClient
-from agent.v2.rag.chunking import ArticleChunk, chunk_article
+from agent.v2.rag.chunking import ArticleChunk, build_embedding_text, chunk_article
 from agent.v2.rag.store import ChunkStore
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,18 @@ class IncrementalRagIndexer:
             return str(raw_cat.get("name") or "").strip()
         return str(raw_cat or "").strip()
 
+    @staticmethod
+    def _extract_category_id(data: Mapping[str, Any]) -> int | None:
+        raw_id = data.get("category_id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool) and raw_id > 0:
+            return raw_id
+        raw_cat = data.get("category")
+        if isinstance(raw_cat, Mapping):
+            cid = raw_cat.get("id")
+            if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0:
+                return cid
+        return None
+
     async def index_article_payload(
         self, article_id: int, data: Mapping[str, Any], *, version: int
     ) -> str:
@@ -57,6 +69,7 @@ class IncrementalRagIndexer:
         content = str(data.get("content") or "")
         summary = str(data.get("summary") or data.get("description") or "")
         category = self._extract_category(data)
+        category_id = self._extract_category_id(data)
         raw_tags = data.get("tags") or []
         tags = [str(t) for t in raw_tags if str(t).strip()]
 
@@ -67,10 +80,11 @@ class IncrementalRagIndexer:
             summary=summary,
             tags=tags,
             category=category,
+            category_id=category_id,
             version=version,
         )
         if self._embed_fn is not None and chunks:
-            vectors = await self._embed_fn([f"{c.title}\n{c.content}" for c in chunks])
+            vectors = await self._embed_fn([build_embedding_text(c) for c in chunks])
             chunks = [
                 ArticleChunk(
                     article_id=ch.article_id,
@@ -82,6 +96,9 @@ class IncrementalRagIndexer:
                     title_tokens=ch.title_tokens,
                     article_version=ch.article_version,
                     embedding=vec,
+                    category_id=ch.category_id,
+                    category=ch.category,
+                    tags=ch.tags,
                 )
                 for ch, vec in zip(chunks, vectors, strict=True)
             ]

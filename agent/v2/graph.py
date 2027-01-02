@@ -347,6 +347,7 @@ def build_graph(
     registry: ToolRegistry | None = None,
     max_tool_calls: int = DEFAULT_TOOL_RUN_LIMIT,
     summary_model: BaseChatModel | None = None,
+    summary_fallback_models: Sequence[BaseChatModel] = (),
     enable_summarization: bool | None = None,
     fallback_models: Sequence[BaseChatModel] = (),
     fallback_stats: FallbackStats | None = None,
@@ -365,15 +366,18 @@ def build_graph(
     # rejected `tool_call_id` with HTTP 400).
     middleware: list[AgentMiddleware[Any, Any]] = [
         EphemeralContextMiddleware(),
-        ToolCallIdMiddleware(),
+        ToolCallIdMiddleware(tool_budget=max_tool_calls),
     ]
     if fallback_models:
         middleware.append(
             ResilientModelFallbackMiddleware(fallback_models, stats=fallback_stats)
         )
     if enable_summarization is not False:
-        active_summary_model = summary_model or model
+        active_summary_model: Any = summary_model or model
         if hasattr(active_summary_model, "with_retry"):
+            summary_backups = list(summary_fallback_models or fallback_models)
+            if summary_backups and hasattr(active_summary_model, "with_fallbacks"):
+                active_summary_model = active_summary_model.with_fallbacks(summary_backups)
             middleware.append(
                 ObservationAwareSummarizationMiddleware(
                     model=active_summary_model,

@@ -142,6 +142,8 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""            # EMBEDDING_API_KEY
     embedding_base_url: str = ""           # EMBEDDING_BASE_URL（留空 = SDK 默认端点）
     embedding_model: str = ""
+    embedding_profile: str = ""            # EMBEDDING_PROFILE（JSON 路径）
+    embedding_query_prefix: str = ""       # 可选覆盖 profile 中的 query_prefix
     embedding_batch_size: int = 10
     embedding_timeout: float = 15.0
     rrf_k: int = 60
@@ -242,7 +244,9 @@ class Settings(BaseSettings):
         """Resolve `(provider, model, base_url, api_key)` for any known provider."""
         prov = (provider or "").strip().lower()
         if prov not in KNOWN_LLM_PROVIDERS:
-            raise ValueError(f"Unknown LLM provider {provider!r}; expected {sorted(KNOWN_LLM_PROVIDERS)}")
+            raise ValueError(
+                f"Unknown LLM provider {provider!r}; expected {sorted(KNOWN_LLM_PROVIDERS)}"
+            )
         resolved_model = (model or getattr(self, f"{prov}_model", "")).strip()
         resolved_base = (base_url or getattr(self, f"{prov}_base_url", "")).strip()
         resolved_key = (api_key or getattr(self, f"{prov}_api_key", "")).strip()

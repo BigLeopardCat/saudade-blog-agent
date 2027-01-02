@@ -205,3 +205,166 @@ async def test_worker_sync_once_coalesces_overlapping_calls() -> None:
         assert r1.last_seq == 2
     finally:
         await worker.aclose()
+
+
+def test_boundary_chunking_contextual_header_and_hierarchical_section() -> None:
+    from agent.v2.rag.chunking import build_embedding_text
+    from agent.v2.tools.public import extract_section
+
+    md = (
+        "# 架构总览\n"
+        "第一段介绍整体背景与目标。" * 10
+        + "\n\n"
+        + "```rust\nfn keep_intact() {\n    println!(\"ok\");\n}\n```\n\n"
+        + "## 写入安全\n"
+        + "三层 HITL 与幂等结算说明。\n"
+        + "# 部署运维\n"
+        + "## 写入安全\n"
+        + "部署层面的权限隔离细节。\n"
+    )
+    chunks = chunk_article(
+        article_id=55,
+        title="Saudade 安全指南",
+        content=md,
+        category="架构",
+        category_id=3,
+        tags=["Rust", "HITL"],
+    )
+    assert chunks
+    assert all(len(c.content) <= 420 for c in chunks)
+    assert all(c.category_id == 3 for c in chunks)
+    embed_text = build_embedding_text(chunks[0])
+    assert "Saudade 安全指南" in embed_text
+    assert "架构总览" in embed_text
+    assert "Rust,HITL" in embed_text
+    assert len(embed_text) <= 460
+
+    # Hierarchical `"Parent > Child"` path from search_articles disambiguates duplicate headings.
+    sec1 = extract_section(md, "架构总览 > 写入安全")
+    sec2 = extract_section(md, "部署运维 > 写入安全")
+    assert sec1 is not None and "三层 HITL" in sec1 and "部署层面" not in sec1
+    assert sec2 is not None and "部署层面" in sec2 and "三层 HITL" not in sec2
+
+
+@pytest.mark.anyio
+async def test_embedding_profile_query_prefix_and_scoped_hybrid_search(tmp_path: Any) -> None:
+    import json
+
+    from agent.v2.rag.store import InMemoryChunkStore
+    from agent.v2.rag.worker import (
+        embed_texts_openai_compatible,
+        load_embedding_profile,
+    )
+
+    prof_file = tmp_path / "bge.json"
+    prof_file.write_text(
+        json.dumps(
+            {
+                "query_prefix": "为这个句子生成表示以用于检索相关文章：",
+                "document_prefix": "",
+                "max_tokens": 512,
+            }
+        ),
+        encoding="utf-8",
+    )
+    prof = load_embedding_profile(str(prof_file))
+    assert prof.query_prefix == "为这个句子生成表示以用于检索相关文章："
+
+    seen_inputs: list[list[str]] = []
+
+    def _embed_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        seen_inputs.append(list(body["input"]))
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
+
+    await embed_texts_openai_compatible(
+        ["如何防 TOCTOU"],
+        base_url="http://embed.local/v1",
+        model="bge",
+        input_kind="query",
+        profile=prof,
+        transport=httpx.MockTransport(_embed_handler),
+    )
+    await embed_texts_openai_compatible(
+        ["文章正文"],
+        base_url="http://embed.local/v1",
+        model="bge",
+        input_kind="document",
+        profile=prof,
+        transport=httpx.MockTransport(_embed_handler),
+    )
+    assert seen_inputs[0] == ["为这个句子生成表示以用于检索相关文章：如何防 TOCTOU"]
+    assert seen_inputs[1] == ["文章正文"]
+
+    # InMemoryChunkStore supports category_id and case-insensitive tag pre-filtering.
+    store = InMemoryChunkStore()
+    c1 = chunk_article(
+        article_id=1,
+        title="Rust 异步",
+        content="Tokio 运行时详解",
+        category="后端",
+        category_id=10,
+        tags=["Rust", "Tokio"],
+    )
+    c2 = chunk_article(
+        article_id=2,
+        title="Python 异步",
+        content="Asyncio 事件循环与运行时详解",
+        category="AI",
+        category_id=20,
+        tags=["Python"],
+    )
+    await store.upsert_article(1, c1, version=1)
+    await store.upsert_article(2, c2, version=1)
+
+    hits_cat = await store.hybrid_search("运行时", category_id=20, top_k=5)
+    assert [h.article_id for h in hits_cat] == [2]
+    hits_tag = await store.hybrid_search("运行时", tag="tokio", top_k=5)
+    assert [h.article_id for h in hits_tag] == [1]
+
+    # Scoped semantic callable accepting category_id & tag IS used by _run_search_articles.
+    called_with: list[tuple[int | None, str]] = []
+
+    async def _scoped_semantic(
+        q: str,
+        limit: int,
+        *,
+        category_id: int | None = None,
+        tag: str = "",
+    ) -> list[dict[str, Any]]:
+        _ = (q, limit)
+        called_with.append((category_id, tag))
+        return [{"id": 1, "title": "Rust 异步", "section_path": "原理", "snippet": "Tokio 调度"}]
+
+    def _blog_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.params.get("ids") == "1":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "data": [
+                        {
+                            "id": 1,
+                            "title": "Rust 异步",
+                            "summary": "Tokio",
+                            "url": "/article/1",
+                            "category": {"id": 10, "name": "后端"},
+                            "tags": ["Rust"],
+                            "stats": {"views": 10, "likes": 1, "comments": 0},
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"ok": True, "data": [], "meta": {"total": 0}})
+
+    client = BlogV1Client(
+        base_url="http://mock.local", transport=httpx.MockTransport(_blog_handler)
+    )
+    try:
+        out = await _run_search_articles(
+            client, _scoped_semantic, query="异步运行时", category_id=10, tag="Rust", limit=5
+        )
+        assert called_with == [(10, "Rust")]
+        assert "Rust 异步" in out
+    finally:
+        await client.aclose()

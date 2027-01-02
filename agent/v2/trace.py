@@ -94,6 +94,7 @@ class TurnTrace:
     provider_list_cost_usd: float | None = None
     redaction_count: int = 0
     redaction_rules: set[str] = field(default_factory=set)
+    unverified_article_links: list[int] = field(default_factory=list)
     status: str = "ok"
     error: str | None = None
 
@@ -295,6 +296,7 @@ class TurnTrace:
             ),
             "redaction_count": redaction_count,
             "redaction_rules": sorted(redaction_rules),
+            "unverified_article_links": list(self.unverified_article_links),
             "error": safe_error,
         }
 

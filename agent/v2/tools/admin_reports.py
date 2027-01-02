@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Literal
 
 from langchain_core.runnables import RunnableConfig
@@ -17,15 +18,14 @@ class AdminDiagnosticsArgs(BaseModel):
     """No arguments required; inspects live blog host metrics and service readiness."""
 
 
-ReportKind = Literal["users", "notes", "daily", "week", "month", "year", "support", "r2"]
+ReportKind = Literal[
+    "users", "notes", "daily", "week", "month", "year", "support", "r2", "catalog"
+]
 
 
 class AdminReportArgs(BaseModel):
-    kind: ReportKind = Field(
-        default="notes",
-        description="users/notes/daily/week/month/year/support/r2。",
-    )
-    limit: int = Field(default=12, ge=1, le=26, description="分期期数（默认 12）。")
+    kind: ReportKind = Field(default="notes", description="报表类型。")
+    limit: int = Field(default=12, ge=1, le=26, description="期数。")
 
 
 def _gib(raw: Any) -> float:
@@ -205,6 +205,83 @@ def _format_r2_report(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_catalog_report(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return "**全站文章覆盖盘点**\n暂无文章记录。"
+    pub = sum(1 for r in rows if r.get("is_public"))
+    draft = len(rows) - pub
+    no_cover = sum(1 for r in rows if not r.get("has_cover"))
+    total_views = 0
+    cat_counts: Counter[str] = Counter()
+    tag_counts: Counter[str] = Counter()
+    catalog_lines: list[str] = []
+
+    for r in rows:
+        raw_cat = r.get("category")
+        cat_name = (
+            str(raw_cat.get("name") or "").strip()
+            if isinstance(raw_cat, dict)
+            else str(raw_cat or "").strip()
+        ) or "未分类"
+        cat_counts[cat_name] += 1
+        raw_tags = r.get("tags")
+        tags = (
+            [str(t).strip() for t in raw_tags if str(t).strip()]
+            if isinstance(raw_tags, list)
+            else []
+        )
+        for t in tags:
+            tag_counts[t] += 1
+        raw_stats = r.get("stats")
+        stats: dict[str, Any] = raw_stats if isinstance(raw_stats, dict) else {}
+        views = int(stats.get("views") or 0)
+        total_views += views
+        st = "公开" if r.get("is_public") else str(r.get("status") or "私密")
+        tag_str = ",".join(tags[:4]) if tags else "无标签"
+        catalog_lines.append(
+            f"- #{r.get('id')} 《{r.get('title') or '未命名'}》"
+            f"[{cat_name} | {tag_str} | {st} | 阅{views}]"
+        )
+
+    cat_summary = "、".join(f"{k}({v})" for k, v in cat_counts.most_common(12))
+    tag_summary = "、".join(f"{k}({v})" for k, v in tag_counts.most_common(15)) or "无"
+    lines = [
+        f"**全站文章技术覆盖盘点**（共 {len(rows)} 篇：公开 {pub} / 非公开 {draft}，"
+        f"无封面 {no_cover}，累计阅读 {total_views}）",
+        f"- 分类分布：{cat_summary}",
+        f"- 高频标签：{tag_summary}",
+        "- 文章清单（紧凑视图）：",
+        *catalog_lines[:150],
+    ]
+    if len(catalog_lines) > 150:
+        lines.append(f"…（仅展示前 150 篇，共 {len(catalog_lines)} 篇）")
+    return "\n".join(lines)
+
+
+async def _fetch_article_catalog(
+    client: BlogV1Client,
+    *,
+    config: RunnableConfig | None = None,
+    max_pages: int = 6,
+) -> str:
+    rows: list[dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        res = await client.get(
+            "/api/v1/admin/articles",
+            params={"page": page, "page_size": 50},
+            config=config,
+        )
+        if not res.ok:
+            if page == 1:
+                return f"获取全站文章盘点失败：{res.error_message}"
+            break
+        batch = [r for r in res.data if isinstance(r, dict)] if isinstance(res.data, list) else []
+        rows.extend(batch)
+        if len(batch) < 50:
+            break
+    return _format_catalog_report(rows)
+
+
 def _format_report(kind: str, data: dict[str, Any]) -> str:
     if kind == "users":
         return _format_user_report(data)
@@ -231,6 +308,8 @@ def build_admin_report_tools(client: BlogV1Client) -> list[BaseTool]:
         kind: ReportKind = "notes",
         limit: int = 12,
     ) -> str:
+        if kind == "catalog":
+            return await _fetch_article_catalog(client, config=config)
         if kind == "support":
             res = await client.get("/api/v1/admin/stats/support", config=config)
         elif kind == "r2":
@@ -255,7 +334,7 @@ def build_admin_report_tools(client: BlogV1Client) -> list[BaseTool]:
         StructuredTool.from_function(
             coroutine=admin_report,
             name="admin_report",
-            description="查询运营报表：users/notes/daily/week/month/year/support/r2（只读）。",
+            description="查运营报表（含 catalog 全站文章盘点）。",
             args_schema=AdminReportArgs,
         ),
     ]

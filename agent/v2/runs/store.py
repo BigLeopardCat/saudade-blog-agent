@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -392,6 +393,22 @@ class PostgresRunStore:
 
     def __init__(self, pool: Any) -> None:
         self._pool = pool
+        self._run_seqs: dict[str, int] = {}
+        self._run_seq_locks: dict[str, asyncio.Lock] = {}
+
+    def _evict_run_seq(self, run_id: str) -> None:
+        self._run_seqs.pop(run_id, None)
+        self._run_seq_locks.pop(run_id, None)
+
+    def _seq_lock(self, run_id: str) -> asyncio.Lock:
+        lock = self._run_seq_locks.get(run_id)
+        if lock is None:
+            if len(self._run_seq_locks) >= 512:
+                self._run_seq_locks.clear()
+                self._run_seqs.clear()
+            lock = asyncio.Lock()
+            self._run_seq_locks[run_id] = lock
+        return lock
 
     async def setup(self) -> None:
         statements = [stmt.strip() for stmt in _PG_SCHEMA_SQL.split(";") if stmt.strip()]
@@ -530,6 +547,8 @@ class PostgresRunStore:
         async with self._pool.connection() as conn:
             cur = await conn.execute(sql, tuple(vals))
             row = await cur.fetchone()
+        if status is not None and status.is_terminal:
+            self._evict_run_seq(run_id)
         return _row_to_run(row) if row else None
 
     async def claim_proposal(self, run_id: str, proposal_id: str) -> bool:
@@ -573,12 +592,12 @@ class PostgresRunStore:
             cur = await conn.execute(sql, (thread_id,))
             return int(cur.rowcount or 0)
 
-    async def append_event(
+    async def _append_event_locked_fallback(
         self,
         run_id: str,
         event_type: str,
-        payload: dict[str, Any],
-    ) -> RunEventRecord:
+        payload_json: str,
+    ) -> dict[str, Any]:
         lock_sql = "SELECT 1 FROM agent_run WHERE run_id = %s FOR UPDATE"
         sql = """
             INSERT INTO agent_run_event (run_id, seq, event_type, payload)
@@ -592,11 +611,46 @@ class PostgresRunStore:
         """
         async with self._pool.connection() as conn, conn.transaction():
             await conn.execute(lock_sql, (run_id,))
-            cur = await conn.execute(
-                sql,
-                (run_id, run_id, event_type, json.dumps(payload, ensure_ascii=False)),
-            )
-            row = await cur.fetchone()
+            cur = await conn.execute(sql, (run_id, run_id, event_type, payload_json))
+            row: dict[str, Any] = await cur.fetchone()
+        return row
+
+    async def append_event(
+        self,
+        run_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+    ) -> RunEventRecord:
+        from psycopg.errors import UniqueViolation
+
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        async with self._seq_lock(run_id):
+            if run_id not in self._run_seqs:
+                async with self._pool.connection() as conn:
+                    cur = await conn.execute(
+                        "SELECT COALESCE(MAX(seq), 0) AS s FROM agent_run_event WHERE run_id = %s",
+                        (run_id,),
+                    )
+                    max_row = await cur.fetchone()
+                self._run_seqs[run_id] = int(max_row["s"]) if max_row else 0
+
+            next_seq = self._run_seqs[run_id] + 1
+            insert_sql = """
+                INSERT INTO agent_run_event (run_id, seq, event_type, payload)
+                VALUES (%s, %s, %s, %s::jsonb)
+                RETURNING run_id, seq, event_type, payload, created_at
+            """
+            try:
+                async with self._pool.connection() as conn:
+                    cur = await conn.execute(
+                        insert_sql, (run_id, next_seq, event_type, payload_json)
+                    )
+                    row = await cur.fetchone()
+                self._run_seqs[run_id] = int(row["seq"])
+            except UniqueViolation:
+                row = await self._append_event_locked_fallback(run_id, event_type, payload_json)
+                self._run_seqs[run_id] = int(row["seq"])
+
         return RunEventRecord(
             run_id=str(row["run_id"]),
             seq=int(row["seq"]),

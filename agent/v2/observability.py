@@ -313,6 +313,11 @@ def build_otlp_payload(
     redaction_rules = record.get("redaction_rules")
     if isinstance(redaction_rules, list) and redaction_rules:
         root_attrs["saudade.redaction.rules"] = ",".join(str(r) for r in redaction_rules)
+    unverified_links = record.get("unverified_article_links")
+    if isinstance(unverified_links, list) and unverified_links:
+        root_attrs["saudade.unverified_article_links"] = ",".join(
+            str(x) for x in unverified_links[:10]
+        )
 
     root_span = tracer.start_span(
         "agent.run",
@@ -353,6 +358,44 @@ def build_otlp_payload(
     }
 
 
+_OTLP_HTTP_CLIENT: httpx.AsyncClient | None = None
+_OTLP_HTTP_TIMEOUT: float | None = None
+
+
+async def _get_otlp_http_client(timeout_s: float) -> httpx.AsyncClient:
+    global _OTLP_HTTP_CLIENT, _OTLP_HTTP_TIMEOUT
+    if (
+        _OTLP_HTTP_CLIENT is not None
+        and not _OTLP_HTTP_CLIENT.is_closed
+        and timeout_s == _OTLP_HTTP_TIMEOUT
+    ):
+        return _OTLP_HTTP_CLIENT
+    old = _OTLP_HTTP_CLIENT
+    _OTLP_HTTP_CLIENT = httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout_s),
+        limits=httpx.Limits(
+            max_connections=8,
+            max_keepalive_connections=4,
+            keepalive_expiry=60.0,
+        ),
+        trust_env=False,
+    )
+    _OTLP_HTTP_TIMEOUT = timeout_s
+    if old is not None and not old.is_closed:
+        await old.aclose()
+    return _OTLP_HTTP_CLIENT
+
+
+async def close_otlp_http_client() -> None:
+    """Close the pooled OTLP/Langfuse HTTP client on application shutdown."""
+    global _OTLP_HTTP_CLIENT, _OTLP_HTTP_TIMEOUT
+    client = _OTLP_HTTP_CLIENT
+    _OTLP_HTTP_CLIENT = None
+    _OTLP_HTTP_TIMEOUT = None
+    if client is not None and not client.is_closed:
+        await client.aclose()
+
+
 async def export_turn_otlp(
     record: Mapping[str, Any],
     *,
@@ -360,17 +403,21 @@ async def export_turn_otlp(
     transport: httpx.AsyncBaseTransport | None = None,
     request_timeout: float = 3.0,
 ) -> bool:
-    """Best-effort async OTLP/HTTP export; silently returns False when unconfigured."""
+    """Best-effort async OTLP/HTTP export using a pooled client; False when unconfigured."""
     cfg = config if config is not None else resolve_otlp_config()
     if cfg is None:
         return False
     payload = build_otlp_payload(record, service_name=cfg.service_name)
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(request_timeout),
-            transport=transport,
-            trust_env=False,
-        ) as client:
+        if transport is not None:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(request_timeout),
+                transport=transport,
+                trust_env=False,
+            ) as client:
+                resp = await client.post(cfg.endpoint, json=payload, headers=cfg.headers)
+        else:
+            client = await _get_otlp_http_client(request_timeout)
             resp = await client.post(cfg.endpoint, json=payload, headers=cfg.headers)
         if not resp.is_success:
             logger.warning("[v2.otel] OTLP export rejected status=%d", resp.status_code)
@@ -464,11 +511,15 @@ async def export_langfuse_score(
     if safe_comment:
         payload["comment"] = safe_comment
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(request_timeout),
-            transport=transport,
-            trust_env=False,
-        ) as client:
+        if transport is not None:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(request_timeout),
+                transport=transport,
+                trust_env=False,
+            ) as client:
+                resp = await client.post(cfg.endpoint, json=payload, headers=cfg.headers)
+        else:
+            client = await _get_otlp_http_client(request_timeout)
             resp = await client.post(cfg.endpoint, json=payload, headers=cfg.headers)
         if not resp.is_success:
             logger.warning("[v2.otel] Langfuse score export rejected status=%d", resp.status_code)
@@ -484,6 +535,7 @@ __all__ = [
     "SpanContext",
     "TraceFlags",
     "build_otlp_payload",
+    "close_otlp_http_client",
     "export_langfuse_score",
     "export_turn_otlp",
     "record_feedback_score",

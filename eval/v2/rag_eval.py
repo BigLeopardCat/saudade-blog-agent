@@ -308,7 +308,7 @@ async def _collect_pg_runs(
         store = PostgresChunkStore(pool)
         for case in cases:
             t_emb = time.perf_counter()
-            vecs = await embed_texts_openai_compatible([case.query])
+            vecs = await embed_texts_openai_compatible([case.query], input_kind="query")
             emb_ms = (time.perf_counter() - t_emb) * 1000.0
             qvec = vecs[0] if vecs else None
             for mode in modes:
@@ -509,7 +509,7 @@ async def _run_live_drift_check_async(
         for case in cases:
             if case.expected_ids:
                 continue
-            vecs = await embed_texts_openai_compatible([case.query])
+            vecs = await embed_texts_openai_compatible([case.query], input_kind="query")
             qvec = vecs[0] if vecs else None
             neg_hits[case.id] = await store.hybrid_search(
                 case.query, query_vector=qvec, top_k=5, mode="hybrid"

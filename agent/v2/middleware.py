@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _current_tool_call_id: ContextVar[str] = ContextVar("v2_tool_call_id", default="")
 _turn_read_calls: ContextVar[dict[str, int] | None] = ContextVar("v2_turn_read_calls", default=None)
+_turn_tool_count: ContextVar[list[int] | None] = ContextVar("v2_turn_tool_count", default=None)
 _KEEP_RECENT_IMAGE_TURNS = 2
 _STALE_IMAGE_PLACEHOLDER = "[历史图片已省略]"
 _OBSERVATION_KEEP_RECENT_TURNS = 2
@@ -34,16 +35,22 @@ _OBSERVATION_PREVIEW_CHARS = 160
 _ABANDONED_TOOL_FALLBACK = "上一轮工具调用未完成，已自动中止。"
 MAX_TOOL_OUTPUT_CHARS = 10_000
 _TOOL_LIMIT_SENTINEL = "Tool call limit exceeded"
+_SOFT_BUDGET_HINT = (
+    "\n\n（系统提示：本轮工具调用即将达到上限（剩余 1 次），请基于已有结果直接整理答复，"
+    "不要继续翻页或重复拉取。）"
+)
 
 
 @contextlib.contextmanager
 def turn_tool_dedup_scope() -> Iterator[None]:
-    """Bind a per-turn read-tool deduplication table for loop-breaking."""
-    token = _turn_read_calls.set({})
+    """Bind per-turn read-tool deduplication and soft-budget counters for loop-breaking."""
+    tok_dedup = _turn_read_calls.set({})
+    tok_count = _turn_tool_count.set([0])
     try:
         yield
     finally:
-        _turn_read_calls.reset(token)
+        _turn_read_calls.reset(tok_dedup)
+        _turn_tool_count.reset(tok_count)
 
 
 def current_tool_call_id() -> str:
@@ -568,8 +575,30 @@ def _check_duplicate_read_call(
     return None
 
 
+def _append_soft_budget_hint(
+    result: ToolMessage | Command[Any],
+    *,
+    tool_budget: int,
+) -> ToolMessage | Command[Any]:
+    counter = _turn_tool_count.get()
+    if counter is None or tool_budget < 2:
+        return result
+    counter[0] += 1
+    if (
+        counter[0] == tool_budget - 1
+        and isinstance(result, ToolMessage)
+        and isinstance(result.content, str)
+    ):
+        return result.model_copy(update={"content": result.content + _SOFT_BUDGET_HINT})
+    return result
+
+
 class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
-    """Exposes `tool_call_id`, deduplicates repeat read calls, redacts and caps outputs."""
+    """Exposes `tool_call_id`, deduplicates repeat read calls, redacts, caps, and hints budget."""
+
+    def __init__(self, *, tool_budget: int = 8) -> None:
+        super().__init__()
+        self._tool_budget = max(0, int(tool_budget))
 
     def wrap_tool_call(
         self,
@@ -580,10 +609,11 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
         tool_name = str(request.tool_call.get("name") or "").strip()
         dup = _check_duplicate_read_call(tool_name, request.tool_call.get("args"), call_id)
         if dup is not None:
-            return dup
+            return _append_soft_budget_hint(dup, tool_budget=self._tool_budget)
         token = _current_tool_call_id.set(call_id)
         try:
-            return _scrub_tool_result(tool_name, handler(request))
+            scrubbed = _scrub_tool_result(tool_name, handler(request))
+            return _append_soft_budget_hint(scrubbed, tool_budget=self._tool_budget)
         finally:
             _current_tool_call_id.reset(token)
 
@@ -596,9 +626,10 @@ class ToolCallIdMiddleware(AgentMiddleware[Any, RunContext]):
         tool_name = str(request.tool_call.get("name") or "").strip()
         dup = _check_duplicate_read_call(tool_name, request.tool_call.get("args"), call_id)
         if dup is not None:
-            return dup
+            return _append_soft_budget_hint(dup, tool_budget=self._tool_budget)
         token = _current_tool_call_id.set(call_id)
         try:
-            return _scrub_tool_result(tool_name, await handler(request))
+            scrubbed = _scrub_tool_result(tool_name, await handler(request))
+            return _append_soft_budget_hint(scrubbed, tool_budget=self._tool_budget)
         finally:
             _current_tool_call_id.reset(token)

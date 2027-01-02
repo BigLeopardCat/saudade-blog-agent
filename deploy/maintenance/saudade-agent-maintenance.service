@@ -1,0 +1,39 @@
+[Unit]
+Description=Saudade Agent daily SLO digest, online eval, and checkpoint retention
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=600
+User=saudade-agent
+Group=saudade-agent
+EnvironmentFile=/etc/saudade/agent-runtime.env
+Environment=SAUDADE_IGNORE_ENV_FILE=1
+Environment=HOME=/var/lib/saudade-agent
+Environment=XDG_CACHE_HOME=/var/cache/saudade-agent
+Environment=UV_CACHE_DIR=/var/cache/saudade-agent/uv
+Environment=UV_PYTHON_INSTALL_DIR=/var/cache/saudade-agent/python
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONFAULTHANDLER=1
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/srv/saudade-agent/current
+ExecStart=/srv/saudade-agent/current/.venv/bin/python scripts/ops/trace_maintenance.py --apply
+ExecStart=/srv/saudade-agent/current/.venv/bin/python scripts/ops/pg_checkpoint_retention.py --apply
+ExecStart=-/srv/saudade-agent/current/.venv/bin/python scripts/eval/online_langfuse_scorer.py --days 2 --push-langfuse
+Restart=no
+RestartSec=5
+TimeoutStopSec=120
+KillMode=control-group
+StateDirectory=saudade-agent
+StateDirectoryMode=0750
+CacheDirectory=saudade-agent
+CacheDirectoryMode=0750
+ReadWritePaths=/var/lib/saudade-agent /var/cache/saudade-agent
+InaccessiblePaths=-/etc/saudade/blog-runtime.env -/etc/saudade/embedding-api-key
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

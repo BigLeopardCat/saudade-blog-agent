@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Bounded PostgreSQL retention for LangGraph v2 checkpoint tables.
+"""Bounded PostgreSQL retention & active-thread compaction for LangGraph v2 checkpoints.
 
-Dry-run by default: lists threads whose latest checkpoint timestamp is strictly
-older than ``keep_days`` (default 30). With ``--apply``, deletes each expired
-thread atomically across ``checkpoint_writes``, ``checkpoint_blobs``, and
-``checkpoints`` after re-checking its freshness inside the transaction.
+Dry-run by default:
+1. Identifies expired threads whose latest checkpoint timestamp is older than `keep_days`
+   (default 30) and deletes them atomically on `--apply`.
+2. Compacts active long-running threads exceeding `keep_checkpoints_per_thread` (default 16),
+   retaining the newest N checkpoints per `(thread_id, checkpoint_ns)` while pruning older
+   superseded `checkpoints`, `checkpoint_writes`, and unreferenced `checkpoint_blobs`.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from typing import Any
 
 DEFAULT_KEEP_DAYS = 30
 DEFAULT_MAX_THREADS = 200
+DEFAULT_KEEP_CHECKPOINTS_PER_THREAD = 16
 _TS_REGEX = r"^\d{4}-\d{2}-\d{2}T"
 _CHECKPOINT_TABLES = ("checkpoint_writes", "checkpoint_blobs", "checkpoints")
 
@@ -51,6 +54,14 @@ SELECT EXISTS (
           OR (checkpoint->>'ts')::timestamptz >= %s
       )
 )
+"""
+
+_COMPACT_CANDIDATES_SQL = """
+SELECT thread_id, checkpoint_ns, count(*) AS cnt
+FROM checkpoints
+GROUP BY thread_id, checkpoint_ns
+HAVING count(*) > %s
+ORDER BY cnt DESC, thread_id ASC
 """
 
 
@@ -130,6 +141,142 @@ def _delete_expired_thread(
         return deleted
 
 
+def _active_run_threads(conn: Any) -> set[str]:
+    if not _table_exists(conn, "agent_run"):
+        return set()
+    rows = conn.execute(
+        "SELECT DISTINCT thread_id FROM agent_run WHERE status IN ('queued', 'running')"
+    ).fetchall()
+    return {str(r[0]) for r in rows if r and r[0]}
+
+
+def _compact_one_thread_ns(
+    conn: Any,
+    thread_id: str,
+    checkpoint_ns: str,
+    keep_per_thread: int,
+    *,
+    has_writes: bool,
+    has_blobs: bool,
+) -> tuple[int, int, int]:
+    """Prune superseded checkpoints & unreferenced blobs for one `(thread_id, ns)`."""
+    with conn.transaction():
+        del_ckpts = conn.execute(
+            """
+            WITH kept AS (
+                SELECT checkpoint_id
+                FROM checkpoints
+                WHERE thread_id = %s AND checkpoint_ns = %s
+                ORDER BY checkpoint_id DESC
+                LIMIT %s
+            )
+            DELETE FROM checkpoints
+            WHERE thread_id = %s
+              AND checkpoint_ns = %s
+              AND checkpoint_id NOT IN (SELECT checkpoint_id FROM kept)
+            """,
+            (thread_id, checkpoint_ns, keep_per_thread, thread_id, checkpoint_ns),
+        )
+        n_ckpts = int(del_ckpts.rowcount or 0)
+        n_writes = 0
+        if has_writes and n_ckpts > 0:
+            del_w = conn.execute(
+                """
+                DELETE FROM checkpoint_writes w
+                WHERE w.thread_id = %s
+                  AND w.checkpoint_ns = %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM checkpoints c
+                      WHERE c.thread_id = w.thread_id
+                        AND c.checkpoint_ns = w.checkpoint_ns
+                        AND c.checkpoint_id = w.checkpoint_id
+                  )
+                """,
+                (thread_id, checkpoint_ns),
+            )
+            n_writes = int(del_w.rowcount or 0)
+        n_blobs = 0
+        if has_blobs and n_ckpts > 0:
+            del_b = conn.execute(
+                """
+                DELETE FROM checkpoint_blobs b
+                WHERE b.thread_id = %s
+                  AND b.checkpoint_ns = %s
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM checkpoints c,
+                           LATERAL jsonb_each_text(
+                               COALESCE(c.checkpoint->'channel_versions', '{}'::jsonb)
+                           ) AS kv(k, v)
+                      WHERE c.thread_id = b.thread_id
+                        AND c.checkpoint_ns = b.checkpoint_ns
+                        AND kv.k = b.channel
+                        AND kv.v = b.version
+                  )
+                """,
+                (thread_id, checkpoint_ns),
+            )
+            n_blobs = int(del_b.rowcount or 0)
+    return n_ckpts, n_writes, n_blobs
+
+
+def compact_active_threads(
+    conn: Any,
+    *,
+    keep_per_thread: int = DEFAULT_KEEP_CHECKPOINTS_PER_THREAD,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Plan or apply active-thread checkpoint history compaction safely."""
+    if keep_per_thread <= 0:
+        return {"enabled": False, "candidates": 0, "prunable_checkpoints": 0}
+    busy_threads = _active_run_threads(conn)
+    raw = conn.execute(_COMPACT_CANDIDATES_SQL, (keep_per_thread,)).fetchall()
+    eligible = [
+        (str(tid), str(ns or ""), int(cnt))
+        for tid, ns, cnt in raw
+        if str(tid) not in busy_threads
+    ]
+    prunable = sum(max(0, cnt - keep_per_thread) for _, _, cnt in eligible)
+    summary: dict[str, Any] = {
+        "enabled": True,
+        "keep_per_thread": keep_per_thread,
+        "candidates": len(eligible),
+        "skipped_busy": len(raw) - len(eligible),
+        "prunable_checkpoints": prunable,
+    }
+    if not apply or not eligible:
+        return summary
+
+    has_writes = _table_exists(conn, "checkpoint_writes")
+    has_blobs = _table_exists(conn, "checkpoint_blobs")
+    deleted_ckpts = 0
+    deleted_writes = 0
+    deleted_blobs = 0
+    compacted = 0
+    for tid, ns, _cnt in eligible:
+        nc, nw, nb = _compact_one_thread_ns(
+            conn,
+            tid,
+            ns,
+            keep_per_thread,
+            has_writes=has_writes,
+            has_blobs=has_blobs,
+        )
+        if nc > 0:
+            compacted += 1
+        deleted_ckpts += nc
+        deleted_writes += nw
+        deleted_blobs += nb
+
+    summary["applied"] = {
+        "compacted_threads": compacted,
+        "deleted_checkpoints": deleted_ckpts,
+        "deleted_writes": deleted_writes,
+        "deleted_blobs": deleted_blobs,
+    }
+    return summary
+
+
 def _prune_auxiliary_tables(conn: Any, cutoff: datetime) -> dict[str, int]:
     """Prune expired upload tickets, revoked OAuth JTIs, and old terminal agent runs."""
     pruned: dict[str, int] = {}
@@ -158,10 +305,11 @@ def run_retention(
     dsn: str,
     keep_days: int = DEFAULT_KEEP_DAYS,
     max_threads: int = DEFAULT_MAX_THREADS,
+    keep_checkpoints_per_thread: int = DEFAULT_KEEP_CHECKPOINTS_PER_THREAD,
     apply: bool = False,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Plan and optionally apply PostgreSQL checkpoint retention."""
+    """Plan and optionally apply PostgreSQL checkpoint retention and active compaction."""
     clean_dsn = dsn.strip()
     if not clean_dsn:
         return {"status": "skipped", "reason": "CHECKPOINT_DSN not configured"}, 0
@@ -208,6 +356,16 @@ def run_retention(
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"auxiliary_prune: {exc}")
 
+        try:
+            compaction = compact_active_threads(
+                conn,
+                keep_per_thread=keep_checkpoints_per_thread,
+                apply=apply,
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"compaction: {exc}")
+            compaction = {"enabled": True, "error": str(exc)}
+
     payload: dict[str, Any] = {
         "status": "error" if errors else "ok",
         "mode": "apply" if apply else "dry-run",
@@ -218,6 +376,7 @@ def run_retention(
         "deferred_count": plan.deferred_count,
         "undated_threads": plan.undated_threads,
         "candidates": [asdict(c) for c in plan.candidates[:20]],
+        "compaction": compaction,
         "applied": (
             {
                 "deleted_threads": deleted_threads,
@@ -244,6 +403,13 @@ def _format_human(payload: dict[str, Any]) -> str:
             f"undated={payload['undated_threads']}"
         )
     ]
+    comp = payload.get("compaction")
+    if isinstance(comp, dict) and comp.get("enabled"):
+        lines.append(
+            f"Compaction: candidates={comp.get('candidates', 0)} "
+            f"prunable={comp.get('prunable_checkpoints', 0)} "
+            f"applied={comp.get('applied')}"
+        )
     applied = payload.get("applied")
     if isinstance(applied, dict):
         lines.append(
@@ -257,7 +423,7 @@ def _format_human(payload: dict[str, Any]) -> str:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Prune expired LangGraph v2 PostgreSQL checkpoints."
+        description="Prune expired LangGraph v2 checkpoints and compact active threads."
     )
     parser.add_argument(
         "--dsn",
@@ -274,12 +440,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--max-threads",
         type=int,
         default=DEFAULT_MAX_THREADS,
-        help="Maximum threads to delete per run (default: 200)",
+        help="Maximum expired threads to delete per run (default: 200)",
+    )
+    parser.add_argument(
+        "--keep-checkpoints-per-thread",
+        type=int,
+        default=DEFAULT_KEEP_CHECKPOINTS_PER_THREAD,
+        help="Keep latest N checkpoints per active thread/ns (0 disables; default: 16)",
     )
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Delete expired threads (omit for read-only dry-run)",
+        help="Delete expired threads and compact active threads (omit for dry-run)",
     )
     parser.add_argument("--json", action="store_true", help="Output JSON summary")
     return parser
@@ -292,6 +464,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dsn=args.dsn,
         keep_days=args.keep_days,
         max_threads=args.max_threads,
+        keep_checkpoints_per_thread=args.keep_checkpoints_per_thread,
         apply=args.apply,
     )
     if args.json:

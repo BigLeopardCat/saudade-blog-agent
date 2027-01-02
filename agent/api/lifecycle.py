@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from agent.scheduling.service import DbosSchedulerService, resolve_scheduling_dsn
 from agent.v2.client import BlogV1Client
 from agent.v2.extensions import ExtensionRegistry, IotMcpExtension, SchedulerExtension
+from agent.v2.observability import close_otlp_http_client
 from agent.v2.persistence import (
     clear_chunk_search_runtime,
     open_v2_persistence,
@@ -96,13 +97,85 @@ async def _rag_incremental_loop(
         await asyncio.sleep(interval_s)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Initialize v2 LangGraph runtime, PostgreSQL checkpointer, and optional RAG warmup."""
-    setup_logging()
-    logger.info("Initialising Saudade Agent v2 (native LangGraph) ...")
-    app.state.chat_slots = ChatSlotPool(settings.max_concurrent_streams)
+async def _init_scheduler_extension() -> tuple[
+    DbosSchedulerService | None, SchedulerExtension | None
+]:
+    if not (settings.scheduling_enabled and resolve_scheduling_dsn()):
+        return None, None
+    try:
+        scheduler_service = DbosSchedulerService.from_dsn()
+        if scheduler_service is not None:
+            logger.info("DBOS scheduler control-plane ready (manage_schedule enabled)")
+            return scheduler_service, SchedulerExtension(enabled=True, service=scheduler_service)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "[v2.lifecycle] DBOS scheduler unavailable; manage_schedule disabled",
+            exc_info=True,
+        )
+    return None, None
 
+
+async def _start_background_services(
+    pool: object | None,
+    steward_store: StewardStore,
+) -> tuple[list[asyncio.Task[None]], IncrementalRagWorker | None]:
+    bg_tasks: list[asyncio.Task[None]] = []
+    rag_worker: IncrementalRagWorker | None = None
+    if settings.watchdog_enabled:
+        emb_base = settings.embedding_base_url.strip().rstrip("/")
+        emb_health = (
+            emb_base.removesuffix("/v1") + "/health"
+            if emb_base.startswith("http://127.0.0.1")
+            else ""
+        )
+        wd = HealthWatchdog(
+            steward_store,
+            WatchdogConfig(
+                owner_uid=settings.mcp_blog_admin_uid,
+                disk_warn_pct=settings.watchdog_disk_warn_pct,
+                mem_warn_pct=settings.watchdog_mem_warn_pct,
+                webhook_url=settings.watchdog_webhook_url,
+                internal_message_secret=settings.internal_message_secret,
+                embedding_health_url=emb_health,
+            ),
+        )
+        bg_tasks.append(
+            asyncio.create_task(
+                _watchdog_loop(wd, steward_store, int(settings.watchdog_interval_seconds))
+            )
+        )
+    if pool is not None:
+        configure_oauth_revocation_pool(pool)
+        await setup_oauth_revocation_table()
+        configure_upload_ticket_pool(pool)
+        await setup_upload_ticket_table()
+        loop = asyncio.get_running_loop()
+        rag_worker = IncrementalRagWorker(pool)
+        rag_setup_done = False
+        try:
+            await rag_worker.setup()
+            rag_setup_done = True
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "[v2.lifecycle] rag_worker.setup() failed at startup; will retry later",
+                exc_info=True,
+            )
+        register_chunk_search_runtime(rag_worker._store, loop)
+        register_rag_worker(rag_worker, loop)
+        if settings.rag_incremental_enabled:
+            bg_tasks.append(
+                asyncio.create_task(
+                    _rag_incremental_loop(
+                        rag_worker,
+                        int(settings.rag_incremental_interval_seconds),
+                        setup_done=rag_setup_done,
+                    )
+                )
+            )
+    return bg_tasks, rag_worker
+
+
+def _log_provider_startup() -> None:
     try:
         provider = settings.check_provider()
         logger.info(
@@ -118,24 +191,45 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("Provider check skipped at startup: %s", exc)
 
+
+async def _shutdown_background_services(
+    bg_tasks: list[asyncio.Task[None]],
+    rag_worker: IncrementalRagWorker | None,
+    mcp_client: BlogV1Client,
+    runtime: V2Runtime,
+) -> None:
+    configure_oauth_revocation_pool(None)
+    configure_upload_ticket_pool(None)
+    clear_chunk_search_runtime()
+    clear_rag_worker()
+    for task in bg_tasks:
+        task.cancel()
+    if bg_tasks:
+        await asyncio.gather(*bg_tasks, return_exceptions=True)
+    if rag_worker is not None:
+        await rag_worker.aclose()
+    await close_embedding_client()
+    await close_otlp_http_client()
+    await mcp_client.aclose()
+    await runtime.aclose()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Initialize v2 LangGraph runtime, PostgreSQL checkpointer, and optional RAG warmup."""
+    setup_logging()
+    logger.info("Initialising Saudade Agent v2 (native LangGraph) ...")
+    app.state.chat_slots = ChatSlotPool(settings.max_concurrent_streams)
+    _log_provider_startup()
+
     try:
         async with open_v2_persistence() as (v2_checkpointer, run_store):
             iot_ext = IotMcpExtension()
             await iot_ext.discover()
             ext_list: list[IotMcpExtension | SchedulerExtension] = [iot_ext]
-            scheduler_service: DbosSchedulerService | None = None
-            if settings.scheduling_enabled and resolve_scheduling_dsn():
-                try:
-                    scheduler_service = DbosSchedulerService.from_dsn()
-                    if scheduler_service is not None:
-                        ext_list.append(SchedulerExtension(enabled=True, service=scheduler_service))
-                        logger.info("DBOS scheduler control-plane ready (manage_schedule enabled)")
-                except Exception:  # noqa: BLE001
-                    logger.warning(
-                        "[v2.lifecycle] DBOS scheduler unavailable; manage_schedule disabled",
-                        exc_info=True,
-                    )
-                    scheduler_service = None
+            scheduler_service, sched_ext = await _init_scheduler_extension()
+            if sched_ext is not None:
+                ext_list.append(sched_ext)
             extensions = ExtensionRegistry(list(ext_list))
             pool = getattr(run_store, "_pool", None)
             steward_store: StewardStore = (
@@ -156,87 +250,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.runtime = runtime
             app.state.run_manager = runtime.run_manager
             mcp_client = BlogV1Client(timeout=30.0)
-            mcp_extra = extensions.tools_for(Role.ADMIN, mcp_client)
             mcp_server = BlogMcpServer(
                 client=mcp_client,
                 store=steward_store,
-                extra_tools=mcp_extra,
+                extra_tools=extensions.tools_for(Role.ADMIN, mcp_client),
                 extension_catalog=runtime.support_extension_catalog,
                 on_memory_changed=runtime.invalidate_directives_cache,
             )
             app.state.mcp_blog_server = mcp_server
-            bg_tasks: list[asyncio.Task[None]] = []
-            rag_worker: IncrementalRagWorker | None = None
-            if settings.watchdog_enabled:
-                emb_base = settings.embedding_base_url.strip().rstrip("/")
-                emb_health = (
-                    emb_base.removesuffix("/v1") + "/health"
-                    if emb_base.startswith("http://127.0.0.1")
-                    else ""
-                )
-                wd = HealthWatchdog(
-                    steward_store,
-                    WatchdogConfig(
-                        owner_uid=settings.mcp_blog_admin_uid,
-                        disk_warn_pct=settings.watchdog_disk_warn_pct,
-                        mem_warn_pct=settings.watchdog_mem_warn_pct,
-                        webhook_url=settings.watchdog_webhook_url,
-                        internal_message_secret=settings.internal_message_secret,
-                        embedding_health_url=emb_health,
-                    ),
-                )
-                bg_tasks.append(
-                    asyncio.create_task(
-                        _watchdog_loop(
-                            wd, steward_store, int(settings.watchdog_interval_seconds)
-                        )
-                    )
-                )
-            if pool is not None:
-                configure_oauth_revocation_pool(pool)
-                await setup_oauth_revocation_table()
-                configure_upload_ticket_pool(pool)
-                await setup_upload_ticket_table()
-                loop = asyncio.get_running_loop()
-                rag_worker = IncrementalRagWorker(pool)
-                rag_setup_done = False
-                try:
-                    await rag_worker.setup()
-                    rag_setup_done = True
-                except Exception:  # noqa: BLE001
-                    logger.warning(
-                        "[v2.lifecycle] rag_worker.setup() failed at startup; will retry in background",
-                        exc_info=True,
-                    )
-                register_chunk_search_runtime(rag_worker._store, loop)
-                register_rag_worker(rag_worker, loop)
-                if settings.rag_incremental_enabled:
-                    bg_tasks.append(
-                        asyncio.create_task(
-                            _rag_incremental_loop(
-                                rag_worker,
-                                int(settings.rag_incremental_interval_seconds),
-                                setup_done=rag_setup_done,
-                            )
-                        )
-                    )
+            bg_tasks, rag_worker = await _start_background_services(pool, steward_store)
             logger.info("Agent v2 ready (mcp_blog_tools=%d)", len(mcp_server.tool_names))
             try:
                 yield
             finally:
-                configure_oauth_revocation_pool(None)
-                configure_upload_ticket_pool(None)
-                clear_chunk_search_runtime()
-                clear_rag_worker()
-                for task in bg_tasks:
-                    task.cancel()
-                if bg_tasks:
-                    await asyncio.gather(*bg_tasks, return_exceptions=True)
-                if rag_worker is not None:
-                    await rag_worker.aclose()
-                await close_embedding_client()
-                await mcp_client.aclose()
-                await runtime.aclose()
+                await _shutdown_background_services(bg_tasks, rag_worker, mcp_client, runtime)
     finally:
         app.state.v2_runtime = None
         app.state.runtime = None

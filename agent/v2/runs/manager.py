@@ -25,6 +25,14 @@ from agent.v2.graph import (
     format_interrupt_proposal,
     resolve_recursion_limit,
 )
+from agent.v2.grounding import (
+    ArticleExistsFn,
+    extract_page_article_ids,
+    extract_verified_article_ids,
+    find_unverified_article_ids,
+    format_dead_link_notice,
+    verify_unverified_article_links,
+)
 from agent.v2.media import build_multimodal_user_content, validate_image_data_uris
 from agent.v2.middleware import build_stable_turn_message, turn_tool_dedup_scope
 from agent.v2.policy import ApprovalPolicy
@@ -53,8 +61,8 @@ from models.session import session_scope
 
 logger = logging.getLogger(__name__)
 
-_TOKEN_FLUSH_CHARS = 24
-_TOKEN_FLUSH_INTERVAL_S = 0.08
+_TOKEN_FLUSH_CHARS = 64
+_TOKEN_FLUSH_INTERVAL_S = 0.12
 _SUBSCRIBER_QUEUE_MAX = 2048
 
 # Target/authority fields locked against tampering during HITL `edit` resume decisions.
@@ -200,6 +208,7 @@ class _RunExecutionState:
     reply_chunks: list[str] = field(default_factory=list)
     client_actions: list[dict[str, Any]] = field(default_factory=list)
     last_ai_messages: list[AnyMessage] = field(default_factory=list)
+    verified_article_ids: set[int] = field(default_factory=set)
     proposal: dict[str, Any] | None = None
     interrupted: bool = False
     token_buf: list[str] = field(default_factory=list)
@@ -280,6 +289,8 @@ def _extract_tool_node_events(
     for msg in node_update.get("messages", []):
         if not isinstance(msg, ToolMessage):
             continue
+        if isinstance(msg.content, str) and msg.content:
+            exec_state.verified_article_ids.update(extract_verified_article_ids(msg.content))
         events.append(
             ("tool_end", {"call_id": msg.tool_call_id, "tool": msg.name, "status": msg.status})
         )
@@ -373,6 +384,7 @@ class RunManager:
         settler: RunSettler | None = None,
         context_enricher: ContextEnricher | None = None,
         on_run_succeeded: RunSucceededHook | None = None,
+        article_exists_check: ArticleExistsFn | None = None,
     ) -> None:
         self.store = store
         self._graph_builder = graph_builder
@@ -381,6 +393,7 @@ class RunManager:
         self._settler = settler
         self._context_enricher = context_enricher
         self._on_run_succeeded = on_run_succeeded
+        self._article_exists_check = article_exists_check
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._cancel_flags: dict[str, asyncio.Event] = {}
         self._subscribers: dict[str, set[asyncio.Queue[RunEventRecord | None]]] = {}
@@ -489,6 +502,28 @@ class RunManager:
             exec_state.token_buf.append(tail)
             trace.mark_token(tail)
         await self._flush_tokens(run.run_id, exec_state)
+        if not exec_state.interrupted:
+            raw_reply = "".join(exec_state.reply_chunks)
+            unverified = find_unverified_article_ids(raw_reply, exec_state.verified_article_ids)
+            if unverified:
+                if self._article_exists_check is not None:
+                    missing = await verify_unverified_article_links(
+                        unverified, self._article_exists_check
+                    )
+                    if missing:
+                        trace.unverified_article_links = missing
+                        logger.warning(
+                            "[v2.grounding] dead article link(s) %s run=%s thread=%s",
+                            missing,
+                            run.run_id,
+                            trace.thread_id,
+                        )
+                        notice = format_dead_link_notice(missing)
+                        exec_state.reply_chunks.append(notice)
+                        trace.mark_token(notice)
+                        await self._emit(run.run_id, "token", {"text": notice})
+                else:
+                    trace.unverified_article_links = unverified
         parts = _build_assistant_parts(exec_state)
         if parts:
             await self.store.append_message(
@@ -592,6 +627,8 @@ class RunManager:
             hitl_decision=hitl_decision,
         )
         exec_state = _RunExecutionState()
+        exec_state.verified_article_ids.update(extract_page_article_ids(page_context))
+        exec_state.verified_article_ids.update(extract_verified_article_ids(message_preview))
         aiter: Any = None
         stream_modes: list[StreamMode] = ["messages", "updates"]
         idle_timeout = float(settings.stream_idle_timeout)
