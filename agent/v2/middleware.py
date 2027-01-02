@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _current_tool_call_id: ContextVar[str] = ContextVar("v2_tool_call_id", default="")
 _turn_read_calls: ContextVar[dict[str, int] | None] = ContextVar("v2_turn_read_calls", default=None)
+_turn_read_buckets: ContextVar[dict[str, int] | None] = ContextVar(
+    "v2_turn_read_buckets", default=None
+)
 _turn_tool_count: ContextVar[list[int] | None] = ContextVar("v2_turn_tool_count", default=None)
 _KEEP_RECENT_IMAGE_TURNS = 2
 _STALE_IMAGE_PLACEHOLDER = "[历史图片已省略]"
@@ -43,13 +46,15 @@ _SOFT_BUDGET_HINT = (
 
 @contextlib.contextmanager
 def turn_tool_dedup_scope() -> Iterator[None]:
-    """Bind per-turn read-tool deduplication and soft-budget counters for loop-breaking."""
+    """Bind per-turn read-tool deduplication, bucket caps, and soft-budget counters."""
     tok_dedup = _turn_read_calls.set({})
+    tok_buckets = _turn_read_buckets.set({})
     tok_count = _turn_tool_count.set([0])
     try:
         yield
     finally:
         _turn_read_calls.reset(tok_dedup)
+        _turn_read_buckets.reset(tok_buckets)
         _turn_tool_count.reset(tok_count)
 
 
@@ -548,6 +553,54 @@ def _scrub_tool_result(
     return _truncate_tool_message(cleaned)
 
 
+def _classify_read_bucket(
+    tool_name: str,
+    args_dict: dict[str, Any],
+) -> tuple[str, int, str] | None:
+    """Return `(bucket_key, max_calls, guidance)` for bounded per-turn read-tool loops."""
+    if tool_name == "search_articles":
+        return (
+            "search_articles",
+            2,
+            "本轮已执行 2 次文章检索，请直接基于上方检索结果作答；"
+            "若仍未命中则如实告知站内暂无相关文章，勿继续换词重搜。",
+        )
+    if tool_name == "my_inbox":
+        if args_dict.get("detail_id") is not None:
+            return None
+        return (
+            "my_inbox:list",
+            2,
+            "本轮已多次拉取收件箱列表（overview 已同时涵盖通知与站内信），"
+            "请直接基于上方列表与可清理 ID 整理答复或合并批量操作，勿继续翻页重试。",
+        )
+    if tool_name == "admin_list":
+        res = str(args_dict.get("resource") or "").strip().lower()
+        if res == "articles":
+            return (
+                "admin_list:articles",
+                2,
+                "本轮已多次查询文章列表；如需全站文章技术覆盖面或全量盘点，"
+                "请直接调用 `admin_report(kind='catalog')`，勿循环翻页 `admin_list`。",
+            )
+        if res == "gallery":
+            return (
+                "admin_list:gallery",
+                2,
+                "本轮已多次拉取图库列表（单次上限已支持 100 条），"
+                "请基于已有目录与图片列表直接整理或调用 `batch_move`/`merge_folder`。",
+            )
+    if tool_name == "browse_site":
+        res = str(args_dict.get("resource") or "all").strip().lower()
+        cap = 2 if res == "kb" else 1
+        return (
+            f"browse_site:{res}",
+            cap,
+            f"本轮已查询过 `browse_site(resource='{res}')`，请直接基于上方结果作答，勿重复拉取。",
+        )
+    return None
+
+
 def _check_duplicate_read_call(
     tool_name: str,
     args: Any,
@@ -579,6 +632,20 @@ def _check_duplicate_read_call(
             name=tool_name,
             tool_call_id=call_id,
         )
+    buckets = _turn_read_buckets.get()
+    spec = _classify_read_bucket(tool_name, args_dict) if buckets is not None else None
+    if buckets is not None and spec is not None:
+        bkey, bcap, guidance = spec
+        bcount = buckets.get(bkey, 0) + 1
+        buckets[bkey] = bcount
+        if bcount > bcap:
+            logger.info(
+                "[v2.loop_guard] short-circuited repeated read bucket=%s count=%d cap=%d",
+                bkey,
+                bcount,
+                bcap,
+            )
+            return ToolMessage(content=guidance, name=tool_name, tool_call_id=call_id)
     return None
 
 

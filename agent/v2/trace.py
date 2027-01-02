@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from agent.v2.redaction import redact_with_report
+from agent.v2.redaction import redact_secrets, redact_with_report
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -62,6 +62,43 @@ def _as_float(value: Any) -> float | None:
     return None
 
 
+def _summarize_tool_args(args: Any) -> str:
+    if not isinstance(args, dict) or not args:
+        return "{}"
+    try:
+        raw = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+    except Exception:  # noqa: BLE001
+        raw = str(args)
+    return redact_secrets(raw, profile="strict")[:400]
+
+
+def _summarize_tool_output(content: Any) -> str:
+    raw = content if isinstance(content, str) else str(content or "")
+    compact = " ".join(raw.split())
+    if not compact:
+        return ""
+    return redact_secrets(compact, profile="strict")[:500]
+
+
+def _extract_ai_output_preview(msg: AIMessage) -> str:
+    if isinstance(msg.content, str) and msg.content.strip():
+        return redact_secrets(" ".join(msg.content.split()), profile="strict")[:320]
+    if msg.tool_calls:
+        names = [str(c.get("name") or "?") for c in msg.tool_calls[:8]]
+        return f"[tool_calls: {', '.join(names)}]"
+    return ""
+
+
+def _extract_response_model(msg: AIMessage, fallback: str) -> str:
+    meta = getattr(msg, "response_metadata", None)
+    if isinstance(meta, dict):
+        for key in ("model_name", "model"):
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return fallback
+
+
 @dataclass
 class TurnTrace:
     """Mutable accumulator capturing one v2 stream/approval turn without secrets."""
@@ -79,9 +116,12 @@ class TurnTrace:
         default_factory=lambda: datetime.now(_SHANGHAI).isoformat(timespec="seconds")
     )
     _t0: float = field(default_factory=time.monotonic)
+    _round_start_ms: int = 0
+    _round_ttft_ms: int | None = None
     first_event_ms: int | None = None
     ttft_ms: int | None = None
     rounds: int = 0
+    llm_rounds: list[dict[str, Any]] = field(default_factory=list)
     reply_chars: int = 0
     _reply_chunks: list[str] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -104,8 +144,11 @@ class TurnTrace:
 
     def mark_token(self, text: str) -> None:
         self._mark_first_event()
+        now_ms = int((time.monotonic() - self._t0) * 1000)
         if self.ttft_ms is None:
-            self.ttft_ms = int((time.monotonic() - self._t0) * 1000)
+            self.ttft_ms = now_ms
+        if self._round_ttft_ms is None:
+            self._round_ttft_ms = max(0, now_ms - self._round_start_ms)
         if self.reply_chars < 320 and text:
             self._reply_chunks.append(text[: 320 - self.reply_chars])
         self.reply_chars += len(text)
@@ -161,6 +204,15 @@ class TurnTrace:
 
     def _record_agent_update(self, agent_update: dict[str, Any]) -> None:
         self.rounds += 1
+        now_ms = int((time.monotonic() - self._t0) * 1000)
+        r_start = min(self._round_start_ms, now_ms)
+        r_in = 0
+        r_out = 0
+        r_cached = 0
+        r_cost: float | None = None
+        r_model = self.model
+        r_tools: list[str] = []
+        r_preview = ""
         for msg in agent_update.get("messages", []):
             if not isinstance(msg, AIMessage):
                 continue
@@ -168,22 +220,50 @@ class TurnTrace:
             self.input_tokens += inp
             self.output_tokens += out
             self.cache_read_tokens += cached
+            r_in += inp
+            r_out += out
+            r_cached += cached
+            billing = _extract_billing(msg)
+            cost_val = _as_float(billing.get("provider_cost_usd"))
+            if cost_val is not None:
+                r_cost = (r_cost or 0.0) + cost_val
             self._accumulate_billing(msg)
+            r_model = _extract_response_model(msg, r_model)
+            r_preview = _extract_ai_output_preview(msg) or r_preview
             if msg.tool_calls:
                 self._mark_first_event()
-            now_ms = int((time.monotonic() - self._t0) * 1000)
             for call in msg.tool_calls or []:
                 args = call.get("args")
                 arg_keys = sorted(args.keys()) if isinstance(args, dict) else []
+                tool_name = str(call.get("name") or "")
+                r_tools.append(tool_name)
                 self.tool_calls.append(
                     {
                         "call_id": str(call.get("id") or ""),
-                        "name": str(call.get("name") or ""),
+                        "name": tool_name,
                         "arg_keys": arg_keys,
+                        "args_preview": _summarize_tool_args(args),
                         "status": "pending",
                         "started_ms": now_ms,
                     }
                 )
+        self.llm_rounds.append(
+            {
+                "round": self.rounds,
+                "model": r_model,
+                "started_ms": r_start,
+                "ended_ms": max(r_start, now_ms),
+                "ttft_ms": self._round_ttft_ms,
+                "input_tokens": r_in,
+                "output_tokens": r_out,
+                "cache_read_tokens": r_cached,
+                "cost_usd": round(r_cost, 6) if r_cost is not None else None,
+                "tool_names": r_tools,
+                "output_preview": r_preview,
+            }
+        )
+        self._round_start_ms = now_ms
+        self._round_ttft_ms = None
 
     def _resolve_tool_status(self, node_name: str, msg: ToolMessage) -> str:
         raw = str(msg.status or "success")
@@ -207,6 +287,7 @@ class TurnTrace:
                     call_id=str(msg.tool_call_id or ""),
                     name=str(msg.name or ""),
                     status=status,
+                    output_preview=_summarize_tool_output(msg.content),
                 )
                 meta = msg.additional_kwargs.get("redaction")
                 if isinstance(meta, dict):
@@ -216,8 +297,17 @@ class TurnTrace:
                     rules = meta.get("rules")
                     if isinstance(rules, list):
                         self.redaction_rules.update(str(r) for r in rules if r)
+        self._round_start_ms = int((time.monotonic() - self._t0) * 1000)
+        self._round_ttft_ms = None
 
-    def _upsert_tool_status(self, *, call_id: str, name: str, status: str) -> None:
+    def _upsert_tool_status(
+        self,
+        *,
+        call_id: str,
+        name: str,
+        status: str,
+        output_preview: str = "",
+    ) -> None:
         ended_ms = int((time.monotonic() - self._t0) * 1000)
         for entry in self.tool_calls:
             if call_id and entry["call_id"] == call_id:
@@ -225,12 +315,16 @@ class TurnTrace:
                 entry["ended_ms"] = ended_ms
                 started_ms = int(entry.get("started_ms") or 0)
                 entry["duration_ms"] = max(0, ended_ms - started_ms)
+                if output_preview:
+                    entry["output_preview"] = output_preview
                 return
         self.tool_calls.append(
             {
                 "call_id": call_id,
                 "name": name,
                 "arg_keys": [],
+                "args_preview": "{}",
+                "output_preview": output_preview,
                 "status": status,
                 "started_ms": ended_ms,
                 "ended_ms": ended_ms,
@@ -325,5 +419,12 @@ async def record_v2_trace(trace: TurnTrace, *, base_dir: Path | None = None) -> 
 
     cfg = resolve_otlp_config()
     if cfg is not None:
-        otlp_record = {**record, "tool_calls": list(trace.tool_calls)}
+        otlp_record = {
+            **record,
+            "tool_calls": list(trace.tool_calls),
+            "llm_rounds": list(trace.llm_rounds),
+            "provider": settings.llm_provider,
+            "temperature": settings.llm_temperature,
+            "max_tokens": settings.llm_max_tokens,
+        }
         await export_turn_otlp(otlp_record, config=cfg)

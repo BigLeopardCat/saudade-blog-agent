@@ -36,7 +36,7 @@ class AdminListArgs(BaseModel):
     resource: AdminListResource = Field(..., description="资源")
     query: str = Field(default="", description="词")
     status: str = Field(default="", description="状态/图库过滤")
-    limit: int = Field(default=20, ge=1, le=50, description="条数")
+    limit: int = Field(default=20, ge=1, le=100, description="条数")
     before: int | None = Field(default=None, gt=0, description="游标")
 
 
@@ -207,8 +207,12 @@ async def _run_admin_list(
             return f"后台全局搜索失败：{res.error_message}"
         return _format_admin_search(q, res.data if isinstance(res.data, dict) else {})
     if resource == "gallery":
+        is_full_browse = (
+            limit == 20 and before is None and not query.strip() and not status.strip()
+        )
+        eff_limit = 60 if is_full_browse else limit
         return await fetch_admin_gallery(
-            client, query=query, status=status, limit=limit, before=before, config=config
+            client, query=query, status=status, limit=eff_limit, before=before, config=config
         )
     if resource == "support_cases":
         res = await client.get(

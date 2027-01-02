@@ -32,35 +32,33 @@ _HIGH_BLAST_RESOURCES = frozenset({"article", "category", "gallery_folder"})
 
 
 class AdminDeleteRecordsArgs(BaseModel):
-    resource: DeleteResource = Field(..., description="资源类型。")
+    resource: DeleteResource = Field(..., description="资源")
     ids: list[int] = Field(
         ...,
         min_length=1,
         max_length=_QUEUE_DELETE_CAP,
-        description="ID列表。",
+        description="ID列表",
     )
-    tag_level: Literal["one", "two"] | None = Field(default=None, description="删tag必填:one/two。")
+    tag_level: Literal["one", "two"] | None = Field(default=None, description="tag层级")
 
 
 class AdminSanctionAccountArgs(BaseModel):
-    user_id: int = Field(..., gt=0, description="用户编号。")
-    action: Literal["freeze", "mute", "set_role"] = Field(..., description="freeze/mute/set_role。")
-    role: str = Field(default="", description="目标角色（user/zako/admin）。")
-    duration_hours: int | None = Field(default=None, ge=1, description="禁言小时数。")
+    user_id: int = Field(..., gt=0, description="用户ID")
+    action: Literal["freeze", "mute", "set_role"] = Field(..., description="动作")
+    role: str = Field(default="", description="角色")
+    duration_hours: int | None = Field(default=None, ge=1, description="禁言小时")
 
 
 class AdminPublishAnnouncementArgs(BaseModel):
-    title: str = Field(default="", description="标题（新建必填）。")
-    content: str = Field(default="", description="正文（新建必填）。")
-    announcement_id: int | None = Field(
-        default=None, gt=0, description="已有公告编号（传则更新）。"
-    )
-    pinned: bool | None = Field(default=None, description="是否置顶。")
+    title: str = Field(default="", description="标题")
+    content: str = Field(default="", description="正文")
+    announcement_id: int | None = Field(default=None, gt=0, description="公告ID")
+    pinned: bool | None = Field(default=None, description="置顶")
 
 
 class AdminReplyCommentArgs(BaseModel):
-    comment_id: int = Field(..., gt=0, description="评论编号。")
-    content: str = Field(..., min_length=1, max_length=300, description="回复正文（≤300字）。")
+    comment_id: int = Field(..., gt=0, description="评论ID")
+    content: str = Field(..., min_length=1, max_length=300, description="回复≤300字")
 
 
 def _affected_zero(data: object) -> bool:

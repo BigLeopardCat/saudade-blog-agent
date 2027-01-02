@@ -69,17 +69,15 @@ def make_idempotency_key(
 
 class MyInboxArgs(BaseModel):
     kind: Literal["overview", "notifications", "messages"] = Field(
-        default="overview", description="overview/notifications/messages。"
+        default="overview", description="类别"
     )
-    unread_only: bool = Field(default=True, description="仅未读。")
-    important_only: bool = Field(default=False, description="仅重要。")
-    notice_type: Literal["", "announcement", "notice"] = Field(
-        default="", description="announcement/notice。"
-    )
-    query: str = Field(default="", description="关键词。")
-    page: int = Field(default=1, ge=1, le=1000, description="页码。")
-    limit: int = Field(default=15, ge=1, le=50, description="条数。")
-    detail_id: int | None = Field(default=None, gt=0, description="单条全文编号。")
+    unread_only: bool = Field(default=True, description="仅未读")
+    important_only: bool = Field(default=False, description="仅重要")
+    notice_type: Literal["", "announcement", "notice"] = Field(default="", description="通知型")
+    query: str = Field(default="", description="词")
+    page: int = Field(default=1, ge=1, le=1000, description="页")
+    limit: int = Field(default=25, ge=1, le=100, description="条数")
+    detail_id: int | None = Field(default=None, gt=0, description="详情ID")
 
 
 class MyActivityArgs(BaseModel):
@@ -115,12 +113,12 @@ class MyActionArgs(BaseModel):
 
 
 class MyDeleteNotificationsArgs(BaseModel):
-    ids: list[int] = Field(..., min_length=1, max_length=50, description="通知ID(≤50)。")
+    ids: list[int] = Field(..., min_length=1, max_length=100, description="通知ID(≤100)。")
     include_important: bool = Field(default=False, description="是否含重要条目。")
 
 
 class MyDeleteMessagesArgs(BaseModel):
-    ids: list[int] = Field(..., min_length=1, max_length=50, description="站内信ID(≤50)。")
+    ids: list[int] = Field(..., min_length=1, max_length=100, description="站内信ID(≤100)。")
     folder: Literal["inbox", "outbox"] = Field(default="inbox", description="inbox/outbox。")
     include_important: bool = Field(default=False, description="是否含重要信件。")
 
@@ -420,6 +418,18 @@ def _format_inbox(
             block = "### 通知\n" + "\n".join(lines)
             if footer:
                 block += "\n" + footer
+            deletable_n = [
+                int(n["id"])
+                for n in notifications
+                if isinstance(n, dict)
+                and isinstance(n.get("id"), int)
+                and not n.get("is_important")
+            ]
+            if deletable_n:
+                block += (
+                    f"\n本页可批量清理非重要通知ID（共 {len(deletable_n)} 条，"
+                    f"删除请合并单次传入）：{deletable_n}"
+                )
             parts.append(block)
 
     messages = data.get("messages")
@@ -439,6 +449,18 @@ def _format_inbox(
             block = "### 站内信\n" + "\n".join(lines)
             if footer:
                 block += "\n" + footer
+            deletable_m = [
+                int(m["id"])
+                for m in messages
+                if isinstance(m, dict)
+                and isinstance(m.get("id"), int)
+                and not m.get("is_important")
+            ]
+            if deletable_m:
+                block += (
+                    f"\n本页可批量清理非重要站内信ID（共 {len(deletable_m)} 条，"
+                    f"删除请合并单次传入）：{deletable_m}"
+                )
             parts.append(block)
 
     _ = kind
@@ -507,7 +529,7 @@ async def _run_my_inbox(
     notice_type: Literal["", "announcement", "notice"] = "",
     query: str = "",
     page: int = 1,
-    limit: int = 15,
+    limit: int = 25,
     detail_id: int | None = None,
     config: RunnableConfig | None = None,
 ) -> str:
@@ -1219,7 +1241,7 @@ def build_me_tools(
         notice_type: Literal["", "announcement", "notice"] = "",
         query: str = "",
         page: int = 1,
-        limit: int = 15,
+        limit: int = 25,
         detail_id: int | None = None,
     ) -> str:
         return await _run_my_inbox(

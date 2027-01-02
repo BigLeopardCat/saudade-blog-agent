@@ -16,6 +16,7 @@ import json
 import re
 import statistics
 import sys
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
@@ -120,13 +121,30 @@ def score_trace_deterministic(trace: dict[str, Any]) -> TraceScoreRecord:
     raw_tools = trace.get("tool_calls")
     tool_calls = raw_tools if isinstance(raw_tools, list) else []
     tool_errors = sum(
-        1 for tc in tool_calls if isinstance(tc, dict) and tc.get("ok") is False
+        1
+        for tc in tool_calls
+        if isinstance(tc, dict)
+        and (tc.get("ok") is False or tc.get("status") in {"error", "rejected"})
     )
+    tool_names = Counter(
+        str(tc.get("name") or "")
+        for tc in tool_calls
+        if isinstance(tc, dict) and tc.get("name")
+    )
+    excess_repeats = sum(max(0, cnt - 2) for cnt in tool_names.values())
     rounds = int(trace.get("rounds") or 1)
     extra_rounds = max(0, rounds - 3)
-    tool_eff = max(0.0, round(1.0 - 0.25 * tool_errors - 0.15 * extra_rounds, 4))
+    tool_eff = max(
+        0.0,
+        round(1.0 - 0.25 * tool_errors - 0.15 * extra_rounds - 0.10 * excess_repeats, 4),
+    )
     if tool_errors:
         notes.append(f"tool_errors={tool_errors}")
+    if excess_repeats:
+        repeated_desc = ",".join(
+            f"{nm}x{cnt}" for nm, cnt in tool_names.items() if cnt >= 3
+        )
+        notes.append(f"repeat_tools={repeated_desc}")
 
     duration_ms = int(trace.get("duration_ms") or trace.get("total_ms") or 0)
     latency_score = _latency_slo_score(duration_ms)

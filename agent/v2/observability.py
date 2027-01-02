@@ -13,6 +13,7 @@ import logging
 import os
 import time
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -120,7 +121,89 @@ def _otel_attr(key: str, val: Any) -> dict[str, Any]:
         return {"key": key, "value": {"intValue": str(val)}}
     if isinstance(val, float):
         return {"key": key, "value": {"doubleValue": val}}
+    if isinstance(val, list | tuple):
+        return {
+            "key": key,
+            "value": {
+                "arrayValue": {
+                    "values": [{"stringValue": str(item)} for item in val if item is not None]
+                }
+            },
+        }
     return {"key": key, "value": {"stringValue": str(val)}}
+
+
+def _iso_from_ns(ns: int) -> str:
+    return (
+        datetime.fromtimestamp(ns / 1_000_000_000.0, tz=UTC)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def _resolve_environment() -> str:
+    return (
+        os.getenv("LANGFUSE_ENVIRONMENT")
+        or os.getenv("SAUDADE_ENV")
+        or "production"
+    ).strip() or "production"
+
+
+def _build_trace_tags(record: Mapping[str, Any]) -> list[str]:
+    tags: list[str] = []
+    role = str(record.get("role") or "").strip()
+    if role:
+        tags.append(f"role:{role}")
+    status = str(record.get("status") or "ok").strip()
+    if status:
+        tags.append(f"status:{status}")
+    kind = str(record.get("kind") or "stream").strip()
+    if kind:
+        tags.append(f"kind:{kind}")
+    tcs = [c for c in (record.get("tool_calls") or []) if isinstance(c, Mapping)]
+    if tcs:
+        tags.append("tools")
+        counts = Counter(str(c.get("name") or "") for c in tcs if c.get("name"))
+        if any(cnt >= 3 for cnt in counts.values()):
+            tags.append("repeat_tools")
+    if record.get("hitl_tools") or status == "interrupted":
+        tags.append("hitl")
+    return tags
+
+
+def _common_langfuse_attrs(
+    record: Mapping[str, Any],
+    *,
+    env_name: str,
+    version_str: str,
+) -> dict[str, Any]:
+    attrs: dict[str, Any] = {
+        "langfuse.environment": env_name,
+        "langfuse.version": version_str,
+    }
+    thread_id = str(record.get("thread_id") or "")
+    uid = record.get("uid")
+    if thread_id:
+        attrs["session.id"] = thread_id
+        attrs["langfuse.session.id"] = thread_id
+    if uid is not None and str(uid) != "":
+        attrs["user.id"] = str(uid)
+        attrs["langfuse.user.id"] = str(uid)
+    return attrs
+
+
+def _build_model_parameters(record: Mapping[str, Any]) -> str:
+    params: dict[str, Any] = {}
+    temp = record.get("temperature")
+    if isinstance(temp, int | float) and not isinstance(temp, bool):
+        params["temperature"] = float(temp)
+    max_tok = record.get("max_tokens")
+    if isinstance(max_tok, int) and not isinstance(max_tok, bool) and max_tok > 0:
+        params["max_tokens"] = max_tok
+    provider = str(record.get("provider") or settings.llm_provider or "").strip()
+    if provider:
+        params["provider"] = provider
+    return json.dumps(params, ensure_ascii=False, sort_keys=True)
 
 
 def _serialize_readable_span(span: ReadableSpan, *, trace_id_hex: str) -> dict[str, Any]:
@@ -177,6 +260,153 @@ def _resolve_child_window(
     return min(root_end_ns, fallback_cursor_ns), min(root_end_ns, fallback_cursor_ns)
 
 
+def _build_generation_attrs(
+    record: Mapping[str, Any],
+    *,
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int,
+    cost_usd: Any,
+    rounds_count: int,
+    input_text: str,
+    output_text: str,
+    completion_start_ns: int | None,
+    common_attrs: Mapping[str, Any],
+    error_msg: str | None,
+) -> dict[str, Any]:
+    provider = str(record.get("provider") or settings.llm_provider or "").strip()
+    attrs: dict[str, Any] = {
+        **common_attrs,
+        "langfuse.observation.type": "generation",
+        "langfuse.observation.level": "ERROR" if error_msg else "DEFAULT",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": model_name,
+        "gen_ai.response.model": model_name,
+        "langfuse.observation.model.name": model_name,
+        "langfuse.observation.model.parameters": _build_model_parameters(record),
+        "gen_ai.usage.input_tokens": input_tokens,
+        "gen_ai.usage.output_tokens": output_tokens,
+        "gen_ai.usage.cache_read_input_tokens": cache_read_tokens,
+        "saudade.rounds": rounds_count,
+    }
+    if provider:
+        attrs["gen_ai.system"] = provider
+        attrs["gen_ai.provider.name"] = provider
+    if input_text:
+        attrs["langfuse.observation.input"] = input_text
+    if output_text:
+        attrs["langfuse.observation.output"] = output_text
+    if completion_start_ns is not None:
+        attrs["langfuse.observation.completion_start_time"] = _iso_from_ns(completion_start_ns)
+    if isinstance(cost_usd, int | float) and not isinstance(cost_usd, bool) and cost_usd >= 0:
+        attrs["gen_ai.usage.cost"] = float(cost_usd)
+        attrs["langfuse.observation.cost_details"] = json.dumps({"total": float(cost_usd)})
+    return attrs
+
+
+def _emit_generation_spans(
+    tracer: Any,
+    root_ctx: Any,
+    record: Mapping[str, Any],
+    *,
+    tool_windows: list[tuple[Mapping[str, Any], int, int]],
+    start_ns: int,
+    end_ns: int,
+    common_attrs: Mapping[str, Any],
+    error_msg: str | None,
+) -> None:
+    raw_rounds = [r for r in (record.get("llm_rounds") or []) if isinstance(r, Mapping)]
+    msg_preview = str(record.get("message_preview") or "")
+    reply_preview = str(record.get("reply_preview") or "")
+    fallback_model = str(record.get("model") or "")
+
+    if raw_rounds:
+        multi = len(raw_rounds) > 1
+        for idx, rnd in enumerate(raw_rounds):
+            r_no = int(rnd.get("round") or (idx + 1))
+            r_start = min(end_ns, start_ns + max(0, int(rnd.get("started_ms") or 0)) * 1_000_000)
+            r_end_raw = start_ns + max(0, int(rnd.get("ended_ms") or 0)) * 1_000_000
+            r_end = min(end_ns, max(r_start + 1_000_000, r_end_raw))
+            r_ttft = rnd.get("ttft_ms")
+            comp_ns = (
+                min(r_end, r_start + int(r_ttft) * 1_000_000)
+                if isinstance(r_ttft, int | float) and r_ttft >= 0
+                else None
+            )
+            is_last = idx == len(raw_rounds) - 1
+            r_in_text = (
+                msg_preview if idx == 0 else f"[round {r_no} continuation after tool results]"
+            )
+            r_out_text = (
+                str(rnd.get("output_preview") or "")
+                or (reply_preview if is_last else "")
+            )
+            r_err = error_msg if is_last else None
+            attrs = _build_generation_attrs(
+                record,
+                model_name=str(rnd.get("model") or fallback_model),
+                input_tokens=int(rnd.get("input_tokens") or 0),
+                output_tokens=int(rnd.get("output_tokens") or 0),
+                cache_read_tokens=int(rnd.get("cache_read_tokens") or 0),
+                cost_usd=rnd.get("cost_usd"),
+                rounds_count=len(raw_rounds),
+                input_text=r_in_text,
+                output_text=r_out_text,
+                completion_start_ns=comp_ns,
+                common_attrs=common_attrs,
+                error_msg=r_err,
+            )
+            span_name = f"gen_ai.chat#{r_no}" if multi else "gen_ai.chat"
+            span = tracer.start_span(
+                span_name,
+                context=root_ctx,
+                kind=SpanKind.INTERNAL,
+                attributes=attrs,
+                start_time=r_start,
+            )
+            span.set_status(Status(StatusCode.ERROR, r_err) if r_err else Status(StatusCode.OK))
+            span.end(end_time=r_end)
+        return
+
+    rounds = max(0, int(record.get("rounds") or 0))
+    if rounds <= 0:
+        return
+    total_tool_ns = sum(max(0, c_end - c_start) for _, c_start, c_end in tool_windows)
+    chat_end_ns = max(start_ns + 1_000_000, end_ns - total_tool_ns)
+    raw_ttft = record.get("ttft_ms")
+    comp_ns = (
+        min(chat_end_ns, start_ns + int(raw_ttft) * 1_000_000)
+        if isinstance(raw_ttft, int | float) and raw_ttft >= 0
+        else None
+    )
+    attrs = _build_generation_attrs(
+        record,
+        model_name=fallback_model,
+        input_tokens=int(record.get("input_tokens") or 0),
+        output_tokens=int(record.get("output_tokens") or 0),
+        cache_read_tokens=int(record.get("cache_read_tokens") or 0),
+        cost_usd=record.get("provider_cost_usd"),
+        rounds_count=rounds,
+        input_text=msg_preview,
+        output_text=reply_preview,
+        completion_start_ns=comp_ns,
+        common_attrs=common_attrs,
+        error_msg=error_msg,
+    )
+    chat_span = tracer.start_span(
+        "gen_ai.chat",
+        context=root_ctx,
+        kind=SpanKind.INTERNAL,
+        attributes=attrs,
+        start_time=start_ns,
+    )
+    chat_span.set_status(
+        Status(StatusCode.ERROR, error_msg) if error_msg else Status(StatusCode.OK)
+    )
+    chat_span.end(end_time=chat_end_ns)
+
+
 def _emit_child_spans(
     tracer: Any,
     root_ctx: Any,
@@ -184,6 +414,7 @@ def _emit_child_spans(
     *,
     start_ns: int,
     end_ns: int,
+    common_attrs: Mapping[str, Any],
     error_msg: str | None,
 ) -> None:
     tool_calls = [c for c in (record.get("tool_calls") or []) if isinstance(c, Mapping)]
@@ -199,43 +430,37 @@ def _emit_child_spans(
         tool_windows.append((call, c_start, c_end))
         cursor_ns = max(cursor_ns, c_end)
 
-    rounds = max(0, int(record.get("rounds") or 0))
-    if rounds > 0:
-        total_tool_ns = sum(max(0, c_end - c_start) for _, c_start, c_end in tool_windows)
-        chat_end_ns = max(start_ns + 1_000_000, end_ns - total_tool_ns)
-        chat_attrs: dict[str, Any] = {
-            "gen_ai.operation.name": "chat",
-            "gen_ai.request.model": str(record.get("model") or ""),
-            "gen_ai.usage.input_tokens": int(record.get("input_tokens") or 0),
-            "gen_ai.usage.output_tokens": int(record.get("output_tokens") or 0),
-            "gen_ai.usage.cache_read_input_tokens": int(record.get("cache_read_tokens") or 0),
-            "saudade.rounds": rounds,
-        }
-        cost_usd = record.get("provider_cost_usd")
-        if isinstance(cost_usd, (int, float)) and cost_usd >= 0:
-            chat_attrs["gen_ai.usage.cost"] = float(cost_usd)
-        chat_span = tracer.start_span(
-            "gen_ai.chat",
-            context=root_ctx,
-            kind=SpanKind.INTERNAL,
-            attributes=chat_attrs,
-            start_time=start_ns,
-        )
-        chat_span.set_status(
-            Status(StatusCode.ERROR, error_msg) if error_msg else Status(StatusCode.OK)
-        )
-        chat_span.end(end_time=chat_end_ns)
+    _emit_generation_spans(
+        tracer,
+        root_ctx,
+        record,
+        tool_windows=tool_windows,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        common_attrs=common_attrs,
+        error_msg=error_msg,
+    )
 
     for call, c_start, c_end in tool_windows:
         t_status = str(call.get("status") or "success")
         t_err = t_status if t_status in {"error", "rejected"} else None
+        arg_keys = call.get("arg_keys")
+        args_preview = str(call.get("args_preview") or "").strip()
+        if not args_preview and isinstance(arg_keys, list) and arg_keys:
+            args_preview = json.dumps({"arg_keys": [str(k) for k in arg_keys[:12]]})
+        output_preview = str(call.get("output_preview") or "").strip() or f"status={t_status}"
         tool_attrs: dict[str, Any] = {
+            **common_attrs,
+            "langfuse.observation.type": "tool",
+            "langfuse.observation.level": "ERROR" if t_err else "DEFAULT",
             "gen_ai.operation.name": "execute_tool",
             "gen_ai.tool.name": str(call.get("name") or ""),
             "gen_ai.tool.call.id": str(call.get("call_id") or ""),
             "saudade.tool.status": t_status,
+            "langfuse.observation.output": output_preview,
         }
-        arg_keys = call.get("arg_keys")
+        if args_preview:
+            tool_attrs["langfuse.observation.input"] = args_preview
         if isinstance(arg_keys, list) and arg_keys:
             tool_attrs["saudade.tool.arg_keys"] = ",".join(str(k) for k in arg_keys[:12])
         tool_span = tracer.start_span(
@@ -247,6 +472,62 @@ def _emit_child_spans(
         )
         tool_span.set_status(Status(StatusCode.ERROR, t_err) if t_err else Status(StatusCode.OK))
         tool_span.end(end_time=c_end)
+
+
+def _build_root_attrs(
+    record: Mapping[str, Any],
+    *,
+    common_attrs: Mapping[str, Any],
+    version_str: str,
+    error_msg: str | None,
+) -> dict[str, Any]:
+    rounds = max(0, int(record.get("rounds") or 0))
+    root_attrs: dict[str, Any] = {
+        **common_attrs,
+        "langfuse.observation.type": "agent",
+        "langfuse.observation.level": "ERROR" if error_msg else "DEFAULT",
+        "langfuse.release": version_str,
+        "gen_ai.operation.name": "agent.run",
+        "saudade.model": str(record.get("model") or ""),
+        "saudade.thread_id": str(record.get("thread_id") or ""),
+        "saudade.role": str(record.get("role") or ""),
+        "saudade.kind": str(record.get("kind") or "stream"),
+        "saudade.status": str(record.get("status") or "ok"),
+        "saudade.rounds": rounds,
+        "saudade.redaction.count": int(record.get("redaction_count") or 0),
+    }
+    tags = _build_trace_tags(record)
+    if tags:
+        root_attrs["langfuse.trace.tags"] = tags
+    msg_preview = str(record.get("message_preview") or "")
+    if msg_preview:
+        root_attrs["langfuse.trace.input"] = msg_preview
+        root_attrs["langfuse.observation.input"] = msg_preview
+    reply_preview = str(record.get("reply_preview") or "")
+    root_out = reply_preview or (f"[error] {error_msg}" if error_msg else "")
+    if root_out:
+        root_attrs["langfuse.trace.output"] = root_out
+        root_attrs["langfuse.observation.output"] = root_out
+    if rounds == 0 and not record.get("llm_rounds"):
+        model_str = str(record.get("model") or "")
+        root_attrs["gen_ai.request.model"] = model_str
+        root_attrs["langfuse.observation.model.name"] = model_str
+        root_attrs["gen_ai.usage.input_tokens"] = int(record.get("input_tokens") or 0)
+        root_attrs["gen_ai.usage.output_tokens"] = int(record.get("output_tokens") or 0)
+        root_attrs["gen_ai.usage.cache_read_input_tokens"] = int(
+            record.get("cache_read_tokens") or 0
+        )
+    if record.get("ttft_ms") is not None:
+        root_attrs["saudade.ttft_ms"] = int(record["ttft_ms"])
+    redaction_rules = record.get("redaction_rules")
+    if isinstance(redaction_rules, list) and redaction_rules:
+        root_attrs["saudade.redaction.rules"] = ",".join(str(r) for r in redaction_rules)
+    unverified_links = record.get("unverified_article_links")
+    if isinstance(unverified_links, list) and unverified_links:
+        root_attrs["saudade.unverified_article_links"] = ",".join(
+            str(x) for x in unverified_links[:10]
+        )
+    return root_attrs
 
 
 def build_otlp_payload(
@@ -263,62 +544,28 @@ def build_otlp_payload(
     trace_id_hex = _normalize_trace_id(str(record.get("trace_id") or ""))
     error_msg = str(record.get("error") or "") or None
 
+    env_name = _resolve_environment()
+    sha_short = str(record.get("sha") or "").strip()[:12]
+    app_ver = get_version()
+    version_str = f"{app_ver}@{sha_short}" if sha_short else app_ver
+
     collector = _CollectorExporter()
     resource = Resource.create(
         {
             "service.name": service_name,
-            "saudade.git_sha": str(record.get("sha") or ""),
+            "service.version": version_str,
+            "deployment.environment.name": env_name,
+            "saudade.git_sha": sha_short,
         }
     )
     provider = TracerProvider(resource=resource)
     provider.add_span_processor(SimpleSpanProcessor(collector))
-    app_ver = get_version()
     tracer = provider.get_tracer("saudade.agent", app_ver)
 
-    rounds = max(0, int(record.get("rounds") or 0))
-    thread_id = str(record.get("thread_id") or "")
-    uid = record.get("uid")
-    root_attrs: dict[str, Any] = {
-        "gen_ai.operation.name": "agent.run",
-        "saudade.model": str(record.get("model") or ""),
-        "saudade.thread_id": thread_id,
-        "saudade.role": str(record.get("role") or ""),
-        "saudade.kind": str(record.get("kind") or "stream"),
-        "saudade.status": str(record.get("status") or "ok"),
-        "saudade.rounds": rounds,
-        "saudade.redaction.count": int(record.get("redaction_count") or 0),
-    }
-    if thread_id:
-        root_attrs["session.id"] = thread_id
-        root_attrs["langfuse.session.id"] = thread_id
-    if uid is not None and str(uid) != "":
-        root_attrs["user.id"] = str(uid)
-        root_attrs["langfuse.user.id"] = str(uid)
-    msg_preview = str(record.get("message_preview") or "")
-    if msg_preview:
-        root_attrs["langfuse.trace.input"] = msg_preview
-    reply_preview = str(record.get("reply_preview") or "")
-    if reply_preview:
-        root_attrs["langfuse.trace.output"] = reply_preview
-    # Attach gen_ai.usage.* on root ONLY when no child `gen_ai.chat` span will be emitted,
-    # avoiding Langfuse double-counting tokens across parent and child observations.
-    if rounds == 0:
-        root_attrs["gen_ai.request.model"] = str(record.get("model") or "")
-        root_attrs["gen_ai.usage.input_tokens"] = int(record.get("input_tokens") or 0)
-        root_attrs["gen_ai.usage.output_tokens"] = int(record.get("output_tokens") or 0)
-        root_attrs["gen_ai.usage.cache_read_input_tokens"] = int(
-            record.get("cache_read_tokens") or 0
-        )
-    if record.get("ttft_ms") is not None:
-        root_attrs["saudade.ttft_ms"] = int(record["ttft_ms"])
-    redaction_rules = record.get("redaction_rules")
-    if isinstance(redaction_rules, list) and redaction_rules:
-        root_attrs["saudade.redaction.rules"] = ",".join(str(r) for r in redaction_rules)
-    unverified_links = record.get("unverified_article_links")
-    if isinstance(unverified_links, list) and unverified_links:
-        root_attrs["saudade.unverified_article_links"] = ",".join(
-            str(x) for x in unverified_links[:10]
-        )
+    common_attrs = _common_langfuse_attrs(record, env_name=env_name, version_str=version_str)
+    root_attrs = _build_root_attrs(
+        record, common_attrs=common_attrs, version_str=version_str, error_msg=error_msg
+    )
 
     root_span = tracer.start_span(
         "agent.run",
@@ -333,7 +580,13 @@ def build_otlp_payload(
     root_span.end(end_time=end_ns)
 
     _emit_child_spans(
-        tracer, root_ctx, record, start_ns=start_ns, end_ns=end_ns, error_msg=error_msg
+        tracer,
+        root_ctx,
+        record,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        common_attrs=common_attrs,
+        error_msg=error_msg,
     )
 
     provider.shutdown()

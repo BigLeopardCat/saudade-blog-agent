@@ -20,9 +20,9 @@ from agent.v2.state import Role
 from agent.v2.tools.playbook import search_business_playbook
 from config.settings import settings
 
-# Short articles fit directly into one tool result; longer ones default to outline + section reads.
-AUTO_FULL_TEXT_CHARS = 6000
-MAX_SECTION_CHARS = 8000
+# Medium-length articles fit in one tool call; longer ones use outline + multi-section reads.
+AUTO_FULL_TEXT_CHARS = 6500
+MAX_SECTION_CHARS = 9500
 
 _PUBLIC_ROUTES: dict[str, str] = {
     "home": "/",
@@ -269,6 +269,21 @@ def extract_section(markdown: str, section_title: str) -> str | None:
         len(lines),
     )
     return "\n".join(lines[start_idx:end_idx]).strip()
+
+
+def _extract_requested_sections(content: str, section_title: str) -> tuple[str | None, list[str]]:
+    requested = [
+        p.strip() for p in re.split(r"[,，;；]+", section_title.strip()) if p.strip()
+    ][:3]
+    chunks: list[str] = []
+    missing: list[str] = []
+    for title_item in requested:
+        sec = extract_section(content, title_item)
+        if sec:
+            chunks.append(sec)
+        else:
+            missing.append(title_item)
+    return ("\n\n---\n\n".join(chunks) if chunks else None), missing
 
 
 def _format_outline(headings: list[dict[str, Any]]) -> str:
@@ -689,21 +704,24 @@ async def _run_read_article(
     )
 
     if section_title.strip():
-        extracted = extract_section(content, section_title)
+        extracted, missing = _extract_requested_sections(content, section_title)
         if extracted:
             start = min(char_offset, len(extracted))
             end = min(len(extracted), start + MAX_SECTION_CHARS)
             clipped = extracted[start:end]
+            miss_note = f"\n\n（未找到章节：{'、'.join(missing)}）" if missing else ""
             if end < len(extracted):
                 suffix = (
                     f"\n\n（章节已展示第 {start}–{end} 字 / 共 {len(extracted)} 字；"
                     f"可传 char_offset={end} 继续阅读本节）"
                 )
             elif start > 0:
-                suffix = f"\n\n（章节已展示第 {start}–{end} 字 / 共 {len(extracted)} 字，本节已完）"
+                suffix = (
+                    f"\n\n（章节已展示第 {start}–{end} 字 / 共 {len(extracted)} 字，本节已完）"
+                )
             else:
                 suffix = ""
-            return f"{header}\n\n---\n{clipped}{suffix}"
+            return f"{header}\n\n---\n{clipped}{miss_note}{suffix}"
         return (
             f"{header}\n\n未找到匹配「{section_title}」的章节。本文目录如下：\n"
             + _format_outline(headings)
