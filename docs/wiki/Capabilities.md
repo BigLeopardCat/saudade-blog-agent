@@ -28,9 +28,9 @@ Saudade Agent v2.1 按真实登录角色静态绑定工具（零 `load_*` 动态
 | **运营总览、主机诊断与多维报表**（`admin_overview` / `admin_diagnostics` / `admin_report`） | Tier 0 | 查近期流量与待审队列、服务器 CPU/内存/磁盘、文章/用户/周期排行、客服工单统计（`support`）与 R2 容量（`r2`） |
 | **后台资源检索**（`admin_list`） | Tier 0 | 查文章（含草稿/私密）、待审评论/河灯、账号、说说、待办、公告与图库相册 |
 | **常规可逆管理写入** | Tier 1 | 文章起草/局部润色/上下架与置顶（`admin_edit_article` / `admin_manage_article`）、说说发布与更新（`admin_manage_talk`）、审核通过/驳回（`admin_moderate`）、分类标签与待办（`admin_manage_taxonomy` / `admin_manage_todo`）、图库整理与设封面（`admin_manage_gallery`）、解冻/解禁/发通知/重置额度（`admin_manage_account`）、AI 生图选项与入库（`admin_image_generation`） |
-| **运营记忆与异步升级审批**（`ops_memory` / `ops_list_escalations` / `ops_resolve_escalation`） | Tier 0 / Tier 1 | 站内与外部 MCP 共享运营偏好/规则记忆（含 `pretriage.quota_adjust` 预审开关）及异步升级工单审批 |
-| **高危/不可逆/广域写操作** | **Tier 2** | 永久删除（`admin_delete_records`）、冻结/禁言/改角色（`admin_sanction_account`）、发布或修改置顶全站公告（`admin_publish_announcement`）、以站长身份公开回复评论（`admin_reply_comment`）、付费 AI 生图（`generate_image`）——均强制弹中文确认卡 |
-| **可选 DBOS 后台定时任务**（`manage_schedule` / `cancel_schedule`） | Tier 1 / **Tier 2** | 查询/新建/暂停/恢复/试跑直执行；永久取消独立拆分为 Tier 2 `cancel_schedule` 强制确认 |
+| **运营记忆与异步升级审批**（`ops_memory` / `ops_list_escalations` / `ops_resolve_escalation`） | Tier 0 / Tier 1 / **Tier 2** | 查记忆与待审队列为只读；写入/删除 `ops_memory`（含 `pretriage.quota_adjust` 与带 TTL 的临时行为指令 `directive`）为 **Tier 2** 确认写，变更实时失效运行期缓存 |
+| **高危/不可逆/广域写操作** | **Tier 2** | 永久删除（`admin_delete_records`）、冻结/禁言/改角色（`admin_sanction_account`）、发布或修改置顶全站公告（`admin_publish_announcement`）、以站长身份公开回复评论（`admin_reply_comment`）、付费 AI 生图（`generate_image`）——均强制弹中文确认卡（其中高危项锁定于不可降级 `safety_floor`） |
+| **可选 DBOS 后台定时任务**（`manage_schedule` / `schedule_action` / `cancel_schedule`） | Tier 1 / **Tier 2** | 查询/提醒与简报新建/启停/试跑直执行；定时执行写动作（`schedule_action`，支持周期与一次性 `run_at`）锁定于 `safety_floor` 强制确认；永久取消独立拆分为 Tier 2 `cancel_schedule` |
 | **可选 IoT MCP 扩展**（`iot_*`） | Tier 0–2 | 查设备/遥测直出，OLED 显示为 Tier 1，真实硬件指令与未知外部 MCP 工具 Fail-Closed 为 Tier 2 |
 
 > 受限角色 `zako` 仅开放自由对话，不绑定任何站内工具。

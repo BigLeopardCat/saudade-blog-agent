@@ -28,6 +28,9 @@ def test_active_v2_docs_do_not_reference_retired_legacy_endpoints() -> None:
         REPO_ROOT / "docs" / "README.md",
         REPO_ROOT / "docs" / "v2" / "api-v1-contract.md",
         REPO_ROOT / "docs" / "scheduling.md",
+        REPO_ROOT / "docs" / "chat-stream-protocol.md",
+        REPO_ROOT / "docs" / "wiki" / "Approvals-and-Recovery.md",
+        REPO_ROOT / "docs" / "wiki" / "Background-Tasks.md",
     )
     for doc in active_docs:
         content = doc.read_text(encoding="utf-8")

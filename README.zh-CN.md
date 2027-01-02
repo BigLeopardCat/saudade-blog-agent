@@ -43,7 +43,7 @@
 
 - **KV Cache 友好内核与多模型容灾**：基于原生 LangGraph `create_agent`，按角色静态绑定工具菜单（0 次 `load_*` 伪加载）、步长滞回 Observation Masking（2 轮分桶折叠旧大工具输出）与自动备模容灾中间件（`402/408/429/5xx`/超时无缝切换），线上多轮缓存命中率中位数达 **93.0%**。
 - **异步 Run 状态机与零丢字续传（ADR-0041）**：`POST /runs` 经 `(thread_id, client_turn_id)` 幂等索引与单活跃锁返回 `202 Accepted`；事件按序落库 `agent_run_event`，支持 `Last-Event-ID` 断点续传与独立密钥签名的终态回写。
-- **静态单轨风险分级与纵深安全**：推行 `1 Tool = 1 Static Risk Tier`，全部高危写操作拆为独立 Tier 2 工具由 LangGraph `interrupt()` 静态拦截，恢复时对 `edited_action` 做白名单与风险重分类校验；叠加瞬态 `RunContext` 凭据隔离、双档脱敏（`secrets`/`strict`）与 **28 例 Red-Team 安全对抗集（0% 越权写入）**。
+- **静态单轨风险分级与纵深安全**：推行 `1 Tool = 1 Static Risk Tier`，支持用户级审批档位（`strict`/`standard`/`trust`）与不可降级高危安全底线 `safety_floor`（含定时写任务 `schedule_action`、永久删除、账号风控、全站公告、付费生图与硬件指令）；恢复时对 `edited_action` 强制校验锁定字段，流式出口内置零 KV 缓存损耗的**进程级系统提示词金丝雀守卫（`CanaryStreamGuard`）**，叠加瞬态 `RunContext` 凭据隔离、双档脱敏（`secrets`/`strict`）与 **28 例 Red-Team 安全对抗集（0% 越权写入）**。
 - **单轨 PostgreSQL Hybrid RAG 与语料漂移治理**：Rust Outbox 游标增量写入 PostgreSQL `article_chunk`（`tsvector` 标题加权 `A/C` + `pgvector` `bge-small-zh-q8`），单 SQL 完成 RRF 融合与 Pareto 校准双信号门控（P50 **54.5ms**），前端自动生成同源可点击「来源引用」胶囊；配套离线基准（`--offline`）、活语料漂移体检（`--check-drift`）与 `rag_misses.jsonl` 盲区收割器。
 - **双面架构与 OAuth 2.1 MCP 生态（ADR-0043 / ADR-0044）**：站内对话追求低延迟与小爆炸半径；外部通过 Streamable HTTP `/mcp` + 标准 OAuth 2.1 公开客户端（PKCE `S256` + PG 持久化撤销表）与免 Base64 一次性预签名直传（`/mcp/uploads/*`）接入 Gemini 运营；低风险额度申请由 `saudade-scheduler` 0-Token 白名单守护线程自动流转；业务知识沉淀为结构化 Playbook + 微聚光灯引导。
 
@@ -74,7 +74,7 @@ flowchart LR
 ## 实测指标与评测
 
 - **速度与成本**（同模型 `deepseek-v4.1-flash`，对比 v0.3 线上 3,685 会话）：`load_*` 伪加载 `57.8% → 0%`；端到端 P50 `8.09s → 5.00s (-38.2%)`；多轮 KV Cache 中位数 **93.0%（峰值 99.1%）**。
-- **质量与安全**：**66 例黄金评测**（链接证据忠实度 100%，0 编造 `/article/`）+ **28 例 Red-Team 安全对抗集**（0% 越权写入）+ **224 条 Python 离线单测** + **106 条挂件单测**。
+- **质量与安全**：**66 例黄金评测**（链接证据忠实度 100%，0 编造 `/article/`）+ **28 例 Red-Team 安全对抗集**（0% 越权写入）+ **239 条 Python 离线单测** + **107 条挂件单测**。
 - **单轨 RAG v2.2（35 篇文章 / 432 chunk / 60 例全覆盖）**：Hybrid RRF 达 **Hit@1 86.0% / Hit@3 94.0% / MRR@10 0.9040 / P50 54.5ms**；经 8 档 Pareto 扫描校准门控 `(0.62/0.80/0.52)`，负样本拒答率提升 **+20pp（60% → 80%）** 且主指标零衰减。
 
 <details>
@@ -114,7 +114,7 @@ saudade-blog-agent/
 │   ├── blog/               # 博客运营 MCP Server、OAuth 2.1 PKCE 与免 Base64 预签名直传
 │   └── iot/                # 独立 IoT MCP Server（JSON-RPC 2.0 stdio）
 ├── eval/v2/                # 66 例黄金评测、28 例红队对抗、模型矩阵、离线/活语料 RAG 消融与漂移体检
-├── frontend/               # Live2D 看板娘与对话工作台源码（含来源引用胶囊与 106 项单测）
+├── frontend/               # Live2D 看板娘与对话工作台源码（含来源引用胶囊、悬浮设置面板与 107 项单测）
 ├── scripts/
 │   ├── dev/verify.sh       # 统一静态门禁（Ruff C901<=12 / mypy --strict）与离线单测入口
 │   ├── eval/               # RAG 盲区收割器（harvest_rag_misses.py）与 Langfuse 在线打分器

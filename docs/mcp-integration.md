@@ -16,7 +16,7 @@
   - `redirect_uri` 必须为 `https://`（或本机 `http://localhost` / `127.0.0.1`）且主机名严格命中 `MCP_OAUTH_ALLOWED_REDIRECT_HOSTS` 白名单；
   - 当配置 PostgreSQL（`CHECKPOINT_DSN`）时，已注册客户端持久化在 `mcp_oauth_clients` 表，服务重启不丢失；重启前已注册的合格式 `mcp_<24hex>` 客户端在命中重定向白名单时亦会一次性自动绑定恢复。
 - **用户批准（`/mcp/oauth/authorize`）**：
-  - 严格校验 `Origin` + `SameSite=Lax` HttpOnly CSRF Cookie，防止跨站诱导授权；
+  - 严格校验 `Origin` + `SameSite=Lax` HttpOnly CSRF Cookie，并附带 `X-Frame-Options: DENY` 与 `Content-Security-Policy: frame-ancestors 'none'` 防点击劫持；
   - 需站长输入 `MCP_BLOG_API_TOKEN` 口令（5 次/5 分钟/IP 失败限流），确认后签发一次性短命授权码（180 秒）。
 - **令牌签发与轮换（`/mcp/oauth/token`）**：
   - 使用独立密钥 `MCP_OAUTH_SIGNING_SECRET` 签发 HMAC-SHA256 访问令牌（`saudade_oa_*`，有效期 1 小时）与刷新令牌（`saudade_or_*`，有效期 14 天）；
@@ -52,7 +52,7 @@ MCP_BLOG_ALLOW_DESTRUCTIVE=false
 | :--- | :--- | :--- |
 | `read_only`（默认） | 全部只读查询、日报（`ops_daily_brief`）、内容审计（`ops_content_audit`）、统计报表（`admin_report` 含 `support` / `r2`） | 只读监控、周报生成 |
 | `standard` | 在 `read_only` 基础上开放低风险可逆写（起草/润色文章、说说、审核、待办、图库整理、**图片上传入库并设封面 `ops_upload_gallery_image`**、`ops_memory`、异步升级审批） | 日常内容与运营助手 |
-| `full` + `ALLOW_DESTRUCTIVE=true` | 额外开放高影响工具（永久删除、账号风控、发布/修改公告、公开回复评论、付费 AI 生图、取消定时任务） | 站长全权运营工作台 |
+| `full` + `ALLOW_DESTRUCTIVE=true` | 额外开放高影响工具（永久删除、账号风控、发布/修改公告、公开回复评论、付费 AI 生图、定时执行写任务 `schedule_action`、取消定时任务） | 站长全权运营工作台 |
 
 ---
 
@@ -81,7 +81,8 @@ MCP_BLOG_ALLOW_DESTRUCTIVE=false
 ```
 
 - 将 `"enabled"` 设为 `false` 或删除该条目即可立即恢复全量人工审批；
-- 每次自动放行或站长手动审批均会写入 `ops_audit_log`（归类为 `support`）。
+- 每次自动放行或站长手动审批均会写入 `ops_audit_log`（归类为 `support`）；
+- 同样支持通过 `ops_memory(action="set", kind="directive", key=..., content=..., ttl_hours=...)` 向站内 Agent 下发带自动过期的临时行为指导，写入或删除会通过 `on_memory_changed` 回调实时失效运行期指令缓存。
 
 ### 3.3 行业标准二进制图片上传（零 Base64 瓶颈）
 

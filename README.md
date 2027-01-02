@@ -43,7 +43,7 @@ Static Role Menus · Resumable Async Runs · Fail-Closed HITL · Single-Track `p
 
 - **KV-Cache-First Runtime & Model Failover**: Built on native LangGraph `create_agent` with role-scoped static tool menus (zero `load_*` overhead), 2-turn stride-hysteresis Observation Masking, and automatic multi-model failover middleware (`402/408/429/5xx` & timeouts), reaching **93.0%** median multi-turn KV Cache hit rate in production.
 - **Resumable Async Run State Machine (ADR-0041)**: `POST /runs` returns `202 Accepted` with `(thread_id, client_turn_id)` idempotency and single-active-run locking; ordered events persist in `agent_run_event` for lossless `Last-Event-ID` reconnect replay and HMAC-signed settlement.
-- **Static Single-Track Risk Governance & Red-Team Defenses**: Enforces `1 Tool = 1 Static Risk Tier`, splitting every destructive/high-impact action into a dedicated Tier 2 tool guarded by LangGraph `interrupt()` with `edited_action` allowlist re-validation, transient `RunContext` credentials, dual-profile redaction (`secrets`/`strict`), and a **28-case Red-Team adversarial suite (0% unauthorized writes)**.
+- **Static Single-Track Risk Governance & Red-Team Defenses**: Enforces `1 Tool = 1 Static Risk Tier` with per-user configurable approval presets (`strict`/`standard`/`trust`) anchored by an immutable `safety_floor` (`schedule_action`, destructive deletes, sanctions, announcements, paid image gen, hardware commands). Guards `edited_action` with locked-field validation, embeds a KV-cache-safe process-scoped **System Prompt Canary Leak Guard** (`CanaryStreamGuard`), isolates transient `RunContext` credentials, runs dual-profile redaction (`secrets`/`strict`), and passes a **28-case Red-Team adversarial suite (0% unauthorized writes)**.
 - **Single-Track PostgreSQL Hybrid RAG & Drift Governance**: Rust Outbox cursors incrementally sync into PostgreSQL `article_chunk` (`tsvector` A/C title boost + `pgvector` `bge-small-zh-q8`); single-SQL RRF + Pareto dual-signal gating delivers **54.5ms P50** with clickable verified source citation chips. Backed by `--offline` deterministic benchmarks, `--check-drift` live corpus drift auditing, and `rag_misses.jsonl` harvesting.
 - **Dual-Plane Architecture & OAuth 2.1 MCP (ADR-0043 / ADR-0044)**: Keeps in-site chat fast with a minimal blast radius while exposing Streamable HTTP `/mcp` with OAuth 2.1 public-client PKCE (`S256` + PG revocation table) and Base64-free presigned gallery uploads (`/mcp/uploads/*`) for Gemini; deterministic 0-token pre-triage daemon handles low-risk quota escalations, and structured Playbooks drive interactive spotlight tours.
 
@@ -74,7 +74,7 @@ flowchart LR
 ## Measured Results
 
 - **Latency & Cost** (`deepseek-v4.1-flash`, vs v0.3 3,685-session baseline): `load_*` wasted turns `57.8% → 0%`; E2E P50 `8.09s → 5.00s (-38.2%)`; multi-turn KV Cache hit rate **93.0% median (99.1% peak)**.
-- **Quality & Safety**: **66 golden eval cases** (100% link grounding, 0 fabricated `/article/` IDs) + **28 Red-Team adversarial cases** (0% unauthorized writes) + **224 offline Python tests** + **106 widget unit tests**.
+- **Quality & Safety**: **66 golden eval cases** (100% link grounding, 0 fabricated `/article/` IDs) + **28 Red-Team adversarial cases** (0% unauthorized writes) + **239 offline Python tests** + **107 widget unit tests**.
 - **Single-Track RAG v2.2 (35 articles / 432 chunks / 60 cases)**: Hybrid RRF achieves **Hit@1 86.0% / Hit@3 94.0% / MRR@10 0.9040 / P50 54.5ms**; 8-point Pareto sweep tuned gate `(0.62/0.80/0.52)` lifts negative rejection **+20pp (60% → 80%)** with zero Hit@1/Hit@3/MRR loss.
 
 <details>
@@ -114,7 +114,7 @@ saudade-blog-agent/
 │   ├── blog/               # Blog operator MCP Server, OAuth 2.1 PKCE & presigned upload tickets
 │   └── iot/                # Standalone IoT MCP Server (JSON-RPC 2.0 stdio)
 ├── eval/v2/                # 66 golden cases, 28 Red-Team cases, model matrix, offline/live RAG & drift checks
-├── frontend/               # Live2D chat widget source (clickable citation chips & 106 unit tests)
+├── frontend/               # Live2D chat widget source (clickable citation chips, Settings modal & 107 unit tests)
 ├── scripts/
 │   ├── dev/verify.sh       # Strict static gates (Ruff C901<=12 / mypy --strict) & offline test runner
 │   ├── eval/               # RAG miss harvester & Langfuse online quality scorer
